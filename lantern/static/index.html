@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lantern</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.css">
+<link rel="stylesheet" href="/static/app.css">
+<script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/clike/clike.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/python/python.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/elkjs@0.9.3/lib/elk.bundled.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-elk@2.2.0/dist/cytoscape-elk.js"></script>
+</head>
+<body>
+<header>
+  <span class="brand">Lantern</span>
+  <span id="project"></span>
+  <span id="commit" class="mono"></span>
+  <span class="search">
+    <input id="search" type="search" placeholder="Search symbols" autocomplete="off">
+    <div id="results" hidden></div>
+  </span>
+  <label><input type="checkbox" id="opt-annotations" checked> annotations</label>
+  <label><input type="checkbox" id="opt-refs" checked> reference edges</label>
+  <label><input type="checkbox" id="opt-includes"> include edges</label>
+  <button id="expand-all" type="button">expand modules</button>
+  <button id="collapse-all" type="button">collapse</button>
+</header>
+<main>
+  <section id="map-pane">
+    <div id="map"></div>
+    <div id="map-help">Click a module or file to open or close it. Click a symbol to show its code.</div>
+  </section>
+  <section id="right">
+    <div id="filebar">
+      <span id="crumbs"></span>
+      <span id="fileinfo" class="mono"></span>
+      <a id="rawlink" target="_blank" rel="noopener" hidden>open raw file</a>
+    </div>
+    <div id="code"></div>
+    <div id="detail"><p class="hint">Select a module, file or symbol on the map, or search by name.</p></div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

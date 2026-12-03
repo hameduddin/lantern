@@ -1,0 +1,46 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font: 13px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #1d2330; }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+header { display: flex; gap: 14px; align-items: center; padding: 6px 10px; background: #1d2330; color: #e8ebf2; height: 40px; }
+header .brand { font-weight: 700; color: #ffd36b; }
+header label { font-size: 12px; white-space: nowrap; }
+header button { font-size: 12px; }
+#commit .dirty { color: #ff9b8a; margin-left: 6px; }
+.search { position: relative; }
+#search { width: 260px; padding: 3px 6px; }
+#results { position: absolute; top: 28px; left: 0; width: 520px; max-height: 60vh; overflow: auto; background: #fff; color: #1d2330;
+  border: 1px solid #aab; box-shadow: 0 4px 16px rgba(0,0,0,.2); z-index: 10; }
+#results div { padding: 3px 8px; cursor: pointer; border-bottom: 1px solid #eef; }
+#results div:hover, #results div.active { background: #e8f0ff; }
+#results .where { color: #778; font-size: 11px; }
+main { display: flex; height: calc(100% - 40px); }
+#map-pane { width: 45%; min-width: 300px; border-right: 1px solid #ccd; position: relative; }
+#map { position: absolute; inset: 0 0 22px 0; background: #fafbfd; }
+#map-help { position: absolute; bottom: 0; left: 0; right: 0; height: 22px; font-size: 11px; color: #667; padding: 3px 8px; border-top: 1px solid #e4e6ee; }
+#right { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+#filebar { display: flex; gap: 12px; align-items: center; padding: 4px 8px; border-bottom: 1px solid #ccd; background: #f3f5fa; min-height: 28px; flex-wrap: wrap; }
+#crumbs a { cursor: pointer; color: #2457c5; }
+#crumbs .sep { color: #99a; margin: 0 4px; }
+#fileinfo { color: #556; }
+#fileinfo .warn { color: #b3261e; }
+#code { flex: 1 1 60%; min-height: 0; position: relative; }
+#code .CodeMirror { position: absolute; inset: 0; height: auto; font-size: 12px; }
+#detail { flex: 0 0 34%; overflow: auto; border-top: 2px solid #ccd; padding: 6px 10px; }
+#detail h2 { font-size: 14px; margin: 2px 0 4px; font-family: ui-monospace, Menlo, monospace; }
+#detail h3 { font-size: 12px; margin: 10px 0 2px; color: #445; text-transform: uppercase; letter-spacing: .04em; }
+#detail .kind { color: #7a4cc2; font-size: 11px; margin-left: 6px; }
+#detail pre.doc { background: #fbf8e8; padding: 4px 6px; white-space: pre-wrap; margin: 4px 0; }
+#detail .row { cursor: pointer; padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#detail .row:hover { background: #eef3ff; }
+#detail .loc { color: #2457c5; font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
+#detail .snip { color: #445; font-family: ui-monospace, Menlo, monospace; font-size: 11px; margin-left: 6px; }
+#detail .in { color: #889; font-size: 11px; margin-left: 6px; }
+#detail .hint { color: #778; }
+.xref { cursor: pointer; border-bottom: 1px dotted #8aa4d6; }
+.xref-definition { background: #e6f4e6; border-bottom: 1px solid #5a9a5a; }
+.xref-declaration { background: #f1f1e0; }
+.xref:hover { background: #dce8ff; }
+.sel-line { background: #fff6cf; }
+.flash-line { background: #ffe08a; }
+.lantern-gutter { width: 10px; }
+.gutter-mark { color: #5a9a5a; font-size: 10px; padding-left: 2px; cursor: pointer; }
