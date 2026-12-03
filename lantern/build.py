@@ -26,6 +26,8 @@ from lantern.server import Store
 VIEWER = os.path.join(os.path.dirname(__file__), "viewer")
 LINK_KINDS = ("calls", "uses", "inherits", "overrides")
 UNPLACED = "_unplaced"
+UNLAYERED = "_unlayered"
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
 IM_TAG = re.compile(r"\[IM ([A-Za-z0-9_.:\-]+)\]")
 BS = chr(92)
 
@@ -105,6 +107,41 @@ class Content:
                 warn(f"flow {f.get('from')} -> {f.get('to')}: unknown concept; skipped")
         self.files = data.get("files") or {}
         self.symbols = data.get("symbols") or {}
+        self._read_layers(data.get("layers") or [], paths, warn)
+
+    def _read_layers(self, raw, paths, warn):
+        """The structure: layers stacked top (order 0, closest to the user) to bottom. A layer may
+        use the layers below it; side layers (tests, tools) stand beside the stack. Every indexed
+        file belongs to exactly one layer; a layer with 'external' names outside libraries by the
+        start of their include names instead of holding files."""
+        self.layers, self.file_layer = {}, {}
+        for i, l in enumerate(raw):
+            if not l.get("id") or l["id"] in self.layers:
+                warn(f"layer {l.get('id')!r} has no id or appears twice; skipped")
+                continue
+            ext = {str(k): [str(p) for p in v] for k, v in (l.get("external") or {}).items()}
+            self.layers[l["id"]] = {
+                "id": l["id"], "title": l.get("title") or l["id"], "plain": l.get("plain", ""),
+                "analogy": l.get("analogy", ""), "order": l.get("order", i), "side": bool(l.get("side")),
+                "members": [], "external": ext}
+            for m in l.get("members") or []:
+                if m in self.file_layer:
+                    warn(f"{m} is in layers {self.file_layer[m]} and {l['id']}; kept in the first")
+                    continue
+                self.file_layer[m] = l["id"]
+                self.layers[l["id"]]["members"].append(m)
+        if not self.layers:
+            return
+        left = sorted(p for p in paths if p not in self.file_layer)
+        if left:
+            warn(f"{len(left)} indexed files are in no layer; they go to 'Not in a layer yet'")
+            self.layers[UNLAYERED] = {
+                "id": UNLAYERED, "title": "Not in a layer yet", "plain": "Indexed files that content.json does "
+                "not place in any layer yet.", "analogy": "", "order": 10 ** 6, "side": True,
+                "members": left, "external": {}}
+            for p in left:
+                self.file_layer[p] = UNLAYERED
+        self.layer_order = sorted(self.layers, key=lambda i: (self.layers[i]["side"], self.layers[i]["order"], i))
 
     def path(self, cid):
         """Concept ids from the top down to cid, inclusive."""
@@ -410,14 +447,21 @@ def view_dot(view):
                        "style=\"rounded,dashed\"; color=\"#c5ccd6\";")
         for n in nodes:
             lines = "<br/>".join(hl(x) for x in wrap(n["label"], n.get("wrap", 24)))
-            sub = f"<br/><font point-size=\"9\" color=\"#6b7280\">{hl(n['sub'])}</font>" if n.get("sub") else ""
+            sub = ""
+            if n.get("sub"):
+                sub_lines = wrap(n["sub"], n["subwrap"]) if n.get("subwrap") else [n["sub"]]
+                sub = f"<br/><font point-size=\"9\" color=\"#6b7280\">{'<br/>'.join(hl(x) for x in sub_lines)}</font>"
             lab = f"<<b>{lines}</b>{sub}>" if n.get("bold", True) else f"<{lines}{sub}>"
             attrs = {"id": n["id"], "URL": n["href"], "tooltip": n.get("tip") or n["label"], "target": "_self"}
             if n.get("style") == "stub":
                 attrs.update(shape="note", style="filled,dashed", fillcolor="#f6f7f9", color="#a0aab8",
                              fontsize="9", fontcolor="#4a5568")
+                if n.get("brk"):
+                    attrs.update(color="#c53030", fontcolor="#9b2c2c", fillcolor="#fff5f5")
             else:
                 attrs.update(fillcolor=n.get("fill", "#eef4ff"), color=n.get("border", "#5b7bb0"), penwidth="1.3")
+            if n.get("width"):
+                attrs["width"] = str(n["width"])
             a = ", ".join(f"{k}={q(v)}" for k, v in attrs.items())
             out.append(f"  {q(n['id'])} [label={lab}, {a}];")
         if g:
@@ -426,11 +470,22 @@ def view_dot(view):
         ids = [n["id"] for n in view["nodes"] if n.get("rank") == rank]
         if ids:
             out.append(f" {{ rank={rank}; " + "; ".join(q(i) for i in ids) + "; }")
+    for ids in view.get("same", []):
+        out.append(" { rank=same; " + "; ".join(q(i) for i in ids) + "; }")
+    chain = view.get("chain", [])
+    for a, b in zip(chain, chain[1:]):
+        out.append(f"  {q(a)} -> {q(b)} [style=invis, weight=20];")
     for e in view["edges"]:
         attrs = {"tooltip": e.get("tip", "")}
         if e.get("label"):
             attrs["label"] = "\n".join(x for part in e["label"].split("\n") for x in wrap(part, 30))
-        if e.get("flow"):
+        if e.get("brk"):
+            # a layer break: a lower layer uses a higher one
+            attrs.update(color="#c53030", fontcolor="#c53030", penwidth="1.8")
+            attrs["class"] = "brk"
+            if e.get("constraint") is False:
+                attrs["constraint"] = "false"
+        elif e.get("flow"):
             attrs.update(color="#2f5d9e", fontcolor="#2f5d9e", penwidth="1.6")
         elif e.get("codelink"):
             # code links between parts that also have described flows: drawn faint, without moving
@@ -459,6 +514,15 @@ def _count_text(calls, other):
     if other:
         parts.append(f"{other} other reference{'s' if other != 1 else ''}")
     return ", ".join(parts) or "no code links"
+
+
+def _dep_text(inc, calls, other):
+    parts = []
+    if inc:
+        parts.append(f"{inc} include{'s' if inc != 1 else ''}")
+    if calls or other or not parts:
+        parts.append(_count_text(calls, other))
+    return ", ".join(parts)
 
 
 def _href(item):
@@ -526,6 +590,11 @@ class Builder:
             if kind == "calls" and a != b:
                 self.callees[a][b] += 1
                 self.callers[b][a] += 1
+        self.finc = defaultdict(int)
+        for a, b in store.db().execute("SELECT src_file_id, dst_file_id FROM relationships "
+                                       "WHERE commit_id=? AND kind='includes'", (cid,)):
+            if a and b and a != b:
+                self.finc[(a, b)] += 1
 
     def fpath(self, path):
         return self.C.path(self.C.file_concept[path]) + ["file:" + path]
@@ -661,6 +730,223 @@ class Builder:
         return {"key": key, "nodes": nodes, "edges": out_edges, "links": links, "rankdir": "TB" if flows else "LR",
                 "codelinks": sum(1 for e in out_edges if e.get("codelink"))}
 
+    # ---- the structure: layers
+
+    def layer_model(self):
+        """File dependencies (includes, calls, other references) between files that have a layer,
+        outside libraries each file includes, and the layer breaks: a file in a lower layer that
+        uses a file in a higher one (side layers excepted)."""
+        C = self.C
+        deps = defaultdict(lambda: [0, 0, 0])
+        for (fa, fb), (calls, other) in self.flinks.items():
+            d = deps[(self.file_by_id[fa]["path"], self.file_by_id[fb]["path"])]
+            d[1] += calls
+            d[2] += other
+        for (fa, fb), n in self.finc.items():
+            deps[(self.file_by_id[fa]["path"], self.file_by_id[fb]["path"])][0] += n
+        self.ldeps = {k: v for k, v in deps.items() if k[0] != k[1] and k[0] in C.file_layer and k[1] in C.file_layer}
+        self.ext_use = defaultdict(dict)  # path -> {ext layer id: [library names]}
+        ext_layers = [lid for lid in C.layer_order if C.layers[lid]["external"]]
+        texts = {f["path"]: f["text"] for f in self.files}
+        texts.update({p: t for p, t in self.extra.items() if t})
+        for p, text in texts.items():
+            if p not in C.file_layer:
+                continue
+            incs = INCLUDE.findall(text or "")
+            for lid in ext_layers:
+                libs = [name for name, pre in C.layers[lid]["external"].items()
+                        if any(i.startswith(x) for i in incs for x in pre)]
+                if libs:
+                    self.ext_use[p][lid] = libs
+        self.breaks = []
+        for (pa, pb), (inc, calls, other) in sorted(self.ldeps.items()):
+            la, lb = C.layers[C.file_layer[pa]], C.layers[C.file_layer[pb]]
+            if not la["side"] and not lb["side"] and la["order"] > lb["order"]:
+                self.breaks.append({"from": pa, "to": pb, "lfrom": la["id"], "lto": lb["id"],
+                                    "includes": inc, "calls": calls, "other": other})
+
+    def _lnode(self, lid, wide=True):
+        L = self.C.layers[lid]
+        stems = []
+        for m in L["members"]:
+            s = os.path.splitext(os.path.basename(m))[0]
+            if s not in stems:
+                stems.append(s)
+        if L["external"]:
+            sub = ", ".join(L["external"])
+        else:
+            sub = f"{len(L['members'])} file{'s' if len(L['members']) != 1 else ''}: " + ", ".join(stems[:14]) + \
+                (", ..." if len(stems) > 14 else "")
+        fill, border = ("#f6f7f9", "#8a94a6") if L["side"] else (("#f4f0fb", "#7b5ea7") if L["external"] else ("#eef4ff", "#5b7bb0"))
+        return {"id": "n_L_" + _safe(lid), "label": L["title"], "sub": sub, "subwrap": 80 if wide else 40,
+                "href": "#l/" + lid, "tip": short(L["plain"]) or L["title"], "fill": fill, "border": border,
+                "width": 7.5 if wide and not L["side"] else None, "wrap": 60 if wide else 24}
+
+    def layers_view(self):
+        """All layers as stacked bands with the dependency arrows between them summed."""
+        C = self.C
+        main = [l for l in C.layer_order if not C.layers[l]["side"]]
+        side = [l for l in C.layer_order if C.layers[l]["side"]]
+        nodes = [self._lnode(l) for l in main] + [self._lnode(l, wide=False) for l in side]
+        nid = {l: "n_L_" + _safe(l) for l in C.layer_order}
+        agg = defaultdict(lambda: [0, 0, 0])
+        for (pa, pb), v in self.ldeps.items():
+            la, lb = C.file_layer[pa], C.file_layer[pb]
+            if la != lb:
+                a = agg[(la, lb)]
+                for i in range(3):
+                    a[i] += v[i]
+        ext = defaultdict(lambda: defaultdict(set))  # (layer, ext layer) -> library -> files
+        for p, use in self.ext_use.items():
+            for elid, libs in use.items():
+                for lib in libs:
+                    ext[(C.file_layer[p], elid)][lib].add(p)
+        edges, links = [], []
+        for (la, lb), (inc, calls, other) in sorted(agg.items(), key=lambda x: (C.layers[x[0][0]]["order"], C.layers[x[0][1]]["order"])):
+            A, Bl = C.layers[la], C.layers[lb]
+            n = inc + calls + other
+            brk = not A["side"] and not Bl["side"] and A["order"] > Bl["order"]
+            e = {"from": nid[la], "to": nid[lb], "label": f"{n} (layer break)" if brk else str(n), "count": n,
+                 "tip": f"{A['title']} uses {Bl['title']}: " + _dep_text(inc, calls, other)}
+            if brk:
+                e.update(brk=True, constraint=False)
+            elif A["side"] or Bl["side"] or abs(main.index(lb) - main.index(la)) > 1:
+                # links that skip a layer, and the side columns, wait behind "Show all links"
+                e.update(codelink=True)
+            edges.append(e)
+            links.append({"from": "layer:" + la, "to": "layer:" + lb, "flows": [], "includes": inc, "calls": calls,
+                          "other": other, "brk": brk})
+        for (la, elid), libs in sorted(ext.items()):
+            nf = len(set().union(*libs.values()))
+            e = {"from": nid[la], "to": nid[elid], "label": ", ".join(sorted(libs)), "count": nf,
+                 "tip": f"{C.layers[la]['title']} includes " + "; ".join(f"{k} ({len(v)} files)" for k, v in sorted(libs.items()))}
+            if C.layers[la]["side"] or (elid in main and abs(main.index(elid) - main.index(la)) > 1):
+                e["codelink"] = True
+            edges.append(e)
+            links.append({"from": "layer:" + la, "to": "layer:" + elid, "flows": [], "libs": sorted(libs),
+                          "files": nf})
+        chain = [nid[l] for l in main]
+        ranks = []
+        for k, l in enumerate(side):
+            if main:
+                ranks.append([main[min(2 * k + 1, len(main) - 1)], l])
+        return {"key": "L", "nodes": nodes, "edges": edges, "links": links, "rankdir": "TB", "chain": chain,
+                "codelabel": "all links",
+                "same": [[nid[a], nid[b]] for a, b in ranks], "codelinks": sum(1 for e in edges if e.get("codelink"))}
+
+    def layer_view(self, lid):
+        """One layer opened: its files and the links between them, the other layers as bands above and
+        below (stubs), upward uses in red."""
+        C = self.C
+        L = C.layers[lid]
+        if L["external"]:
+            return self._external_view(lid)
+        items = ["file:" + m for m in L["members"]]
+        nodes = [self.node_for(i) for i in items]
+        dirs = {os.path.dirname(i[5:]) for i in items}
+        if len(dirs) > 1:
+            for n, i in zip(nodes, items):
+                n["cluster"] = (os.path.dirname(i[5:]) or ".") + "/"
+        nid = {i: "n_" + _safe(i) for i in items}
+        inner, stubs = {}, {}
+        for (pa, pb), (inc, calls, other) in self.ldeps.items():
+            la, lb = C.file_layer[pa], C.file_layer[pb]
+            if la == lid and lb == lid:
+                d = inner.setdefault(("file:" + pa, "file:" + pb), [0, 0, 0])
+            elif la == lid:
+                d = stubs.setdefault(("out", "file:" + pa, lb), [0, 0, 0])
+            elif lb == lid:
+                d = stubs.setdefault(("in", "file:" + pb, la), [0, 0, 0])
+            else:
+                continue
+            d[0] += inc
+            d[1] += calls
+            d[2] += other
+        for p in L["members"]:
+            for elid, libs in self.ext_use.get(p, {}).items():
+                stubs[("out", "file:" + p, elid)] = libs
+        edges, links, stub_nodes = [], [], {}
+        for (a, b), (inc, calls, other) in sorted(inner.items()):
+            n = inc + calls + other
+            edges.append({"from": nid[a], "to": nid[b], "label": str(n) if n > 1 else "", "count": n,
+                          "tip": f"{self._title(a)} uses {self._title(b)}: " + _dep_text(inc, calls, other)})
+            links.append({"from": a, "to": b, "flows": [], "includes": inc, "calls": calls, "other": other})
+
+        def above(o):
+            return C.layers[o]["order"] < L["order"]
+
+        for (d, item, o), v in sorted(stubs.items(), key=lambda x: (C.layers[x[0][2]]["order"], x[0])):
+            O = C.layers[o]
+            side = L["side"] or O["side"]
+            brk = not side and ((d == "out" and above(o)) or (d == "in" and not above(o)))
+            sid = f"stub_{d}_{_safe(o)}"
+            s = stub_nodes.setdefault(sid, {"id": sid, "dir": d, "layer": o, "n": 0, "brk": brk, "libs": set(), "files": 0})
+            if O["external"]:
+                s["libs"].update(v)
+                s["files"] += 1
+                e = {"from": nid[item], "to": sid, "label": ", ".join(v), "count": 1,
+                     "tip": f"{self._title(item)} includes " + ", ".join(v)}
+                links.append({"stub": d, "inner": item, "outer": "layer:" + o, "flows": [], "libs": list(v)})
+            else:
+                inc, calls, other = v
+                n = inc + calls + other
+                s["n"] += n
+                e = {"from": nid[item] if d == "out" else sid, "to": sid if d == "out" else nid[item],
+                     "label": (f"{n} (layer break)" if brk else (str(n) if n > 1 else "")), "count": n,
+                     "tip": _dep_text(inc, calls, other)}
+                links.append({"stub": d, "inner": item, "outer": "layer:" + o, "flows": [], "includes": inc,
+                              "calls": calls, "other": other, "brk": brk})
+                if O["side"] and d == "in":
+                    e["codelink"] = True
+            if brk:
+                e["brk"] = True
+            edges.append(e)
+        for s in stub_nodes.values():
+            O = C.layers[s["layer"]]
+            if O["external"]:
+                label = "uses " + ", ".join(sorted(s["libs"]))
+            elif s["dir"] == "out":
+                label = f"uses {O['title']} ({s['n']})"
+            else:
+                label = f"used by {O['title']} ({s['n']})"
+            up = s["layer"] != lid and (O["order"] < L["order"]) and not O["side"]
+            nodes.append({"id": s["id"], "label": label, "wrap": 28, "bold": False, "style": "stub",
+                          "href": "#l/" + s["layer"], "rank": "source" if up else "sink", "brk": s["brk"],
+                          "tip": label + (": a layer break" if s["brk"] else "") + ". Click to open that layer."})
+        return {"key": "l/" + lid, "nodes": nodes, "edges": edges, "links": links, "rankdir": "TB",
+                "codelinks": sum(1 for e in edges if e.get("codelink"))}
+
+    def _external_view(self, lid):
+        C = self.C
+        L = C.layers[lid]
+        nodes, edges, links = [], [], []
+        users = defaultdict(lambda: defaultdict(set))  # library -> layer -> files
+        for p, use in self.ext_use.items():
+            for lib in use.get(lid, []):
+                users[lib][C.file_layer[p]].add(p)
+        for lib in L["external"]:
+            nfiles = len(set().union(*users[lib].values())) if users[lib] else 0
+            nodes.append({"id": "n_lib_" + _safe(lib), "label": lib, "sub": f"included by {nfiles} files",
+                          "href": "#l/" + lid, "tip": f"{lib}: include names starting with " + ", ".join(L["external"][lib]),
+                          "fill": "#f4f0fb", "border": "#7b5ea7"})
+        seen = set()
+        for lib, by in users.items():
+            for o, fs in sorted(by.items()):
+                sid = "stub_in_" + _safe(o)
+                if sid not in seen:
+                    seen.add(sid)
+                    nodes.append({"id": sid, "label": f"used by {C.layers[o]['title']}", "wrap": 28, "bold": False,
+                                  "style": "stub", "href": "#l/" + o, "rank": "source", "tip": "Click to open that layer."})
+                e = {"from": sid, "to": "n_lib_" + _safe(lib), "label": str(len(fs)), "count": len(fs),
+                     "tip": f"{len(fs)} files of {C.layers[o]['title']} include {lib}"}
+                if C.layers[o]["side"]:
+                    e["codelink"] = True
+                edges.append(e)
+                links.append({"stub": "in", "inner": "lib:" + lib, "outer": "layer:" + o, "flows": [],
+                              "libs": [lib], "files": len(fs), "list": sorted(fs)})
+        return {"key": "l/" + lid, "nodes": nodes, "edges": edges, "links": links, "rankdir": "TB",
+                "codelinks": sum(1 for e in edges if e.get("codelink"))}
+
     def sym_content(self, s):
         """The content.json entry for a symbol: keyed 'qualified name@file' or 'qualified name'
         (then its 'file', when given, must be the symbol's file unless no symbol of that name lives there)."""
@@ -752,14 +1038,14 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
     C = Content(raw, paths, warn)
     # members that are not indexed (README.md, scripts in other languages): shown as text from the working copy
     extra = {}
-    for p in sorted(C.file_concept):
+    for p in sorted(set(C.file_concept) | set(C.file_layer)):
         if p not in paths:
             try:
                 with open(os.path.join(root, p), encoding="utf-8", errors="replace", newline="") as fh:
                     extra[p] = fh.read()
             except OSError:
                 extra[p] = None
-                warn(f"{p} is a concept member but is neither indexed nor readable under {root}")
+                warn(f"{p} is a concept or layer member but is neither indexed nor readable under {root}")
     B = Builder(st, C, extra)
 
     views = {"": B.concept_view(None)}
@@ -768,6 +1054,14 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
     for f in B.files:
         if f["path"] in C.file_concept:
             views["f/" + f["path"]] = B.file_view(f["path"])
+    if C.layers:
+        B.layer_model()
+        views["L"] = B.layers_view()
+        for lid in C.layers:
+            views["l/" + lid] = B.layer_view(lid)
+        if B.breaks:
+            warn(f"{len(B.breaks)} layer breaks: a lower layer uses a higher one, e.g. "
+                 f"{B.breaks[0]['from']} uses {B.breaks[0]['to']}")
     dot = None if dot is False else dot or shutil.which("dot") or next((p for p in ("/opt/homebrew/bin/dot", "/usr/local/bin/dot")
                                               if os.path.exists(p)), None)
     if dot:
@@ -808,6 +1102,13 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
     file_idx = {f["id"]: i for i, f in enumerate(B.files)}
     lines_of = {f["id"]: f["text"].split("\n") for f in B.files}
     used = set()
+    # one explanation may cover several symbols of one name (overloads, declaration and definition):
+    # it is up to date when its hash matches any of them
+    entry_hashes = defaultdict(set)
+    for s in B.syms:
+        e = B.sym_content(s)
+        if e and e.get("sha256"):
+            entry_hashes[id(e)] |= _symbol_hashes(s, lines_of[s["file_id"]])
     for s in B.syms:
         path = B.file_by_id[s["file_id"]]["path"]
         e = B.sym_content(s) or {}
@@ -820,7 +1121,7 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
             rec["sig"] = s["signature"]
         if e.get("plain"):
             rec["p"] = e["plain"]
-            if e.get("sha256") and e["sha256"] not in _symbol_hashes(s, lines_of[s["file_id"]]):
+            if e.get("sha256") and e["sha256"] not in entry_hashes[id(e)]:
                 rec["stale"] = 1
         math = list(dict.fromkeys((e.get("math") or []) + anchor_by_sym.get(s["qualified_name"], [])))
         if math:
@@ -843,7 +1144,8 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
     files_out = []
     for f in B.files:
         e = C.files.get(f["path"]) or {}
-        rec = {"path": f["path"], "concept": C.file_concept.get(f["path"]), "lang": f["language"] or "",
+        rec = {"path": f["path"], "concept": C.file_concept.get(f["path"]), "layer": C.file_layer.get(f["path"]),
+               "lang": f["language"] or "",
                "text": f["text"], "occ": occ.get(f["id"], []), "modified": f["modified"],
                "math": list(dict.fromkeys(anchor_by_file.get(f["path"], [])))}
         if e.get("plain"):
@@ -853,7 +1155,8 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
         files_out.append(rec)
     for p, text in extra.items():
         e = C.files.get(p) or {}
-        rec = {"path": p, "concept": C.file_concept[p], "lang": os.path.splitext(p)[1][1:], "text": text,
+        rec = {"path": p, "concept": C.file_concept.get(p), "layer": C.file_layer.get(p),
+               "lang": os.path.splitext(p)[1][1:], "text": text,
                "occ": [], "math": anchor_by_file.get(p, []), "unindexed": 1, "plain": e.get("plain", "")}
         if text is not None and e.get("sha256") and e["sha256"] != sha256_text(text):
             rec["stale"] = 1
@@ -876,11 +1179,15 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
                     "indexed_at": m["indexed_at"], "indexer": m["indexer"]},
         "concepts": C.concepts, "roots": C.roots, "flows": C.flows, "files": files_out, "symbols": sym_out,
         "views": views, "math": eqs, "pdf": pdf_url, "warnings": warnings,
+        "layers": C.layers, "layer_order": getattr(C, "layer_order", []),
+        "layer_breaks": getattr(B, "breaks", []),
+        "ext_use": {p: u for p, u in getattr(B, "ext_use", {}).items()},
     }
     page = render_page(data)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(page)
-    log(f"wrote {out_path} ({len(page) / 1e6:.1f} MB): {len(C.concepts)} concepts, {len(files_out)} files, "
+    log(f"wrote {out_path} ({len(page) / 1e6:.1f} MB): {len(C.concepts)} concepts, {len(C.layers)} layers, "
+        f"{len(getattr(B, 'breaks', []))} layer breaks, {len(files_out)} files, "
         f"{len(views)} views, {sum(1 for e in eqs.values() if e.get('img'))} of {len(eqs)} equations rendered")
     return data
 

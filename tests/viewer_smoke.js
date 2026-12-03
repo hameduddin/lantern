@@ -30,6 +30,12 @@ vm.runInNewContext(js, { document, location, window, console });
 const D = JSON.parse(data);
 const routes = ["#"];
 Object.keys(D.concepts).forEach((c) => routes.push("#c/" + c));
+// the structure view: all layers, each layer, then files, code and symbols reached from it
+const layerIds = D.layer_order || [];
+if (layerIds.length) {
+  routes.push("#L");
+  layerIds.forEach((l) => routes.push("#l/" + l));
+}
 D.files.forEach((f) => { routes.push("#f/" + f.path); routes.push("#code/" + f.path + ":3"); });
 Object.keys(D.symbols).slice(0, 400).forEach((s) => routes.push("#s/" + s));
 let empty = [];
@@ -38,8 +44,29 @@ for (const r of routes) {
   listeners.hashchange();
   if (!els.view.innerHTML || !els.panel.innerHTML || !els.crumbs.innerHTML) empty.push(r);
 }
+// a file reached from a layer stays in the structure view; from a concept, in the pipeline view
+const modes = {};
+if (layerIds.length) {
+  const f = D.files.find((x) => x.layer && x.concept);
+  location.hash = "#l/" + f.layer;
+  listeners.hashchange();
+  location.hash = "#f/" + f.path;
+  listeners.hashchange();
+  modes.build = { crumbs: els.crumbs.innerHTML.includes("How it is built"), outline: els.outline.innerHTML.includes('data-o="l:'),
+    panel: els.panel.innerHTML.includes(">layer<") && els.panel.innerHTML.includes(">stage<") };
+  location.hash = "#c/" + f.concept;
+  listeners.hashchange();
+  location.hash = "#f/" + f.path;
+  listeners.hashchange();
+  modes.flow = { crumbs: !els.crumbs.innerHTML.includes("How it is built"), outline: !els.outline.innerHTML.includes('data-o="l:') };
+  location.hash = "#L";
+  listeners.hashchange();
+  modes.breaks = (els.panel.innerHTML.match(/class="plain brks"/g) || []).length;
+}
 location.hash = "#c/" + Object.keys(D.concepts)[0];
 listeners.hashchange();
-const sample = { crumbs: els.crumbs.innerHTML, outline: els.outline.innerHTML.length };
+const sample = { crumbs: els.crumbs.innerHTML, outline: els.outline.innerHTML.length, modes };
+const badModes = layerIds.length && !(modes.build.crumbs && modes.build.outline && modes.build.panel && modes.flow.crumbs && modes.flow.outline);
+if (badModes) empty.push("modes: " + JSON.stringify(modes));
 console.log(JSON.stringify({ routes: routes.length, empty, sample }));
 process.exit(empty.length ? 1 : 0);

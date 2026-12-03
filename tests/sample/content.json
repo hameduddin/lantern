@@ -90,6 +90,60 @@
    "label": "a list of shapes"
   }
  ],
+ "layers": [
+  {
+   "id": "program",
+   "title": "The program",
+   "order": 0,
+   "plain": "The main function.",
+   "members": [
+    "src/main.cpp"
+   ]
+  },
+  {
+   "id": "types",
+   "title": "Shape types",
+   "order": 1,
+   "plain": "The declarations of the shapes.",
+   "members": [
+    "include/geo/shape.hpp"
+   ]
+  },
+  {
+   "id": "formulas",
+   "title": "Area formulas",
+   "order": 2,
+   "plain": "The area formulas. They use the shape types above them, which is a layer break on purpose.",
+   "members": [
+    "src/shape.cpp"
+   ]
+  },
+  {
+   "id": "external",
+   "title": "Outside libraries",
+   "order": 3,
+   "plain": "The C and C++ standard libraries.",
+   "members": [],
+   "external": {
+    "C library": [
+     "cstdio"
+    ],
+    "Containers": [
+     "vector"
+    ]
+   }
+  },
+  {
+   "id": "docs",
+   "title": "Documents",
+   "order": 4,
+   "side": true,
+   "plain": "The README.",
+   "members": [
+    "README.md"
+   ]
+  }
+ ],
  "files": {
   "src/main.cpp": {
    "plain": "Makes a circle and prints the sum of the areas.",

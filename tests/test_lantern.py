@@ -264,6 +264,21 @@ class SampleIndex(unittest.TestCase):
         self.assertNotIn("img", eq)
         self.assertEqual((eq["number"], eq["dest"]), ("1", "equation.1.1"))
         self.assertEqual(data["math"]["geometry.shape"]["kind"], "section")
+        # the structure: every file in one layer, the views, outside libraries and the layer break
+        self.assertEqual(data["layer_order"], ["program", "types", "formulas", "external", "docs"])
+        self.assertEqual(files["src/shape.cpp"]["layer"], "formulas")
+        self.assertEqual(files["README.md"]["layer"], "docs")
+        self.assertIn("L", data["views"])
+        self.assertTrue(all("l/" + l in data["views"] for l in data["layer_order"]))
+        brk = [(b["from"], b["to"]) for b in data["layer_breaks"]]
+        self.assertIn(("src/shape.cpp", "include/geo/shape.hpp"), brk)
+        self.assertTrue(all(data["layers"][b["lfrom"]]["order"] > data["layers"][b["lto"]]["order"] for b in data["layer_breaks"]))
+        self.assertEqual(data["ext_use"]["src/main.cpp"], {"external": ["C library"]})
+        self.assertEqual(data["ext_use"]["include/geo/shape.hpp"], {"external": ["Containers"]})
+        top = data["views"]["L"]
+        red = [e for e in top["edges"] if e.get("brk")]
+        self.assertEqual(len(red), 1)
+        self.assertTrue(any(n.get("brk") for n in data["views"]["l/formulas"]["nodes"]))
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_page_script(self):

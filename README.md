@@ -4,9 +4,13 @@ Lantern explains a code base by levels in one HTML file that you open with a dou
 indexes the code into one SQLite file, then `lantern build` writes a self-contained page (inline
 CSS, JS and SVG, no network) that goes from the big picture down to every line:
 
-    overview  >  concepts (any depth)  >  group of files  >  file  >  code
+    How it works:    overview  >  concepts (any depth)  >  group of files  >  file  >  code
+    How it is built: layers   >  one layer                                >  file  >  code
 
-Each level is one view; clicking a box goes into it and the view is replaced. The concepts, the
+Each level is one view; clicking a box (or zooming into it) goes into it and the view is replaced.
+The two views are two ways into the same files: "How it works" follows the pipeline (what goes in,
+the stages, what comes out), "How it is built" stacks the code in layers from the programs you run
+down to the outside libraries, with the dependency arrows that go the wrong way drawn in red. The concepts, the
 plain-language explanations and the flows between parts come from a content file
 (`content.json`, below), which is Lantern's format for conceptual layers. The math comes from LaTeX
 notes whose equation labels the code cites as `[IM label]`.
@@ -78,9 +82,28 @@ node is installed, run the page script against a minimal fake DOM over every rou
   note-shaped stubs on the edge ("calls into Find the eigenvalues (12)", "called from Helper tools
   and tests (45)"), each a link to that place, so nothing floats unconnected. Every diagram also has
   its links as a list underneath.
-* **Where you are.** A breadcrumb at the top, an outline of all levels on the left with the current
-  place highlighted, the place in the URL hash (`#c/<concept>`, `#f/<path>`, `#code/<path>:<line>`,
-  `#s/<symbol id>`) so Back and Forward work, Escape for up one level, `/` for search.
+* **Two views.** A toggle at the top switches between "How it works" (the concepts and flows) and
+  "How it is built" (the layers, when content.json has them). On a file, code or symbol page the
+  toggle keeps the page and switches the breadcrumb and outline to the other view; a file's panel
+  always names both its stage (concept path) and its layer.
+* **Layers.** The layers page draws each layer as a horizontal band, top to bottom, with the
+  includes, calls and references between layers summed on the arrows (links that skip a layer,
+  and those of the side layers such as tests, are behind "Show all links"). Opening a layer shows
+  its files and the links between them, with the layers above and below as note-shaped boxes at
+  the top and bottom. An arrow that goes upward (a file in a lower layer using one in a higher
+  layer) is red; these layer breaks are listed in the side panel, in the build warnings and by the
+  vesuvius validator. A layer with `external` is one box for the outside libraries, found from the
+  `#include <...>` lines of every file.
+* **Zoom.** The mouse wheel, a pinch or `+`/`-` zoom the current diagram (drag to move, `0` to
+  reset). Zooming far into a box opens it: the box grows to fill the view and the next level fades
+  in. Zooming far out goes up one level, where the box you came from is highlighted. The diagrams
+  are static SVG laid out at build time; zooming only scales them.
+* **Where you are.** The bar under the title is the navigation guide: the breadcrumb, the ladder of
+  levels (Overview > Stage > Group > File > Function > Code, or Layers > Layer > File > Function >
+  Code) with the current one marked, and a small map of the level above with your place
+  highlighted (click it to go up). The outline on the left lists every level of the current view
+  with the current place highlighted, the place in the URL hash (`#c/<concept>`, `#L`, `#l/<layer>`, `#f/<path>`,
+  `#code/<path>:<line>`, `#s/<symbol id>`) so Back and Forward work, Escape for up one level, `/` for search.
 * **Explanations.** The panel on the right shows the plain text, the analogy and the equations of
   whatever is open; diagram boxes and outline entries show a short version on hover. An
   explanation whose sha256 no longer matches the indexed text is tagged "may be out of date".
@@ -116,18 +139,36 @@ Lantern's format for the layers above the code. Every key except `concepts` is o
          "members": ["src/solvers/slepc_eps.cpp", "include/cs/solvers/slepc.hpp"]}
       ],
       "flows": [{"from": "solve", "to": "analyse", "label": "eigenvalues and eigenvectors"}],
+      "layers": [
+        {"id": "apps", "title": "Programs you run", "order": 0,
+         "plain": "2-4 plain sentences: what this layer is responsible for and what it may rely on",
+         "analogy": "optional",
+         "members": ["apps/cs_eig.cpp", "apps/cs_sweep.cpp"]},
+        {"id": "external", "title": "External libraries", "order": 8, "plain": "...", "members": [],
+         "external": {"PETSc, SLEPc and MUMPS": ["petsc", "slepc", "mumps"], "MPI": ["mpi.h"]}},
+        {"id": "tests", "title": "Tests", "order": 9, "side": true, "plain": "...", "members": ["tests/main.cpp"]}
+      ],
       "files":   {"src/problem.cpp": {"plain": "3-6 plain sentences", "sha256": "<of the file text>"}},
       "symbols": {"cs::Problem::assemble": {"file": "src/problem.cpp", "plain": "1-3 plain sentences",
                                             "math": ["core.problem:assemble"], "sha256": "<of its source>"}}
     }
 
-* **Concepts** form a tree of any depth. `parent: null` makes a top concept; the overview shows
+* **Concepts** (the pipeline, "How it works") form a tree of any depth. `parent: null` makes a top concept; the overview shows
   the top concepts (with a single top concept, the overview is that concept's view). `order` sorts
   siblings. Files belong to leaf concepts through `members`; every indexed file should belong to
   exactly one concept (the rest go to a "Not placed yet" concept, with a warning). Members that are
   not indexed (README.md, scripts) are shown as text.
 * **Flows** may join any two concepts. In each view a flow is drawn between the visible parts that
   contain its ends, or as a stub when one end is outside.
+* **Layers** describe the structure, separately from the concept tree: the same files arranged by
+  what may use what. `order` 0 is the top layer (closest to the user); a layer may use the layers
+  below it (larger `order`), and a use in the other direction is a layer break. Every indexed file
+  belongs to exactly one layer (the rest go to a side layer "Not in a layer yet", with a warning).
+  `side: true` puts a layer beside the stack (tests, tools): its links are never breaks. A layer
+  with `external` holds no files; it maps each outside library to the starts of its include names,
+  and the page shows which files and layers include it. Choose layers from the actual dependencies
+  (the `relationships` table: includes, calls, uses), not from folder names. Without `layers`
+  the page has only the "How it works" view.
 * **Files** are keyed by path. `sha256` is of the file text; when it differs from the indexed text
   the explanation is tagged as possibly out of date.
 * **Symbols** are keyed by qualified name, or by `name@path` when the same name is defined in
@@ -227,7 +268,8 @@ Both produce the same records (`lantern/model.py`) and share the loader (`lanter
 
 1. Done: index, cross-references, config, plugin hook.
 2. Done: the generated page with conceptual layers (content.json), Graphviz diagrams, plain
-   explanations with stale flags, and the math from the notes.
+   explanations with stale flags, and the math from the notes. Then the structure view (layers,
+   layer breaks), the navigation guide and semantic zoom.
 3. Anchored flowcharts per function: nodes tied to line ranges, shown beside the code, marked stale
    when the symbol's code hash changes.
 4. Sofia Flow (C++) as the second project, with its own content.json.
