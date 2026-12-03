@@ -1,0 +1,128 @@
+# Knowledge pipeline: plan, not built yet
+
+Status (2026-12-03): written down so the approach is not lost. Do not generalize yet. The order
+is: make Lantern excellent for vesuvius, then for Sofia Flow, and only then generalize (first to
+other scientific software), using what the two cases teach.
+
+## The pipeline
+
+```
+code + docs + math notes         -> index script           -> index database (rebuildable)
+index database + inputs          -> generate (LLM + skills) -> knowledge files (in the project repo)
+index database + knowledge files -> build-db               -> knowledge database (SQLite)
+knowledge database               -> render                 -> one self-contained HTML file
+```
+
+- The HTML is rendered from the knowledge database only. Rendering needs no LLM and takes seconds.
+- Knowledge files are the curated source, versioned with the code they describe (vesuvius:
+  `docs/lantern/`, split per source file plus concepts.json and layers.json). Databases are
+  generated and stay out of git.
+- Two SQLite databases: the index (automatic) and the knowledge database (index plus knowledge,
+  with full-text search, queryable for staleness, coverage and so on). SQLite, not Postgres:
+  single user, offline, small.
+
+## Inputs
+
+The codebase, documentation and help files (README, docs/, run-file key tables), the index
+database, the companion math notes (docs/math, anchors.tsv), and the existing knowledge files.
+
+## Scripts (deterministic, no LLM)
+
+- Index the code (libclang now, SCIP later), including statements for standard-form line notes.
+- Build one context pack per task: a file's code, its symbols, callers and callees, the matching
+  doc passages, the equations its anchors name, and the existing knowledge to keep or update.
+- Validate output: schema, line ranges, section partitions, depth rules, links that resolve.
+- Freshness: sha256 of the described text; regenerate only what is stale.
+- Import the knowledge files into the knowledge database.
+
+## Skills (LLM, one per kind of knowledge)
+
+1. Concept tree and flows (level 0 system, stages, sub-concepts by role, data flows).
+2. Structural layers (from the dependency graph; upward arrows are layer breaks).
+3. File and symbol explanations (plain language for a scientist who knows the physics).
+4. Code regions: the abstraction ladder (function, sections, groups; standard forms below).
+5. Cross-reference links (`[[name]]` markup resolved at build time).
+6. Math links (equation labels to code lines and back).
+
+Runner: `lantern generate --only stale`: context pack plus skill to the LLM, validate, retry on
+failure. Claude Code by default (no API key); skills are plain text with a defined output format
+so another LLM can be plugged in later.
+
+## Rules learned from the owner so far (put these into the skills)
+
+- Plain, direct language; no em dashes; CLAUDE.md naming of the project.
+- Concepts are named for roles and ideas and may cut across folders; flows name the data passed.
+- Abstraction ladder: skip any level with a single child; at most three abstract levels inside a
+  function (sections, groups, statements in standard form); sections partition the body with no
+  gaps; groups only in sections over about 8 lines; function groups only in files with more than
+  about 12 functions; flag functions over 250 lines.
+- Single-line notes come from standard forms of C++ statements; written line notes only where a
+  template misses the meaning (formulas, tolerances, index arithmetic, sign conventions, MPI).
+- Commentary is an overlay and never mixed into the code; three labelled styles: standard form,
+  from the index, Lantern note.
+- Everything that names something is a cross-reference link.
+
+## Appendix: the prompts used for vesuvius (first drafts of the skills)
+
+These were run as one-off agents on 2026-12-03. Paths refer to that session's scratch folders.
+
+### Content: concepts, files, symbols
+
+```text
+Write the plain-language content layer of Lantern (a code explorer) for the vesuvius codebase. Read /Users/ismail/Developer/vesuvius/README.md, the skeleton docs in /private/tmp/claude-501/s/662711548226/scratchpad/skeleton/docs/skeleton/*.md, and the code at /Users/ismail/Developer/vesuvius (read only; do not modify it). The index is /Users/ismail/Developer/lantern/vesuvius.sqlite (SQLite; tables files, symbols, occurrences, relationships; read with python3 sqlite3) and lists the indexed files and symbols.
+Shared content file (the contract between the two agents): /Users/ismail/Developer/lantern/examples/vesuvius/content.json
+{
+  "project": {"title": "vesuvius", "plain": "<3-6 sentence plain-language summary: what it computes, for whom, inputs, outputs>"},
+  "concepts": [   // a tree; these are the conceptual layers above modules and files
+    {"id": "solve", "title": "Find the eigenvalues", "plain": "<2-5 plain sentences: what this part does and why, no jargon without a gloss>",
+     "parent": null,               // null = top layer (the pipeline stages); else the id of the parent concept
+     "order": 3,                   // left-to-right / top-to-bottom order among siblings
+     "members": ["src/solvers/slepc_eps.cpp", "include/cs/solvers/slepc.hpp"],   // files that belong here (leaf concepts); every indexed file must belong to exactly one leaf concept
+     "math": ["solvers.slepc_eps:shift_invert"]   // optional [IM] labels most central to this concept
+    }],
+  "flows": [ {"from": "<concept id>", "to": "<concept id>", "label": "<what passes, plain words, e.g. 'sparse matrices A and B'>"} ],  // between siblings (same parent), and from helper tools to what they feed (e.g. tools/gen_compressible.py generates the compressible rows)
+  "files":   {"src/problem.cpp": {"plain": "<3-6 plain sentences>", "sha256": "<of the file text it describes>"}},
+  "symbols": {"cs::Problem::assemble": {"file": "src/problem.cpp", "plain": "<1-3 plain sentences>", "math": ["core.problem:assemble"], "sha256": "<sha256 of the symbol's source lines>"}}
+}
+Math: the companion notes are in /private/tmp/claude-501/s/662711548226/scratchpad/notes/docs/math (LaTeX; labels like core.problem:assemble; anchors.tsv maps label -> symbol -> file; implemented_math.pdf is built there).
+Your job: produce content.json.
+- Concepts: 5 to 8 top-layer pipeline stages a newcomer understands (for example: Read the run settings; Describe the physics; Turn equations into matrices; Find the eigenvalues; Follow and analyse the results; Write the outputs; Helper tools; Tests), each with 2 to 6 sub-concepts, and every indexed file in exactly one leaf. Flows between siblings with plain labels; the tools/ scripts must connect to what they feed (generated code, converted inputs, checks), not float alone.
+- Plain-language explanations for every concept, every indexed file, and every public function/class in include/cs and every app main (several hundred symbols; skip trivial getters). Audience: a scientist who knows the physics but not this code. Say what it does, why it exists, and what it hands on; gloss jargon (MUMPS, shift-invert, ultraspherical) in a few words. 1-3 sentences per symbol, 3-6 per file. Accurate: read the code, do not guess.
+- Math links: attach [IM] labels from /private/tmp/claude-501/s/662711548226/scratchpad/notes/docs/math/anchors.tsv to symbols and concepts.
+- sha256 of the described text so stale explanations can be flagged later.
+Write a small validator script examples/vesuvius/check_content.py (stdlib) that checks: every indexed file in exactly one leaf concept, every flow endpoint exists, every math label exists in anchors.tsv, every symbol name exists in the index. Run it until clean. Plain direct language, no em dashes. Commit in /Users/ismail/Developer/lantern (branch main) with a message ending "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>". Report in under 150 words.
+
+Follow-up sent to the same agent:
+The owner stresses: "you need to add conceptual layers to lantern that abstracts the codebase." Make sure content.json is a real abstraction, not the directory tree renamed:
+- Add a level 0 "What it does" above the stages: inputs (run file, papers' parameters) > vesuvius > outputs (eigenvalues, curves, CSV/HDF5), as concepts with flows (parent null, then stages under a single root concept id "system").
+- Stages and sub-concepts are named for roles and ideas (e.g. "Build the eigenvalue problem", "Shift and invert to find modes near a target"), and they may cut across directories; one directory can feed several concepts.
+- Each concept's "plain" says what idea it embodies, its inputs and outputs, and how it fits the level above. Add an optional "analogy" field (one sentence) where it helps.
+- Flows carry data names in plain words.
+Keep the schema otherwise unchanged; the viewer agent builds on it.
+```
+
+### Code regions
+
+```text
+Write code-region commentary for Lantern's overlay layer on the vesuvius source (read only: /Users/ismail/Developer/vesuvius at master; the index /Users/ismail/Developer/lantern/vesuvius.sqlite has symbol extents; existing plain texts are in /Users/ismail/Developer/lantern/examples/vesuvius/content.json). Add a top-level key to content.json (do not change other keys; another agent edits the viewer, not this file):
+"regions": {"src/problem.cpp": [{"lines": [285, 335], "kind": "function|section|math|check|loop", "title": "<short plain title>", "plain": "<1-3 plain sentences>", "math": ["core.problem:assemble"], "parent": <index of the enclosing region in this list or null>, "sha256": "<of those lines>"}]}
+For every function longer than about 15 lines in src/ and apps/ (C++), mark its logical sections (setup, assemble, solve, check convergence, retry, write output, ...) as nested regions under a "function" region, plus "math" regions for lines carrying [IM label] comments if present, and "check" regions for error and convergence checks. Titles 2-6 words, plain text 1-3 sentences for a scientist who knows the physics but not this code: what the lines do and why. Accurate: read the code. Line numbers must match the current files exactly; sha256 of the exact lines (joined with \n, as in the file). Extend examples/vesuvius/check_content.py to check regions (lines in range, nesting consistent, hashes match, math labels exist in /private/tmp/claude-501/s/662711548226/scratchpad/notes/docs/math/anchors.tsv) and run it clean. Plain language, no em dashes. Commit on lantern main (only content.json and check_content.py), message ending "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>". Report under 100 words: functions covered, regions written.
+```
+
+Follow-ups sent to the same agent: line regions only where a template misses the meaning; regions
+are abstraction layers that partition each function; the depth rules above; `[[name]]`
+cross-references resolved by check_content.py.
+
+### Structural layers
+
+```text
+Add a second conceptual view to Lantern (/Users/ismail/Developer/lantern, branch main; read README.md and the build command first): the STRUCTURE in conceptual layers, next to the existing pipeline view (concepts/flows in examples/vesuvius/content.json). The owner asked for "conceptual layers in the structure".
+
+1. Format: add to content.json a "layers" list, generic for any project:
+   "layers": [{"id": "apps", "title": "Programs you run", "plain": "<2-4 plain sentences: what this layer is responsible for and what it may rely on>", "order": 0, "members": ["apps/cs_eig.cpp", ...]}, ...]
+   order 0 is the top (closest to the user); a layer may use the layers below it. Every indexed file belongs to exactly one layer. Document it in the README beside the concept tree, and extend examples/vesuvius/check_content.py to validate it.
+2. vesuvius layers: derive them from the actual include and call dependencies in vesuvius.sqlite (relationships table), not from folder names. Likely: programs you run (apps) > study tools (sweeps, neutral curves, tracking, Briggs, critical points) > eigenvalue solvers (dense, SLEPc, refine) > problem assembly (Problem, PolyOperator, parity, energy norms) > physics models and base flows > numerical foundation (Chebyshev, ultraspherical operators, mappings, args/io) > external libraries (PETSc/SLEPc/MUMPS, LAPACK, Kokkos, MPI, Eigen, HDF5, shown as one box from the include list). Adjust to what the dependencies say; tests and tools sit in a side column. Plain titles and explanations, an "analogy" line where it helps.
+3. Viewer: a toggle at the top, "How it works" (pipeline, existing) and "How it is built" (layers). Layers draw as horizontal bands, top to bottom (Graphviz rank=same per layer, or clusters stacked), with aggregated dependency arrows between layers and, when a layer is opened, between its files. Arrows that go upward (a lower layer using a higher one) are drawn in red and listed in the side panel as "layer breaks"; this is part of the audit. Clicking a file goes to the same file view as the pipeline view, and the breadcrumb and outline show which view you are in. A file's side panel shows both its stage and its layer.
+4. While there: assign the three unplaced test files to concepts, and refresh the explanations flagged "may be out of date" (reread the current code at /Users/ismail/Developer/vesuvius, read only; update text and sha256).
+5. Rebuild vesuvius.html with the same command as before, run the validator, the unit tests and the headless view walk you used before. Plain direct language, no em dashes. Commit on main, messages ending "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>". Report in under 150 words: the layers you chose, any layer breaks found, and what to open first.
+```
