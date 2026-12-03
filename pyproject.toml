@@ -1,0 +1,19 @@
+[project]
+name = "lantern"
+version = "0.1.0"
+description = "Index a code base into SQLite and explore and audit it on one web page"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+lantern = "lantern.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lantern", "lantern.backends"]
+
+[tool.setuptools.package-data]
+lantern = ["schema.sql", "static/*"]
