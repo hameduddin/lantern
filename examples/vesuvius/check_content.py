@@ -3,8 +3,10 @@
 
 Usage: check_content.py [content.json] [vesuvius.sqlite] [anchors.tsv]
 Checks: concept tree, every indexed file in exactly one leaf concept, flow endpoints exist,
-math labels exist in anchors.tsv, symbol names and files exist in the index, sha256 fields present,
-no em or en dashes.
+layers (unique ids, title and plain, numeric order, every indexed file in exactly one layer,
+external libraries as name -> include prefixes), math labels exist in anchors.tsv, symbol names
+and files exist in the index, sha256 fields present, no em or en dashes. Prints the layer breaks
+(a lower layer using a higher one) found from includes, calls and references in the index.
 """
 import json, os, sqlite3, sys
 
@@ -61,6 +63,52 @@ for fl in data["flows"]:
             err("flow endpoint missing: %s" % fl[k])
     if not fl.get("label"):
         err("flow without label: %s -> %s" % (fl["from"], fl["to"]))
+layers = {}
+layer_of = {}
+for l in data.get("layers", []):
+    lid = l.get("id")
+    if not lid or lid in layers:
+        err("layer without id or duplicate: %r" % lid)
+        continue
+    layers[lid] = l
+    if not l.get("title") or not l.get("plain"):
+        err("layer %s lacks title or plain" % lid)
+    if not isinstance(l.get("order"), (int, float)):
+        err("layer %s: order must be a number" % lid)
+    if "side" in l and not isinstance(l["side"], bool):
+        err("layer %s: side must be true or false" % lid)
+    ext = l.get("external", {})
+    if not isinstance(ext, dict) or any(not isinstance(v, list) or not v for v in ext.values()):
+        err("layer %s: external must map a library name to a list of include prefixes" % lid)
+    if ext and l.get("members"):
+        err("layer %s has both members and external libraries" % lid)
+    for f in l.get("members", []):
+        if f in layer_of:
+            err("file %s in two layers: %s and %s" % (f, layer_of[f], lid))
+        layer_of[f] = lid
+        if f not in indexed and not os.path.exists(os.path.join(repo, f)):
+            err("layer member %s is neither indexed nor in the repo" % f)
+main_orders = [l["order"] for l in layers.values() if not l.get("side") and isinstance(l.get("order"), (int, float))]
+if len(main_orders) != len(set(main_orders)):
+    err("two layers of the stack share an order")
+if layers:
+    for f in sorted(indexed - set(layer_of)):
+        err("indexed file in no layer: " + f)
+breaks = []
+if layers:
+    q = ("select fa.path, fb.path from relationships r join files fa on fa.id = r.src_file_id "
+         "join files fb on fb.id = r.dst_file_id where r.kind = 'includes' union all "
+         "select fa.path, fb.path from relationships r join symbols sa on sa.id = r.src_symbol_id "
+         "join symbols sb on sb.id = r.dst_symbol_id join files fa on fa.id = coalesce(r.site_file_id, sa.file_id) "
+         "join files fb on fb.id = sb.file_id where r.kind in ('calls', 'uses')")
+    seen = set()
+    for a, b in con.execute(q):
+        la, lb = layers.get(layer_of.get(a)), layers.get(layer_of.get(b))
+        if a == b or not la or not lb or la.get("side") or lb.get("side") or (a, b) in seen:
+            continue
+        if la["order"] > lb["order"]:
+            seen.add((a, b))
+            breaks.append("%s (%s) uses %s (%s)" % (a, la["id"], b, lb["id"]))
 for f, v in data["files"].items():
     if f not in indexed:
         err("file entry not indexed: " + f)
@@ -84,8 +132,10 @@ for q, v in data["symbols"].items():
 if chr(0x2014) in text or chr(0x2013) in text:
     err("em or en dash present")
 tops = [c for c in concepts.values() if c.get("parent") is None]
-print("concepts %d (top %d), flows %d, files %d, symbols %d" % (
-    len(concepts), len(tops), len(data["flows"]), len(data["files"]), len(data["symbols"])))
+print("concepts %d (top %d), flows %d, layers %d, files %d, symbols %d" % (
+    len(concepts), len(tops), len(data["flows"]), len(layers), len(data["files"]), len(data["symbols"])))
+for b in sorted(breaks):
+    print("layer break:", b)
 for e in errors:
     print("ERROR", e)
 sys.exit(1 if errors else 0)

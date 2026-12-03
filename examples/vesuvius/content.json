@@ -695,7 +695,8 @@
     "tests/test_plumbing.cpp",
     "tests/test_roundoff.cpp",
     "tests/test_fp.cpp",
-    "tests/test_perf.cpp"
+    "tests/test_perf.cpp",
+    "tests/test_operators_exact.cpp"
    ]
   },
   {
@@ -715,8 +716,8 @@
   },
   {
    "id": "tests.polymer",
-   "title": "Tests: polymer and compressible flow",
-   "plain": "Validates the viscoelastic and compressible models against published tables and between independent routes: Oldroyd-B and FENE-P channel flow, continuous-spectrum lines, polymer parameter conversions, compressible Couette and boundary-layer modes, velocity scales.",
+   "title": "Tests: physics models, polymer and compressible flow",
+   "plain": "Validates the physics models: every assembled operator is checked pointwise against the linearized equations of the papers, and the viscoelastic and compressible models are compared with published tables and between independent routes: Oldroyd-B and FENE-P channel flow, continuous-spectrum lines, polymer parameter conversions, compressible Couette and boundary-layer modes, velocity scales.",
    "parent": "support",
    "order": 4,
    "analogy": "Checking each special fluid against its own reference book.",
@@ -728,18 +729,20 @@
     "tests/fenep_convention.hpp",
     "tests/test_compressible.cpp",
     "tests/test_compressible_bl.cpp",
-    "tests/test_velocity_scale.cpp"
+    "tests/test_velocity_scale.cpp",
+    "tests/test_physics_residuals.cpp"
    ]
   },
   {
    "id": "tests.solvers",
    "title": "Tests: solvers",
-   "plain": "Checks that the dense, shift-and-invert, polynomial and distributed solvers agree with each other and with known eigenvalues, including MUMPS retries and multi-rank runs.",
+   "plain": "Checks that the dense, shift-and-invert, polynomial and distributed solvers agree with each other and with known eigenvalues, including MUMPS retries and multi-rank runs, and that the solvers and continuation tools report honest accuracy when faults are injected.",
    "parent": "support",
    "order": 5,
    "analogy": "Making sure all the routes give the same answer.",
    "members": [
-    "tests/test_solvers.cpp"
+    "tests/test_solvers.cpp",
+    "tests/test_solver_faults.cpp"
    ]
   },
   {
@@ -938,6 +941,256 @@
    "label": "timing tables and profiling cases that exercise the same solvers"
   }
  ],
+ "layers": [
+  {
+   "id": "apps",
+   "title": "Programs you run",
+   "order": 0,
+   "plain": "The command-line programs: cs_eig solves one case, cs_sweep scans a grid of parameters, cs_global runs the global and non-parallel problems, cs_homshear the homogeneous-shear problem, and cs_profile times the pieces of one solve. Each reads the settings, sets up the case, calls the solvers or studies, and writes the results. Programs may use every layer below; nothing in the library uses them.",
+   "analogy": "the front counter: it takes your order and hands back the result, the work happens behind it",
+   "members": [
+    "apps/cs_eig.cpp",
+    "apps/cs_global.cpp",
+    "apps/cs_homshear.cpp",
+    "apps/cs_profile.cpp",
+    "apps/cs_sweep.cpp"
+   ]
+  },
+  {
+   "id": "families",
+   "title": "Other kinds of stability problem",
+   "order": 1,
+   "plain": "Problem types with their own set-up and solve loop: wavy-wall channels by Floquet analysis, global and non-parallel stability (biglobal, PSE, harmonic linearized Navier-Stokes), and homogeneous shear. They build their own two-dimensional or harmonic operators from the foundation and assembly layers and call the eigenvalue solvers. They may use every layer below; homogeneous shear borrows the sweep driver from the study tools.",
+   "members": [
+    "include/cs/floquet.hpp",
+    "src/floquet.cpp",
+    "include/cs/global/hlns.hpp",
+    "include/cs/global/lns2d.hpp",
+    "include/cs/global/problem2d.hpp",
+    "include/cs/global/pse.hpp",
+    "src/global/hlns.cpp",
+    "src/global/lns2d.cpp",
+    "src/global/problem2d.cpp",
+    "src/global/pse.cpp",
+    "include/cs/homshear.hpp",
+    "src/homshear.cpp"
+   ]
+  },
+  {
+   "id": "studies",
+   "title": "Study tools: questions you ask of the solver",
+   "order": 2,
+   "plain": "Tools that call the solvers many times to answer a bigger question: scan a parameter grid, follow one mode as parameters change, find the critical point and the neutral curve, decide convective versus absolute instability (Briggs-Bers), compute eigenvalue sensitivities, reject spurious modes and measure transient energy growth. They work on any problem the layers below can build and know nothing of the programs above.",
+   "analogy": "the experiments you run with an instrument, as opposed to the instrument itself",
+   "members": [
+    "include/cs/sweep.hpp",
+    "src/sweep.cpp",
+    "include/cs/tracking.hpp",
+    "src/tracking.cpp",
+    "include/cs/neutral.hpp",
+    "src/neutral.cpp",
+    "include/cs/critical_point.hpp",
+    "src/critical_point.cpp",
+    "include/cs/briggs.hpp",
+    "src/briggs.cpp",
+    "include/cs/sensitivity.hpp",
+    "src/sensitivity.cpp",
+    "include/cs/filter.hpp",
+    "src/filter.cpp",
+    "include/cs/energy.hpp",
+    "src/energy.cpp"
+   ]
+  },
+  {
+   "id": "cases",
+   "title": "Set up a case and write the results",
+   "order": 3,
+   "plain": "Turns the run settings into a concrete problem and writes results out. cases.hpp picks the base flow, the coordinate map, the velocity scale and the physics model from the settings and returns a builder that makes the operator for any Reynolds number; polymer_keys reads the typed polymer inputs; io writes eigenvalues and eigenfunctions to HDF5. It uses the physics, solvers result type, assembly and foundation below.",
+   "members": [
+    "include/cs/cases.hpp",
+    "include/cs/polymer_keys.hpp",
+    "include/cs/io.hpp",
+    "src/io.cpp"
+   ]
+  },
+  {
+   "id": "solvers",
+   "title": "Eigenvalue solvers",
+   "order": 4,
+   "plain": "Find eigenvalues and eigenvectors of an assembled operator, without knowing what physics it came from: dense LAPACK for the full spectrum, SLEPc shift-and-invert and polynomial solvers with MUMPS for large sparse problems, distributed assembly across MPI ranks, and Newton refinement with accuracy estimates. They take a Problem or a polynomial operator from the assembly layer and return eigenpairs.",
+   "analogy": "a calculator that solves any matrix you give it, whatever the matrix stands for",
+   "members": [
+    "include/cs/solvers/dense.hpp",
+    "include/cs/solvers/eigen_result.hpp",
+    "include/cs/solvers/refine.hpp",
+    "include/cs/solvers/slepc.hpp",
+    "src/solvers/dense.cpp",
+    "src/solvers/petsc_util.hpp",
+    "src/solvers/refine.cpp",
+    "src/solvers/slepc_dist.cpp",
+    "src/solvers/slepc_eps.cpp",
+    "src/solvers/slepc_ksp.cpp",
+    "src/solvers/slepc_lu.cpp",
+    "src/solvers/slepc_pep.cpp",
+    "src/solvers/slepc_session.cpp"
+   ]
+  },
+  {
+   "id": "physics",
+   "title": "Physics models and base flows",
+   "order": 5,
+   "plain": "The fluid models and the steady flows they are linearized about: incompressible (primitive variables and Orr-Sommerfeld/Squire), viscoelastic Oldroyd-B and FENE-P, compressible Navier-Stokes, polymer parameter conversion, and base flows such as channel, Couette, Blasius, mixing layer and compressible boundary layers. Each model writes its linearized equations as terms in a Problem. They use the assembly and foundation layers; they do not call the solvers.",
+   "members": [
+    "include/cs/physics/compressible.hpp",
+    "include/cs/physics/incompressible.hpp",
+    "include/cs/physics/polymer_params.hpp",
+    "include/cs/physics/viscoelastic.hpp",
+    "src/physics/compressible.cpp",
+    "src/physics/incompressible.cpp",
+    "src/physics/polymer_params.cpp",
+    "src/physics/viscoelastic.cpp",
+    "include/cs/baseflow.hpp",
+    "src/baseflow/analytic.cpp",
+    "src/baseflow/blasius.cpp",
+    "src/baseflow/compressible_bl.cpp",
+    "src/baseflow/compressible_couette.cpp",
+    "include/cs/baseflow_compressible.hpp"
+   ]
+  },
+  {
+   "id": "assembly",
+   "title": "Problem assembly",
+   "order": 6,
+   "plain": "Collects the terms of a set of equations and turns them into sparse matrices: Problem holds fields, equations, interior terms and boundary conditions and assembles them with the ultraspherical method; PolyOperator stores the result as a polynomial in kx and omega; parity splits symmetric channel problems into even and odd halves. It knows nothing of any particular physics and uses only the foundation.",
+   "analogy": "a form that any physics model fills in, and a machine that turns the form into matrices",
+   "members": [
+    "include/cs/problem.hpp",
+    "src/problem.cpp",
+    "src/problem_rows.cpp",
+    "include/cs/poly_operator.hpp",
+    "src/poly_operator.cpp",
+    "include/cs/parity.hpp",
+    "src/parity.cpp"
+   ]
+  },
+  {
+   "id": "foundation",
+   "title": "Numerical foundation",
+   "order": 7,
+   "plain": "The basic pieces everything else stands on: number types, Chebyshev series, ultraspherical differentiation and multiplication operators, coordinate mappings, compensated summation, the run settings parser (key=value and case files), the floating-point probe and a timer. These files use only each other and external libraries.",
+   "analogy": "the ruler, the units and the grammar that the rest of the code is written in",
+   "members": [
+    "include/cs/types.hpp",
+    "include/cs/args.hpp",
+    "src/args.cpp",
+    "src/case_file.cpp",
+    "include/cs/chebyshev.hpp",
+    "src/chebyshev.cpp",
+    "include/cs/ultraspherical.hpp",
+    "src/ultraspherical.cpp",
+    "include/cs/mapping.hpp",
+    "src/mapping.cpp",
+    "include/cs/neumaier.hpp",
+    "include/cs/fp_probe.hpp",
+    "src/fp_probe.cpp",
+    "include/cs/timer.hpp"
+   ]
+  },
+  {
+   "id": "external",
+   "title": "External libraries",
+   "order": 8,
+   "plain": "Libraries that vesuvius builds on but does not contain: PETSc, SLEPc and MUMPS for large sparse eigenproblems, LAPACK for dense ones, Eigen for matrices, MPI for running on many processes, Kokkos for threads, HDF5 for output files and toml++ for case files. The box lists which layers include each one.",
+   "members": [],
+   "external": {
+    "PETSc, SLEPc and MUMPS": [
+     "petsc",
+     "slepc",
+     "mumps",
+     "dmumps",
+     "zmumps"
+    ],
+    "LAPACK": [
+     "lapack",
+     "lapacke"
+    ],
+    "Eigen": [
+     "Eigen/",
+     "unsupported/Eigen/"
+    ],
+    "MPI": [
+     "mpi.h"
+    ],
+    "Kokkos": [
+     "Kokkos_"
+    ],
+    "HDF5": [
+     "hdf5"
+    ],
+    "toml++": [
+     "toml++/"
+    ],
+    "CUDA (GPU benchmark only)": [
+     "cuda",
+     "cusolver",
+     "cuComplex"
+    ],
+    "Catch2 (tests only)": [
+     "catch2/"
+    ]
+   }
+  },
+  {
+   "id": "tests",
+   "title": "Tests",
+   "order": 9,
+   "side": true,
+   "plain": "The Catch2 test suite. Tests sit beside the layers rather than in them: each test may use any layer, and no library code uses a test. They check the foundation against exact answers, the physics against the papers, the solvers under faults, and the whole pipeline against published benchmarks.",
+   "members": [
+    "tests/fenep_convention.hpp",
+    "tests/main.cpp",
+    "tests/test_blasius.cpp",
+    "tests/test_briggs.cpp",
+    "tests/test_compressible.cpp",
+    "tests/test_compressible_bl.cpp",
+    "tests/test_energy.cpp",
+    "tests/test_floquet.cpp",
+    "tests/test_fp.cpp",
+    "tests/test_global.cpp",
+    "tests/test_homshear.cpp",
+    "tests/test_incompressible.cpp",
+    "tests/test_neutral.cpp",
+    "tests/test_operators.cpp",
+    "tests/test_operators_exact.cpp",
+    "tests/test_parity.cpp",
+    "tests/test_perf.cpp",
+    "tests/test_physics_residuals.cpp",
+    "tests/test_plumbing.cpp",
+    "tests/test_polymer_params.cpp",
+    "tests/test_roundoff.cpp",
+    "tests/test_solver_faults.cpp",
+    "tests/test_solvers.cpp",
+    "tests/test_velocity_scale.cpp",
+    "tests/test_visco_extras.cpp",
+    "tests/test_viscoelastic.cpp",
+    "tests/test_zhang2013.cpp"
+   ]
+  },
+  {
+   "id": "tools",
+   "title": "Helper tools and benchmarks",
+   "order": 10,
+   "side": true,
+   "plain": "Standalone helpers outside the library: a GPU benchmark for dense eigenvalue solves, and Python scripts that generate the compressible terms, convert FENE-P parameter conventions and rename symbols. They sit beside the layers and are not used by the code.",
+   "members": [
+    "scripts/gpu/dense_geev.cpp",
+    "tools/gen_compressible.py",
+    "tools/fenep_convert.py",
+    "tools/rename_symbols.py",
+    "tools/test_fenep_convert.py"
+   ]
+  }
+ ],
  "files": {
   "include/cs/args.hpp": {
    "plain": "Declares the key=value argument handling shared by all the command-line drivers. Args collects command-line keys (and the keys of an optional TOML case file, with the command line winning), validates them, and gives typed access (string, real, integer, complex) while remembering which keys were actually read. UnreadWarning prints a warning at exit for keys that were given but never read, which catches a key meant for another driver or mode. The number parsers and key checker are implemented in src/args.cpp. Every driver builds its Problem from an Args object (see cases.hpp).",
@@ -1010,8 +1263,8 @@
    "sha256": "19e4197e58d39ce5e1b70cbd4b11099b10cfe98deaa03746aef649e828367b83"
   },
   "include/cs/mapping.hpp": {
-   "plain": "Declares Mapping, which carries the stretching from the computational interval xi in [-1, 1] to physical y. Physics code writes physical derivatives d^k/dy^k, and the map turns them into combinations of xi derivatives with Chebyshev-series coefficients. It supplies identity, linear, Malik and atanh maps plus end-point data for boundary rows.",
-   "sha256": "ea1bcc1d9470f9c67f29f0380d95bc63de4b3ecf93a0cc2941d6a54b165ced75"
+   "plain": "Declares Mapping, which carries the stretching from the computational interval xi in [-1, 1] to physical y. Physics code writes physical derivatives d^k/dy^k, and the map turns them into combinations of xi derivatives with Chebyshev-series coefficients. It supplies identity, linear, Malik and atanh maps. For boundary rows it also gives the end-point values of those coefficients from Taylor series of dxi/dy about each end, which stay accurate on strongly stretched maps where summing the Chebyshev series there would cancel.",
+   "sha256": "9b04ed17d147ec94bfdaa8b30d9235f89291d7b4220cf372992f4459e1b812dc"
   },
   "include/cs/parity.hpp": {
    "plain": "Declares the parity reduction for symmetric channel problems: when U(y) is even and the boundary conditions are symmetric, every mode is even or odd in y, so the system splits into two half-size problems. It defines the ParityOperator result and functions to reduce, assemble, expand eigenvectors and parse parity text. The convention is that the parity given is that of the wall-normal velocity v.",
@@ -1061,8 +1314,8 @@
    ]
   },
   "src/mapping.cpp": {
-   "plain": "Implements the coordinate maps (identity, linear, Malik, atanh) and the chain rule that expresses d^k/dy^k through xi derivatives. It also keeps Taylor data of the Jacobian at both ends so boundary rows stay accurate on strongly stretched maps, where summing the Chebyshev series would cancel badly. Used by every operator builder and base flow.",
-   "sha256": "74f7c33414daab3ff747424fe1e2af061fb1e955f7b702dc99da2296253d359b",
+   "plain": "Implements the coordinate maps (identity, linear, Malik, atanh) and the chain rule that expresses d^k/dy^k through xi derivatives. Each map also stores Taylor coefficients of dxi/dy about both ends, and derivative_expansion_at_end builds the end-point chain-rule coefficients from them by a recursion on truncated Taylor series. This keeps boundary rows accurate on strongly stretched maps, where summing the Chebyshev series would cancel badly. Used by every operator builder and base flow.",
+   "sha256": "bf954aa3ed1ffa62dd389e6baa927fe8f551c8d59f6e8b1b753ed61b452900ab",
    "math": [
     "core.mapping"
    ]
@@ -1104,8 +1357,8 @@
    "sha256": "b889da3b09d998aae3aaff48ff2de53dc70aa51b27ddb9326323e2f70ac0cfd4"
   },
   "include/cs/energy.hpp": {
-   "plain": "Declares the tools for non-modal analysis: energy norms built from weighted integrals of the fields, the Gram matrix of such a norm, a modal basis from eigenvectors, transient energy growth G(t), resolvent norm and pseudospectra. A norm is a list of NormTerm entries (field, derivative order, weight in y) and gram() turns it into a matrix that gives the energy of any coefficient vector. Concrete norms are provided for incompressible kinetic energy, Orr-Sommerfeld/Squire variables and the compressible Chu energy. The growth and resolvent are computed in the span of the supplied eigenmodes following Reddy, Schmid and Henningson (1993).",
-   "sha256": "d28d3765574a81b07727a00ae2d9369f0f0415f9ce293f14da6cc5bdafa77e9d",
+   "plain": "Declares the tools for non-modal analysis: energy norms built from weighted integrals of the fields, the Gram matrix of such a norm, a modal basis from eigenvectors, transient energy growth G(t), resolvent norm and pseudospectra. A norm is a list of NormTerm entries (field, derivative order, weight in y) and gram() turns it into a matrix that gives the energy of any coefficient vector; on stretched maps the quadrature adds points according to how close the pole of the map Jacobian is to the interval. Concrete norms are provided for incompressible kinetic energy, Orr-Sommerfeld/Squire variables and the compressible Chu energy. The growth and resolvent are computed in the span of the supplied eigenmodes following Reddy, Schmid and Henningson (1993); the modes are not checked for resolution, so spurious modes must be filtered out first.",
+   "sha256": "9906b7d551b4b1b101ab57a77f8728dce9121393a5b6ee039dcfcb0df050f1ab",
    "math": [
     "sec:core.nonmodal"
    ]
@@ -1161,8 +1414,8 @@
    ]
   },
   "src/energy.cpp": {
-   "plain": "Implements the energy norms and the non-modal tools declared in energy.hpp. The Gram matrix is computed by Clenshaw-Curtis quadrature at Chebyshev nodes, with the map Jacobian included and extra points for strongly stretched maps. On top of it, ModalBasis normalizes the supplied eigenvectors, drops nearly dependent ones with an incremental Cholesky test, and stores a factor F so that growth G(t) = ||F exp(-i Omega t) F^{-1}||^2 and the resolvent norm are small dense SVDs. Pseudospectra are the log of the resolvent norm over a grid in the omega plane.",
-   "sha256": "dc46f07dacb293ea872098763f5108325199f68b332df82a6140b81308eada4a",
+   "plain": "Implements the energy norms and the non-modal tools declared in energy.hpp. The Gram matrix is computed by Clenshaw-Curtis quadrature at Chebyshev nodes, with the map Jacobian included; for the Malik map the number of extra points follows from how close the pole of the Jacobian is to the interval (a Bernstein ellipse estimate), so strongly stretched maps get more points. On top of it, ModalBasis normalizes the supplied eigenvectors, drops nearly dependent ones with an incremental Cholesky test, and stores a factor F so that growth G(t) = ||F exp(-i Omega t) F^{-1}||^2 and the resolvent norm are small dense SVDs. Pseudospectra are the log of the resolvent norm over a grid in the omega plane.",
+   "sha256": "b7e78b207c3c465e2ca9725c109dfdd86d631cbe419e5b7725ac7f37cd65601e",
    "math": [
     "core.energy"
    ]
@@ -1196,8 +1449,8 @@
    ]
   },
   "src/physics/viscoelastic.cpp": {
-   "plain": "Implements the viscoelastic channel and Couette problem. It first computes the steady base state: a simple shear state (with a cubic for the FENE-P stretch function), the channel profile for zero or nonzero polymer diffusion, or a given U(y) for Oldroyd-B. It then writes all linearized momentum, continuity and conformation terms in the ten-field indexing, assembles them into a Problem with the right fields and boundary rows, and builds the total disturbance energy norm that uses the affine-invariant metric on the conformation tensor. A residual function checks the base state against the steady equations.",
-   "sha256": "3dd9881ff681e623dde2f9a5f672e346748eaae0d8a5a5cfb41ff08d9dcbe208",
+   "plain": "Implements the viscoelastic channel and Couette problem. It first computes the steady base state: a simple shear state (with a cubic for the FENE-P stretch function), the channel profile for zero or nonzero polymer diffusion, or a given U(y) for Oldroyd-B. It then writes all linearized momentum, continuity and conformation terms in the ten-field indexing, assembles them into a Problem with the right fields and boundary rows, and builds the total disturbance energy norm that uses the affine-invariant metric on the conformation tensor. A comment explains why, without polymer diffusion, the C_zz equation is projected with a lower-order basis than the other components and why that is still consistent. A residual function checks the base state against the steady equations.",
+   "sha256": "60b51dff88eddd856bfaa2bb406cf560b87cca11ca7d6e6a69786ab5b730fcaf",
    "math": [
     "physics.viscoelastic"
    ]
@@ -1210,8 +1463,8 @@
    ]
   },
   "src/problem.cpp": {
-   "plain": "Implements the Problem builder and its ultraspherical assembly. term_operator forms, column by column, the banded matrix for one term coef(y) d^d/dy^d by multiplying, differentiating and converting between ultraspherical bases, keeping only the interior rows. Problem::assemble checks the structure (square system, each field primary for one equation, no empty boundary rows), sums all term and boundary-condition triplets by (kx power, omega power), and returns a PolyOperator. A cache avoids rebuilding identical term operators, and a slow reference implementation is kept for validation.",
-   "sha256": "e3fec340872cafc77898440d1ae0752dd53d21bd0721563e64c1ddc8087c6cf1",
+   "plain": "Implements the Problem builder and its ultraspherical assembly. term_operator forms, column by column, the banded matrix for one term coef(y) d^d/dy^d by multiplying, differentiating and converting between ultraspherical bases, keeping only the interior rows. Boundary rows take the end-point chain-rule coefficients from the mapping's Taylor data, which avoids cancellation on the Malik map. Problem::assemble checks the structure (square system, each field primary for one equation, no empty boundary rows), sums all term and boundary-condition triplets by (kx power, omega power), and returns a PolyOperator. A cache avoids rebuilding identical term operators, and a slow reference implementation is kept for validation.",
+   "sha256": "58df3203ddf601ba5b94a52957130867fcdfb2e0568b612e40d4a494b673c273",
    "math": [
     "core.problem"
    ]
@@ -1224,12 +1477,12 @@
    ]
   },
   "apps/cs_sweep.cpp": {
-   "plain": "The command-line program that sweeps a grid of Reynolds number and streamwise wavenumber kx and reports the least stable temporal eigenvalue omega at each point, writing a CSV (and optionally the leading eigenmodes to HDF5). Each point is built into a polynomial operator, solved with dense LAPACK (the full spectrum), and given accuracy estimates (backward error, condition numbers) from inverse iteration. With track=1 it instead follows one mode along each kx line by Newton continuation, so the output stays on one physical branch. It uses the sweep driver to spread points or lines over MPI ranks, either statically or with a master-worker queue, and a failing point becomes a NaN row instead of stopping the run.",
-   "sha256": "54789d9c8a6c86de12bf390e65eb66273bf77b7fcc2cfebbed543c7586324bd3"
+   "plain": "The command-line program that sweeps a grid of Reynolds number and streamwise wavenumber kx and reports the least stable temporal eigenvalue omega at each point, writing a CSV (and optionally the leading eigenmodes to HDF5). Each point is built into a polynomial operator, solved with dense LAPACK (the full spectrum), and given accuracy estimates (backward error, condition numbers) from inverse iteration. With track=1 it instead follows one mode along each kx line by Newton continuation, so the output stays on one physical branch. It uses the sweep driver to spread points or lines over MPI ranks, either statically or with a master-worker queue. A point (or tracked line) that throws does not stop the run: its row keeps Re and kx with NaN values, the failures are listed on stderr and the program exits with code 1.",
+   "sha256": "90c2408032f7f86ad8029171ca18f636b69c89cf02ff7270e382fc489ed15ddd"
   },
   "include/cs/briggs.hpp": {
-   "plain": "Declares the tools for deciding whether a spatial wave is downstream- or upstream-travelling (Briggs-Bers criterion) and for finding saddle points of omega(kx), which mark absolute instability. A branch is classified by moving omega far up the imaginary axis and watching which half plane kx ends in. The saddle point is found by Newton iteration on d omega/d kx = 0, and a pinch check confirms that the saddle joins one downstream and one upstream branch. Inputs are a polynomial operator and starting eigenpairs; outputs are small result structs.",
-   "sha256": "1b5852beb40aecbf72a39a836504274a0a3bb0ccfc915f154200e43c1c460e18"
+   "plain": "Declares the tools for deciding whether a spatial wave is downstream- or upstream-travelling (Briggs-Bers criterion) and for finding saddle points of omega(kx), which mark absolute instability. A branch is classified by moving omega far up the imaginary axis and watching which half plane kx ends in; a step is accepted only when the refined pair is finite, its eigenvector overlaps the previous one and its normalized backward error is below a set limit, and is halved otherwise. The result keeps the end eigenpair with its accuracy estimates. The saddle point is found by Newton iteration on d omega/d kx = 0, and a pinch check confirms that the saddle joins one downstream and one upstream branch. Inputs are a polynomial operator and starting eigenpairs; outputs are small result structs.",
+   "sha256": "249400760b9f380d1b92204ec1f968b37d5390ae25ca4ec47baf5e6d9327bafc"
   },
   "include/cs/critical_point.hpp": {
    "plain": "Declares the search for the critical point (the nose of the neutral curve, the lowest Reynolds number where a mode becomes unstable). It solves two equations, omega_i = 0 and Im(d omega/d kx) = 0, by Newton iteration in (Re, kx). Several overloads differ only in how the starting mode is chosen: least stable, nearest a target, a supplied eigenpair, or one that survives a spurious-mode filter. It also declares the helpers that pick temporal modes and the SeedFilter settings.",
@@ -1239,8 +1492,8 @@
    ]
   },
   "include/cs/neutral.hpp": {
-   "plain": "Declares neutral-curve tracing, the curve in the (Re, kx) plane where the growth rate omega_i is zero. The curve is followed by pseudo-arclength continuation (steps along the curve tangent, corrected by Newton) in coordinates (ln Re, kx/kx_c). Both branches start at the critical point and are traced until Re reaches a chosen maximum, landing exactly on it. The header documents the step-halving rules and what happens when a branch ends early.",
-   "sha256": "683fd4f73f0914e689c1a6039f74e37b1003f004122d709ba6fa4e44e99801f5"
+   "plain": "Declares neutral-curve tracing, the curve in the (Re, kx) plane where the growth rate omega_i is zero. The curve is followed by pseudo-arclength continuation (steps along the curve tangent, corrected by Newton) in coordinates (ln Re, kx/kx_c). Both branches start at the critical point and are traced until Re reaches a chosen maximum, landing exactly on it. If a branch cannot continue (step too small, landing fails, or the step limit runs out) it ends at its last accepted point with a warning, and the other branch is kept; if the maximum Re is not above the critical Re, both branches are empty.",
+   "sha256": "0d898739e0262d1bdbb5d418bbe82f5bb16ca204be5fbf0011aa94037a826373"
   },
   "include/cs/sensitivity.hpp": {
    "plain": "Declares first-order eigenvalue sensitivity, computed from the left and right eigenvectors. It gives d omega/d kx (the group velocity, complex for complex kx) and d omega/d s for any parameter s whose operator derivative is supplied. These derivatives are the basis of the critical-point, neutral-curve and saddle-point searches.",
@@ -1259,23 +1512,23 @@
    "sha256": "ce68d73003dd9dea77a4dbb974f3684017f87dcdf87f361bbf94633fe6cdaa91"
   },
   "include/cs/solvers/slepc.hpp": {
-   "plain": "Declares the SLEPc back ends for large sparse problems: shift-invert Krylov-Schur (a method that finds eigenvalues near a chosen target by factoring a shifted matrix) for A x = omega B x, and TOAR (a polynomial eigen solver) for polynomial problems. It also declares a reusable parallel sparse direct solver (LU, usually MUMPS, a parallel sparse direct solver), distributed row-wise assembly, and the options struct controlling tolerances and MUMPS workspace. Matrices come in as Eigen sparse matrices and each MPI rank takes its own rows.",
-   "sha256": "3585e34c107bf0a92ae47f0d012275180b8de40b46d55f04019fd91fb434e52b",
+   "plain": "Declares the SLEPc back ends for large sparse problems: shift-invert Krylov-Schur (a method that finds eigenvalues near a chosen target by factoring a shifted matrix) for A x = omega B x, and TOAR (a polynomial eigen solver) for polynomial problems. It also declares a reusable parallel sparse direct solver (LU, usually MUMPS), distributed row-wise assembly, and the options struct controlling tolerances and MUMPS workspace. The comments warn that SLEPc's tolerance is measured on the shift-inverted problem, so every returned pair carries its residual and normalized backward error on the original problem. Matrices come in as Eigen sparse matrices and each MPI rank takes its own rows.",
+   "sha256": "0f24fb4f2c569ff7f84f96248f1fe071949b23103c70927e8a949d481744fd5d",
    "math": [
     "sec:solvers"
    ]
   },
   "include/cs/sweep.hpp": {
-   "plain": "Declares the parallel parameter-sweep driver. Each point of a parameter grid is an independent problem, handed out either statically (round robin over groups of ranks) or dynamically (a master hands out points as workers finish). Groups of ranks can cooperate on one distributed problem. A point that throws is recorded as a failure with a NaN row so the rest of the sweep survives.",
-   "sha256": "9932b70953f70e7d5afab1d1e4328bc7dc57714ed7ca7c8c6f88574b32bf9187"
+   "plain": "Declares the parallel parameter-sweep driver. Each point of a parameter grid is an independent problem, handed out either statically (round robin over groups of ranks) or dynamically (a master hands out points as workers finish). Groups of ranks can cooperate on one distributed problem. run_sweep_all returns the rows and a list of failed points with their messages, so a point that throws leaves a NaN row and the rest of the sweep survives; run_sweep instead throws once all points have run if any failed.",
+   "sha256": "632b4324a06379a91ecc9fc6720ebfd7f2e238c22735008e18870aeaa95fcfab"
   },
   "include/cs/tracking.hpp": {
-   "plain": "Declares mode tracking along a parameter path, so that a sweep follows one physical eigenmode instead of jumping to whichever is least stable. Each step refines the previous eigenpair on the new operator, and falls back to a full dense spectrum and an eigenvector-overlap match if the step looks wrong. It also declares the overlap measure and the options and result structs.",
-   "sha256": "535c6eee5be75896c0ca7543a94d87a6db1726811e1a970e0fa2b2512b5328e7"
+   "plain": "Declares mode tracking along a parameter path, so that a sweep follows one physical eigenmode instead of jumping to whichever is least stable. Each step refines the previous eigenpair on the new operator, and falls back to a full dense spectrum and an eigenvector-overlap match if the step looks wrong or its backward error is too large. The comments note that this threshold is absolute, so callers who need the eigenvalue to a given accuracy should also check the forward error estimate. It also declares the overlap measure and the options and result structs.",
+   "sha256": "3d7ad687296937e55b1c22b49b77eef2e6ca322d34d956e8c63e81ac936d4b83"
   },
   "src/briggs.cpp": {
-   "plain": "Implements the Briggs-Bers branch classification and saddle-point search. A spatial eigenvalue kx is continued while omega is moved vertically up the complex plane, with step halving when Newton fails or the mode jumps, and the final sign of Im(kx) says downstream or upstream. The saddle search uses Newton on the group velocity d omega/d kx. The pinch check splits the double root by a small imaginary shift in omega and verifies that the two branches come from opposite sides.",
-   "sha256": "c0634fb9c0585748420e3a551de77bfce8dfb5bb8a991a6b3c6695d2f06e4aef",
+   "plain": "Implements the Briggs-Bers branch classification and saddle-point search. A spatial eigenvalue kx is continued while omega is moved vertically up the complex plane; a step is rejected and halved when kx is not finite, the mode jumps (low eigenvector overlap) or Newton has not converged (backward error too large), and the final sign of Im(kx) says downstream or upstream. The last accepted eigenpair is stored with the result. The saddle search uses Newton on the group velocity d omega/d kx. The pinch check splits the double root by a small imaginary shift in omega and verifies that the two branches come from opposite sides.",
+   "sha256": "1f8f192a3d40ec4df5398b2cb3a55eb0bb9211c7aa65f8a223871f4ae166ada4",
    "math": [
     "analysis.briggs"
    ]
@@ -1288,8 +1541,8 @@
    ]
   },
   "src/neutral.cpp": {
-   "plain": "Implements neutral-curve tracing by pseudo-arclength continuation. For each point it refines the eigenpair, gets the gradient of omega_i in (ln Re, kx/kx_c) from the adjoint formula and a forward difference of the operator in Re, then predicts along the tangent and corrects with Newton. Steps are halved when the corrector fails or the eigenvector overlap drops, and the last step is replaced by a Newton solve in kx exactly at the maximum Reynolds number. Early ends print a warning from rank 0 and keep what was traced.",
-   "sha256": "ebb84ce03fa956c08b6553515b9b03e89a28e83a608e6f83a76ab3a7f3343d77",
+   "plain": "Implements neutral-curve tracing by pseudo-arclength continuation. For each point it refines the eigenpair, gets the gradient of omega_i in (ln Re, kx/kx_c) from the adjoint formula and a forward difference of the operator in Re, then predicts along the tangent and corrects with Newton. Steps are halved when the corrector fails or the eigenvector overlap drops, and the last step is replaced by a Newton solve in kx exactly at the maximum Reynolds number. Every early end (step underflow, failed landing, step limit) keeps what was traced and prints a warning from rank 0; a maximum Re at or below the critical Re gives empty branches.",
+   "sha256": "5e8649f58a7390a5b4f9e82e72318d15380b1c46fafab8b626d28fa584a2536f",
    "math": [
     "analysis.neutral"
    ]
@@ -1318,11 +1571,11 @@
   },
   "src/solvers/slepc_dist.cpp": {
    "plain": "Implements the distributed-assembly path of the SLEPc eigen solver (Level B). Each MPI rank builds only the matrix rows PETSc assigns to it, so no rank ever holds the whole matrix. It then runs shift-invert Krylov-Schur, gathers the eigenvectors on every rank, and computes residuals and backward errors by summing over the group. It is kept apart from the replicated-matrix path on purpose.",
-   "sha256": "ca67bc2b69886b83f5353b383c3fcf69e1764b6a81a9a46edaff8a6fdf10d04e"
+   "sha256": "ac3f3c2e99ede99e0d22b355cb306b51eeb445c60bd2137ed94c82d0d2d53d1e"
   },
   "src/solvers/slepc_eps.cpp": {
-   "plain": "Implements the shared PETSc/SLEPc plumbing and the standard eigen solver for A x = omega B x. The plumbing converts Eigen matrices to PETSc (including a dense fast path), handles MUMPS options and fill reports, checks that the requested LU package exists, and automatically retries a MUMPS factorization with a bigger workspace when it runs out. The eps function itself runs shift-invert Krylov-Schur around a target, returns every converged pair with unit-norm vectors, and computes a normalized backward error because SLEPc's tolerance is measured on the shifted problem.",
-   "sha256": "3625aba85d25109556350ad6b84c4c2edd5e616d460be908322b0417ccc9b60a"
+   "plain": "Implements the shared PETSc/SLEPc plumbing and the standard eigen solver for A x = omega B x. The plumbing converts Eigen matrices to PETSc (including a dense fast path), handles MUMPS options and fill reports, checks that the requested LU package exists (the error lists the packages this build does have), and automatically retries a MUMPS factorization with a bigger workspace when it runs out. The eps function itself runs shift-invert Krylov-Schur around a target, returns every converged pair with unit-norm vectors, and computes a normalized backward error because SLEPc's tolerance is measured on the shifted problem.",
+   "sha256": "9b2cba4ec56db9e0c07eef2458e3b2d480a1a24924f6d25dbdca9e691c650afe"
   },
   "src/solvers/slepc_ksp.cpp": {
    "plain": "Implements a one-shot sparse direct solve a x = b with PETSc: KSP in preonly mode with an LU preconditioner, which is just a factorization plus triangular solves. MUMPS gets a generous workspace default and the same automatic retry on workspace failure. The matrix and right-hand side are replicated on every rank and the solution is gathered back to all ranks.",
@@ -1334,15 +1587,15 @@
   },
   "src/solvers/slepc_pep.cpp": {
    "plain": "Implements the polynomial eigen solver using SLEPc's TOAR method (a Krylov method that works directly on the polynomial without forming the large companion matrix) with shift-invert about a target. It rejects a zero leading coefficient, which would crash the scaling step, and optionally applies scalar scaling. It returns converged pairs with a residual and a normalized backward error computed from the polynomial coefficients.",
-   "sha256": "26630afc34467a25cba9bbfd5aac8fc230a14e3229af5f0cf2dbb5c23dc2a6bf"
+   "sha256": "bca6909e6d74a12df64638b8c1aa2baef574fa1a0384662215044e32e33d6827"
   },
   "src/solvers/slepc_session.cpp": {
    "plain": "Implements the small RAII wrapper that starts SLEPc (and therefore PETSc and MPI) on construction and shuts it down on destruction. Programs create one Session at the top of main so initialization and finalization are paired even when exceptions occur. It throws if initialization fails.",
    "sha256": "d1a8a92af577a41b10bdd7eab5a61e80c7f00468c7f721e2badfa793c339b654"
   },
   "src/sweep.cpp": {
-   "plain": "Implements the parallel sweep driver. The static schedule deals points to groups of MPI ranks round robin, optionally using Kokkos threads, and gathers the group leaders' rows to rank 0 at the end. The dynamic schedule uses rank 0 as a master that hands out one point at a time to idle groups, which balances uneven costs. Failures are caught per point, agreed on across each group so no rank is left waiting in a collective call, and gathered into a list on all ranks.",
-   "sha256": "ac7048da3350d90749d8aa2a5477522e081b282007cd00249754661eb5c98238"
+   "plain": "Implements the parallel sweep driver. The static schedule deals points to groups of MPI ranks round robin, optionally using Kokkos threads, and gathers the group leaders' rows to rank 0 at the end. The dynamic schedule uses rank 0 as a master that hands out one point at a time to idle groups, which balances uneven costs. Failures are caught per point, agreed on across each group so no rank is left waiting in a collective call, and gathered with their messages on all ranks; the failed point keeps a NaN row. run_sweep_all returns rows and failures, and run_sweep wraps it and throws if any point failed.",
+   "sha256": "de0dc5440adc8b3ed1b170b8376f90b57d91c31c7beffc2f185c562aff369269"
   },
   "src/tracking.cpp": {
    "plain": "Implements mode tracking along a parameter path. Each step refines the previous eigenpair on the new operator and accepts it if the eigenvector overlap is high and the normalized backward error is small. Otherwise it computes the full dense spectrum and picks the eigenvector with the best overlap with the previous one, breaking ties by eigenvalue distance. This is what keeps sweeps on one branch through near-crossings.",
@@ -1489,8 +1742,8 @@
    "sha256": "730f77726b790046d322feaba721cb0b1c010f1450f2f6fce20acdecdaf32fb4"
   },
   "tests/test_neutral.cpp": {
-   "plain": "Tests neutral-curve continuation, which follows the curve where omega_i = 0 in the (Re, kx) plane. It runs on plane Poiseuille and Blasius flows, checking the traced curve against known critical values, and checks that when tracing ends early the partial branches are kept. Faults in the predictor-corrector or the sensitivity gradients would break it.",
-   "sha256": "30e91e7967edb195cbb9713143d9f49dc871fe4dc55362baf9013e4870784ab8"
+   "plain": "Tests neutral-curve continuation, which follows the curve where omega_i = 0 in the (Re, kx) plane. It runs on plane Poiseuille and Blasius flows, checking the traced curve against known critical values. It also checks the early ends: with a tiny step limit both branches keep their partial points, and with a maximum Re below the critical Re only the critical point is returned. Faults in the predictor-corrector or the sensitivity gradients would break it.",
+   "sha256": "c748472fc4f2a41c435717f9fda6a72507f4b8ec19d280f370e93bc646065233"
   },
   "tests/test_operators.cpp": {
    "plain": "Tests the low-level numerical building blocks against exact results on polynomials and smooth functions: Chebyshev series, ultraspherical (sparse Chebyshev-family) derivative and conversion operators, multiplication operators and their fast versions, the coordinate-mapping derivative expansion, spectral convergence of a boundary value problem, argument parsing, and assembly rejecting malformed problems. These underpin every other result.",
@@ -1535,6 +1788,18 @@
   "tests/test_zhang2013.cpp": {
    "plain": "Reproduces benchmarks from Zhang, Lashgari, Zaki and Brandt (JFM 737, 2013) on linear stability of viscoelastic Oldroyd-B and FENE-P channel flow. It uses the paper's convention, mapped through the conversion in fenep_convention.hpp, and records the conventions found by computation. A mismatch in the viscoelastic model or its parameter conversion would show as eigenvalue differences from the published values.",
    "sha256": "8c69e87b78ec1467e71b90c49bf55781eeb7f0d1f7838ebb34a586a11d393de7"
+  },
+  "tests/test_operators_exact.cpp": {
+   "plain": "Checks the discretization core against reference values computed independently of the code under test: pointwise evaluation by three-term recurrences, the Chebyshev differential equation for derivatives, closed-form map derivatives and monomial arithmetic, with double-double numbers where the reference must be more accurate than the result. It covers the ultraspherical derivative, conversion and multiplication operators up to N = 1000, maps and their round trips, term operators and boundary rows on every map (including the Malik far end with d >= 2), distributed assembly, parity splitting, Orszag's eigenvalue to N = 1000 and the Gram matrix and transient growth. A failure here points at the numerical foundation, not the physics.",
+   "sha256": "e9006cf1ffca2c394290f366b3057c70a14bb8dbc5c5bf2c636bf89ed110e77a"
+  },
+  "tests/test_physics_residuals.cpp": {
+   "plain": "Checks the assembled operator of every physics module against the linearized equations as written in the papers, not against the code's own term lists. Each test applies P(kx, omega) to the Chebyshev coefficients of smooth manufactured fields and compares the interior rows with the residual evaluated pointwise, with derivatives taken analytically and the maps differentiated by hand. It covers Orr-Sommerfeld/Squire, primitive incompressible, Oldroyd-B and FENE-P, and the conservative compressible equations, and checks the viscoelastic and compressible Couette base states against their steady equations. A wrong sign or a missing term in a physics module shows up here.",
+   "sha256": "1fe7ddf7531ab0f1599040aa181865a2ab406788af9c123a8a0bfddcab0c4b9e"
+  },
+  "tests/test_solver_faults.cpp": {
+   "plain": "Runs the solvers and continuation tools under faults and checks that what they report is honest. It injects stalled SLEPc solves, MUMPS workspace failures and throwing sweep points, and compares reported backward errors and condition numbers with independent references (analytic eigenvalues of a Ginzburg-Landau model, fully converged Newton refinements, dense QZ). It covers refinement near a double root, tracking into an exceptional point, Briggs-Bers end points and saddles, critical points, SLEPc edge cases (far targets, missing LU package, zero leading coefficient) and sweeps that keep completed rows.",
+   "sha256": "f752edab198dcf17aa21fb36fff4fe17bb0e090eff8ab87291aaf141d9c33c5d"
   }
  },
  "symbols": {
@@ -1995,7 +2260,7 @@
   "cs::Mapping": {
    "file": "include/cs/mapping.hpp",
    "plain": "A coordinate map from the computational interval xi in [-1, 1] to physical y. It carries the Jacobian as a low-degree series so physical derivatives can be written exactly in terms of xi derivatives, and offers factories for identity, linear, Malik and atanh maps.",
-   "sha256": "e810223219a6793ce3d1a8ab46473cd7b4961e46a7452eaa4aa76e2ffb776a71"
+   "sha256": "96a9eba9f5adaca35e7fa4d870b49c3b132ccb7d337643d9492a420625466f7b"
   },
   "cs::Mapping::dxi_dy": {
    "file": "include/cs/mapping.hpp",
@@ -2200,12 +2465,12 @@
   "cs::Mapping::identity": {
    "file": "src/mapping.cpp",
    "plain": "Creates the trivial map y = xi on [-1, 1], used for channel and Couette flows. It stores the Jacobian 1 and Taylor data at both ends.",
-   "sha256": "ae6ff7f02e7bf3d14cc847b1e48d86b383e291fd7d80ae5d2d759f80b6b3ac13"
+   "sha256": "460216b415b197318a16e62a0e99e24aaa5400c13b853782c96276f37ae9adba"
   },
   "cs::Mapping::linear": {
    "file": "src/mapping.cpp",
    "plain": "Creates a straight-line map from [-1, 1] onto [y0, y1], with a constant Jacobian 2/(y1 - y0). It throws unless y1 > y0.",
-   "sha256": "8a1114a070a047499b5b695d2c65ae3cf633f0ef4603311f53a0cfa46b67d866"
+   "sha256": "449824877bd903eaf8a99ef530a176fd92d488e7371f13378d88e00652bd12c7"
   },
   "cs::Mapping::malik": {
    "file": "src/mapping.cpp",
@@ -2214,12 +2479,12 @@
     "core.mapping:malik_parameters",
     "core.mapping:maps"
    ],
-   "sha256": "9968e006dd8386a62dc81c6d845d78e69088fe627e98654a59a1eb944ed6453a"
+   "sha256": "744852c87dce95f0897a9fc677b52e059e337293bf478c0ca05cb37fd539579f"
   },
   "cs::Mapping::atanh": {
    "file": "src/mapping.cpp",
    "plain": "Creates the unbounded map y = l atanh(xi) for free shear layers, so xi = +-1 are infinity and Dirichlet conditions mean decay. Its Jacobian (1 - xi^2)/l vanishes at the ends, so derivative boundary conditions there are meaningless.",
-   "sha256": "c6d5a9df438182d456bb16bf28e2ca087aa39df72c8575547b8560f14369d7a5"
+   "sha256": "6932b5d31c21ab793dc05b5bd45f4df7d24ff66e628673191fdfe3e6cda03ebc"
   },
   "cs::Mapping::derivative_expansion": {
    "file": "src/mapping.cpp",
@@ -2361,7 +2626,7 @@
   "cs::ModalBasis": {
    "file": "include/cs/energy.hpp",
    "plain": "A reduced model of the linear dynamics made from a set of eigenmodes and an energy Gram matrix. It stores the eigenvalues and a factorization of the modal energy matrix, so energy growth, resolvent norm and pseudospectra reduce to small dense matrix operations. Only converged modes should be passed in.",
-   "sha256": "e728018b01445e9ebb5aa089ec0f656c7fbe493f35e3af4a37729dd56fbabfe7"
+   "sha256": "d2b2d32ccdcfa7da264011b4e695a604c9c86ecfe28397007ee03884aad30276"
   },
   "cs::filter::TailReport": {
    "file": "include/cs/filter.hpp",
@@ -2561,7 +2826,7 @@
     "core.energy:gram",
     "core.energy:quadrature_size"
    ],
-   "sha256": "da63a5f21a1b3ccf683028c8b22e1b6076915d7d8d81bbce43dcc24f3676e13d"
+   "sha256": "e5fc643b324a76cbe61c176bbf2a376b57e31df30960a16c59849c25b83a9fdf"
   },
   "cs::norm_energy": {
    "file": "src/energy.cpp",
@@ -2852,7 +3117,7 @@
     "physics.viscoelastic:peterlin_linear",
     "physics.viscoelastic:stress_linear"
    ],
-   "sha256": "265aaa0a3ba3733d957b36a062d8b5ac5af3921b906d04549099e39be3b64793"
+   "sha256": "30d67411aec0bcccb7c3b5feef5059139c8a54d54ac8da718af7a7b0fd91f5e3"
   },
   "cs::phys::viscoelastic": {
    "file": "src/physics/viscoelastic.cpp",
@@ -3000,7 +3265,7 @@
    "math": [
     "core.problem:bc_row"
    ],
-   "sha256": "5137d81f112c4e4fb49ec9f28d08fbc9ff5351b6db791ce5d77dbcbf83dbec5d"
+   "sha256": "a263d64d0ae2e86d775ebea6a66f8f21ee1420b4e41128b3cca33df86bf2280c"
   },
   "cs::Problem::validate": {
    "file": "src/problem.cpp",
@@ -3031,12 +3296,12 @@
   "cs::BriggsOptions": {
    "file": "include/cs/briggs.hpp",
    "plain": "Settings for the vertical omega continuation used to classify a branch: how high to go, number of steps, Newton cap, the minimum eigenvector overlap and maximum backward error for accepting a step, and how many halvings are allowed before giving up.",
-   "sha256": "9aec079704f3c1e3e28894f140f35451a599e6e136130b605aeb4156ad2b0897"
+   "sha256": "0f06a51ae8bcbf0d4f226a425229f5fcd7796b4a55ce2e4f70b94ea18f2c3d70"
   },
   "cs::BranchClass": {
    "file": "include/cs/briggs.hpp",
    "plain": "Result of classifying one spatial branch: the starting and ending eigenpairs, the end kx, the side (downstream or upstream), whether Im(kx) changed sign along the path (crossed), whether it had settled, and the smallest overlap seen.",
-   "sha256": "651f7594c69c6d68377ab148e45270121d4725f281cf3179a56de6d578c43c3e"
+   "sha256": "0131d55b73332d183cb72f45b6e1e8d46ea989cc3ac184d40f176735bf116fe1"
   },
   "cs::SaddlePoint": {
    "file": "include/cs/briggs.hpp",
@@ -3071,7 +3336,7 @@
   "cs::NeutralCurve": {
    "file": "include/cs/neutral.hpp",
    "plain": "Result of neutral-curve tracing: the critical point plus two lists of points, the lower-kx branch and the upper-kx branch, each starting at the critical point and ordered outwards.",
-   "sha256": "17687dfd1a9b5e86f5db9249a583b07a1fbda4b0d1a12ce7de57d2e5321b2087"
+   "sha256": "1f4c2496e8ac47deef967e76fc0e90f8adff8fe80e02f7b1bc57367fea51f692"
   },
   "cs::dense::Options": {
    "file": "include/cs/solvers/dense.hpp",
@@ -3109,7 +3374,7 @@
   "cs::slepc::Options": {
    "file": "include/cs/solvers/slepc.hpp",
    "plain": "All settings for the SLEPc solves: the target eigenvalue, number wanted, tolerance, iteration limit, which LU package does the shift-invert, the MUMPS workspace percentage, cap and iterative refinement, verbosity, whether to return vectors, the MPI communicator, polynomial scaling and an optional info output.",
-   "sha256": "853f284be3cf6abaec82615d53c1f12a3053d304db585ecb4c181f7392466fc9"
+   "sha256": "15717007b525fdb1338fcd6402b0302a46d4647fe7349d8fd262171156e20609"
   },
   "cs::slepc::LU": {
    "file": "include/cs/solvers/slepc.hpp",
@@ -3142,7 +3407,7 @@
   "cs::TrackOptions": {
    "file": "include/cs/tracking.hpp",
    "plain": "Settings for mode tracking: the minimum eigenvector overlap before falling back to a dense search, the Newton iteration cap, and the largest normalized backward error accepted for a Newton step.",
-   "sha256": "c8f72dbac117db4730d85996004402077d52fd31d54cb45635d139387b1a2863"
+   "sha256": "e96be0eed21ab491911dfaab91deac626949d0d5f8dd5bd994d1dd07aac1f4f5"
   },
   "cs::TrackStep": {
    "file": "include/cs/tracking.hpp",
@@ -3160,7 +3425,7 @@
    "math": [
     "analysis.briggs:classify"
    ],
-   "sha256": "795becd066cfd18e530948505971ef8b8aff7dbbf784f0688ce48535375c08ef"
+   "sha256": "1e050cf65db7c7892e589bcf5d6d6d3876779640c91f2955357d85a33e2c5674"
   },
   "cs::classify_branches": {
    "file": "src/briggs.cpp",
@@ -3222,7 +3487,7 @@
    "math": [
     "analysis.neutral:coordinates"
    ],
-   "sha256": "456f42e459f81e768788a011112f44051abe09a5ecd500836e050bd58a047120"
+   "sha256": "88a739ae424f830c150ea77503686cf9820ef179e239b76067183035ea758397"
   },
   "cs::domega_dkx": {
    "file": "src/sensitivity.cpp",
@@ -3295,7 +3560,7 @@
    "math": [
     "solvers.slepc_dist"
    ],
-   "sha256": "bc481dc06fe08391b41cd7e4ba0a1c8c176842bd35b716e08f75a6854e9ac2c2"
+   "sha256": "a70f645ad6f0eed70cf3a5725e3b44f10b0aa2e7d069acd2673e2781da19eaf9"
   },
   "cs::slepc::eps_distributed": {
    "file": "src/solvers/slepc_dist.cpp",
@@ -3314,7 +3579,7 @@
     "solvers.slepc_eps",
     "solvers.slepc_eps:shift_invert"
    ],
-   "sha256": "0866027da32f136e97666223ff383fb519a28d6c851f730b4d4fd34fb75a81e9"
+   "sha256": "b8b37a6314c2241f457b8ea143e9c00bf583ba1aeeb8ab670543c2c7e5c5d380"
   },
   "cs::slepc::solve": {
    "file": "src/solvers/slepc_ksp.cpp",
@@ -3361,7 +3626,7 @@
     "solvers.slepc_pep",
     "solvers.slepc_pep:residual"
    ],
-   "sha256": "40a701162f7d6cafc35a199872d720be11db76ea915a2f20d5a42e8aeef0ee4c"
+   "sha256": "aef8410c28eae251c3534c6359a8ff8ed14d6f7fd9f3f0f7bde3818652926366"
   },
   "cs::slepc::Session::Session": {
    "file": "src/solvers/slepc_session.cpp",
@@ -3379,7 +3644,7 @@
    "math": [
     "analysis.sweep"
    ],
-   "sha256": "73141e151548eb622111ce246c089a110eca60c800990f5f481aa675b1a87254"
+   "sha256": "5f5b3fc0bdd976f944c5ae59b7afd3ae90afb201189b0b3cd424893ae9be827a"
   },
   "cs::overlap": {
    "file": "src/tracking.cpp",
