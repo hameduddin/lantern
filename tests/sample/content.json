@@ -1,0 +1,116 @@
+{
+ "project": {
+  "title": "sample",
+  "plain": "A tiny program that adds up the areas of shapes. It is the test project for Lantern."
+ },
+ "concepts": [
+  {
+   "id": "inputs",
+   "title": "What you give it",
+   "plain": "Nothing: the shapes are fixed in the program.",
+   "parent": null,
+   "order": 1,
+   "members": [
+    "README.md"
+   ],
+   "analogy": "An empty order form."
+  },
+  {
+   "id": "system",
+   "title": "The sample program",
+   "plain": "Builds a circle and prints the total area.",
+   "parent": null,
+   "order": 2,
+   "members": []
+  },
+  {
+   "id": "outputs",
+   "title": "What you get back",
+   "plain": "Two numbers on the screen.",
+   "parent": null,
+   "order": 3,
+   "members": []
+  },
+  {
+   "id": "geometry",
+   "title": "Shapes and areas",
+   "plain": "The shape types and the area formulas.",
+   "parent": "system",
+   "order": 2,
+   "members": [],
+   "math": [
+    "geometry.shape:area"
+   ]
+  },
+  {
+   "id": "geometry.types",
+   "title": "Shape types",
+   "plain": "The declarations of the shapes.",
+   "parent": "geometry",
+   "order": 1,
+   "members": [
+    "include/geo/shape.hpp"
+   ]
+  },
+  {
+   "id": "geometry.area",
+   "title": "Area formulas",
+   "plain": "How each area is computed.",
+   "parent": "geometry",
+   "order": 2,
+   "members": [
+    "src/shape.cpp"
+   ]
+  },
+  {
+   "id": "app",
+   "title": "The program",
+   "plain": "The main function.",
+   "parent": "system",
+   "order": 1,
+   "members": [
+    "src/main.cpp"
+   ]
+  }
+ ],
+ "flows": [
+  {
+   "from": "inputs",
+   "to": "system",
+   "label": "nothing yet"
+  },
+  {
+   "from": "system",
+   "to": "outputs",
+   "label": "the total area"
+  },
+  {
+   "from": "app",
+   "to": "geometry",
+   "label": "a list of shapes"
+  }
+ ],
+ "files": {
+  "src/main.cpp": {
+   "plain": "Makes a circle and prints the sum of the areas.",
+   "sha256": "0000"
+  },
+  "src/shape.cpp": {
+   "plain": "The area of a circle and the sum over shapes."
+  }
+ },
+ "symbols": {
+  "geo::total_area": {
+   "file": "src/shape.cpp",
+   "plain": "Adds up the areas of all shapes.",
+   "math": [
+    "geometry.shape:area"
+   ]
+  },
+  "main": {
+   "file": "src/main.cpp",
+   "plain": "The program entry.",
+   "sha256": "0000"
+  }
+ }
+}

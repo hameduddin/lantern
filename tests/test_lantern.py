@@ -15,13 +15,25 @@ import unittest
 import urllib.request
 
 from lantern import globs
-from lantern.backends import scip_backend
+from lantern.backends import libclang_backend, scip_backend
+from lantern.build import Builder, build
 from lantern.config import load_config
 from lantern.index import run_index
 from lantern.server import Store, dispatch, make_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SAMPLE = os.path.join(HERE, "sample")
+SAMPLE_MATH = os.path.join(HERE, "sample_math")
+NODE = shutil.which("node")
+DOT = shutil.which("dot") or ("/opt/homebrew/bin/dot" if os.path.exists("/opt/homebrew/bin/dot") else None)
+TEXBIN = "/Library/TeX/texbin"
+LATEX = shutil.which("latex", path=TEXBIN) or shutil.which("latex")
+
+
+def page_data(html):
+    i = html.index('id="lantern-data"')
+    j = html.index(">", i) + 1
+    return json.loads(html[j:html.index("</script>", j)])
 
 
 def git(cwd, *args):
@@ -203,6 +215,85 @@ class SampleIndex(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    # ------------------------------------------------------------------------------------------
+    # lantern build: the self-contained page
+
+    def build_page(self, name, **kw):
+        out = os.path.join(self.tmp, name)
+        log = []
+        data = build(self.db_path, os.path.join(self.repo, "content.json"), out, math_dir=SAMPLE_MATH,
+                     cache_dir=os.path.join(self.tmp, "cache"), log=log.append, **kw)
+        with open(out, encoding="utf-8") as f:
+            html = f.read()
+        return data, html, out, log
+
+    def test_build_page_without_tools(self):
+        data, html, out, log = self.build_page("plain.html", dot=False, render_math=False)
+        self.assertEqual(page_data(html)["project"]["commit"], self.head)
+        self.assertNotIn("http://", html.replace("http://www.w3.org", ""))
+        self.assertNotIn("https://", html)
+        # the concept tree: three roots, files only in leaf concepts
+        self.assertEqual(data["roots"], ["inputs", "system", "outputs"])
+        self.assertEqual(data["concepts"]["system"]["children"], ["app", "geometry"])
+        self.assertEqual(data["concepts"]["geometry.area"]["members"], ["src/shape.cpp"])
+        # no Graphviz: lists, and a warning that says so
+        self.assertTrue(all(v.get("svg") is None for v in data["views"].values()))
+        self.assertTrue(any("Graphviz" in w for w in data["warnings"]))
+        # the app concept calls into geometry: an edge in the system view with the flow label and counts
+        sysv = data["views"]["c/system"]
+        link = [l for l in sysv["links"] if l.get("from") == "app" and l.get("to") == "geometry"]
+        self.assertEqual(link[0]["flows"], ["a list of shapes"])
+        self.assertGreater(link[0]["calls"], 0)
+        # inside geometry, the calls from main appear as a stub on the edge, never floating
+        stubs = [l for l in data["views"]["c/geometry"]["links"] if l.get("stub") == "in"]
+        self.assertTrue(any(l["outer"] == "app" for l in stubs))
+        self.assertTrue(any(n.get("style") == "stub" and n["href"] == "#c/app" for n in data["views"]["c/geometry"]["nodes"]))
+        # explanations, stale flags, unindexed members as text
+        files = {f["path"]: f for f in data["files"]}
+        self.assertEqual(files["src/main.cpp"].get("stale"), 1)
+        self.assertNotIn("stale", files["src/shape.cpp"])
+        self.assertTrue(files["README.md"]["unindexed"])
+        self.assertIn("adds up the areas", files["README.md"]["text"])
+        syms = {s["q"]: s for s in data["symbols"].values()}
+        self.assertEqual(syms["geo::total_area"]["p"], "Adds up the areas of all shapes.")
+        self.assertEqual(syms["main"].get("stale"), 1)
+        self.assertIn("geometry.shape:area", syms["geo::Circle::area"]["m"])  # from anchors.tsv
+        # math: the label cited in the code comment is collected, shown as LaTeX without rendering
+        eq = data["math"]["geometry.shape:area"]
+        self.assertIn("pi r^2", eq["tex"])
+        self.assertNotIn("img", eq)
+        self.assertEqual((eq["number"], eq["dest"]), ("1", "equation.1.1"))
+        self.assertEqual(data["math"]["geometry.shape"]["kind"], "section")
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_page_script(self):
+        _, html, out, _ = self.build_page("script.html", dot=False, render_math=False)
+        js = html.split("<script>")[-1].split("</script>")[0]
+        path = os.path.join(self.tmp, "viewer.js")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(js)
+        subprocess.run([NODE, "--check", path], check=True, capture_output=True)
+        r = subprocess.run([NODE, os.path.join(HERE, "viewer_smoke.js"), out], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["empty"], [])
+
+    @unittest.skipUnless(DOT and LATEX, "needs Graphviz dot and latex")
+    def test_build_page_with_tools(self):
+        data, html, _, log = self.build_page("full.html", dot=DOT, texbin=TEXBIN)
+        svg = data["views"]["c/geometry"]["svg"]
+        self.assertTrue(svg.startswith("<svg"))
+        self.assertIn('href="#c/app"', svg)  # the stub is a link
+        self.assertIn('href="#c/geometry.area"', svg)
+        self.assertTrue(data["math"]["geometry.shape:area"]["img"].startswith("data:image/svg+xml;base64,"))
+        broken = data["math"]["geometry.shape:broken"]
+        self.assertNotIn("img", broken)  # did not render: the LaTeX source stays
+        self.assertIn("undefinedmacro", broken["tex"])
+        # cached: a second build renders nothing
+        log2 = []
+        build(self.db_path, os.path.join(self.repo, "content.json"), os.path.join(self.tmp, "again.html"),
+              math_dir=SAMPLE_MATH, cache_dir=os.path.join(self.tmp, "cache"), dot=DOT, texbin=TEXBIN, log=log2.append)
+        self.assertFalse(any("rendering" in m for m in log2))
+
     def test_reindex_replaces_commit(self):
         db2 = os.path.join(self.tmp, "again.sqlite")
         run_index(self.repo, None, db2, log=lambda m: None)
@@ -276,6 +367,31 @@ class ScipReader(unittest.TestCase):
         self.assertIn(("uses", self.AREA, self.R), {(r.kind, r.src_key, r.dst_key) for r in data.relationships})
         self.assertIn(("inherits", self.CIRCLE, self.SHAPE), {(r.kind, r.src_key, r.dst_key) for r in data.relationships})
         self.assertEqual(sum(1 for o in data.occurrences if o.role == "reference"), 2)  # 'local' is dropped
+
+
+class Placement(unittest.TestCase):
+    def test_place(self):
+        here = ["system", "solve"]
+        self.assertEqual(Builder.place(["system", "solve", "solve.eps", "file:a.cpp"], here), ("in", "solve.eps"))
+        self.assertEqual(Builder.place(["system", "physics", "physics.base"], here), ("out", "physics"))
+        self.assertEqual(Builder.place(["inputs"], here), ("out", "inputs"))
+        self.assertEqual(Builder.place(["system"], here), (None, None))  # an ancestor of the view
+
+    def test_split_duplicate_definitions(self):
+        def tu(path):
+            return {"symbols": [{"key": "c:@F@main", "path": path, "is_definition": True, "kind": "function",
+                                 "parent_key": None},
+                                {"key": "c:@F@helper", "path": "lib.hpp", "is_definition": True, "kind": "function",
+                                 "parent_key": None}],
+                    "occurrences": [["c:@F@main", path, 1, 5, 1, 9, "definition", None]],
+                    "relationships": [["calls", "c:@F@main", "c:@F@helper", None, None, path, 2, 3]]}
+
+        res = [tu("a.cpp"), tu("b.cpp")]
+        self.assertEqual(libclang_backend.split_duplicate_definitions(res), {"c:@F@main"})
+        self.assertEqual(res[1]["symbols"][0]["key"], "c:@F@main@b.cpp")
+        self.assertEqual(res[1]["symbols"][1]["key"], "c:@F@helper")  # one file, many units: unchanged
+        self.assertEqual(res[0]["occurrences"][0][0], "c:@F@main@a.cpp")
+        self.assertEqual(res[0]["relationships"][0][1], "c:@F@main@a.cpp")
 
 
 class ConfigAndGlobs(unittest.TestCase):

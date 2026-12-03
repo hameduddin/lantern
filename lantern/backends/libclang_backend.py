@@ -95,19 +95,57 @@ def run(repo, cfg, files, log):
     done = 0
     # One worker process per translation unit, driven from threads. This avoids
     # multiprocessing semaphores, which some sandboxes forbid, and isolates libclang crashes.
+    results = []
     with ThreadPoolExecutor(max_workers=min(jobs, max(1, len(tasks)))) as pool:
         futs = {pool.submit(_run_worker, t): t[0]["file"] for t in tasks}
         for fut in as_completed(futs):
             done += 1
             res = fut.result()
-            _merge(data, res)
+            results.append(res)
             rel = _rel(futs[fut], root)
             if res["errors"]:
                 data.warnings.append(f"{rel}: {len(res['errors'])} errors, first: {res['errors'][0]}")
             log(f"[{done}/{len(tasks)}] {rel} {res['seconds']:.1f}s"
                 + (f" ({len(res['errors'])} errors)" if res["errors"] else ""))
     log(f"parsed in {time.time() - t0:.0f}s")
+    split = split_duplicate_definitions(results)
+    if split:
+        log(f"{len(split)} names defined in several translation units are keyed by file: "
+            + ", ".join(sorted(split)[:5]))
+    for res in results:
+        _merge(data, res)
     return data
+
+
+def split_duplicate_definitions(results):
+    """Free functions defined in more than one file under the same USR (several programs' main(),
+    or the same external name in separate executables) would collapse into one symbol. Give each
+    such definition the key '<usr>@<path>' and point the records of its own translation unit at it.
+    Returns the original keys that were split."""
+    defined = {}
+    for res in results:
+        for s in res["symbols"]:
+            if s["is_definition"] and s["kind"] in ("function", "function_template"):
+                defined.setdefault(s["key"], set()).add(s["path"])
+    dup = {k for k, paths in defined.items() if len(paths) > 1}
+    for res in results:
+        own = {}
+        for s in res["symbols"]:
+            if s["key"] in dup and s["is_definition"]:
+                own[s["key"]] = f"{s['key']}@{s['path']}"
+        if not own:
+            continue
+
+        def m(k):
+            return own.get(k, k)
+
+        for s in res["symbols"]:
+            s["key"] = m(s["key"])
+            s["parent_key"] = m(s["parent_key"]) if s.get("parent_key") else s.get("parent_key")
+        res["occurrences"] = [[m(o[0]), *o[1:7], m(o[7]) if o[7] else o[7]] for o in res["occurrences"]]
+        res["relationships"] = [[r[0], m(r[1]) if r[1] else r[1], m(r[2]) if r[2] else r[2], *r[3:]]
+                                for r in res["relationships"]]
+    return dup
 
 
 def _run_worker(task):

@@ -1,4 +1,4 @@
-"""Command line: lantern index | serve | info."""
+"""Command line: lantern index | build | serve | info."""
 
 import argparse
 import os
@@ -23,6 +23,17 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--commit", help="commit hash prefix to show (default: the latest indexed)")
 
+    p = sub.add_parser("build", help="write one self-contained HTML file to open in a browser")
+    p.add_argument("--db", required=True)
+    p.add_argument("--content", required=True, help="content.json: conceptual layers and plain explanations")
+    p.add_argument("--math", help="directory with the LaTeX notes (.tex, macros.tex, anchors.tsv, the .aux of the PDF)")
+    p.add_argument("--pdf", help="the notes PDF to link to (default: <math>/implemented_math.pdf when present)")
+    p.add_argument("--out", required=True, help="HTML file to write")
+    p.add_argument("--commit", help="commit hash prefix to show (default: the latest indexed)")
+    p.add_argument("--cache", help="cache directory for rendered equations (default: .lantern-cache/math next to --out)")
+    p.add_argument("--dot", help="Graphviz dot binary (default: dot on PATH, then /opt/homebrew/bin/dot)")
+    p.add_argument("--texbin", default="/Library/TeX/texbin", help="directory searched first for latex and dvisvgm")
+
     p = sub.add_parser("info", help="print counts for an index")
     p.add_argument("--db", required=True)
 
@@ -39,6 +50,17 @@ def main(argv=None):
         if not os.path.exists(a.db):
             sys.exit(f"no such database: {a.db}")
         serve(a.db, a.host, a.port, a.commit)
+        return 0
+    if a.cmd == "build":
+        from lantern.build import build
+
+        for path, what in ((a.db, "database"), (a.content, "content file")):
+            if not os.path.exists(path):
+                sys.exit(f"no such {what}: {path}")
+        if a.math and not os.path.isdir(a.math):
+            sys.exit(f"no such directory: {a.math}")
+        build(a.db, a.content, a.out, math_dir=a.math, pdf=a.pdf, commit=a.commit, cache_dir=a.cache,
+              dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True))
         return 0
     if a.cmd == "info":
         from lantern.index import connect

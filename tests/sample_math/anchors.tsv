@@ -1,0 +1,4 @@
+label	symbol	file	note
+geometry.shape	-	src/shape.cpp	file header
+geometry.shape:area	geo::Circle::area	src/shape.cpp	
+geometry.shape:broken	geo::total_area	src/shape.cpp	tests the fallback

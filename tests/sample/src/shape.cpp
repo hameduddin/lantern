@@ -15,3 +15,5 @@ double total_area(const std::vector<const Shape*>& shapes) {
 }
 
 }  // namespace geo
+
+// The area formula is [IM geometry.shape:area].

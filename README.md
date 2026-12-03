@@ -1,67 +1,141 @@
 # Lantern
 
-Lantern indexes a code base into one SQLite file and serves one web page for exploring and
-auditing it. The page is a zoomable map (system, modules, files, symbols, code) next to the real
-code, with cross-references, callers and callees, and a search box.
+Lantern explains a code base by levels in one HTML file that you open with a double click. It
+indexes the code into one SQLite file, then `lantern build` writes a self-contained page (inline
+CSS, JS and SVG, no network) that goes from the big picture down to every line:
 
-It is meant as an audit tool as much as a browser. The deepest level is always the actual file,
-every line in order, as it was at the indexed commit (the hash is shown). Everything Lantern adds
-(cross-reference markers now; notes, plain names, flowcharts and explainers later) is a layer on top
-that one toggle hides, and every file has an "open raw file" link that serves the stored text
-byte for byte.
+    overview  >  concepts (any depth)  >  group of files  >  file  >  code
 
-Status: step 1 (indexer, server, page) for C and C++.
+Each level is one view; clicking a box goes into it and the view is replaced. The concepts, the
+plain-language explanations and the flows between parts come from a content file
+(`content.json`, below), which is Lantern's format for conceptual layers. The math comes from LaTeX
+notes whose equation labels the code cites as `[IM label]`.
+
+It is meant as an audit tool as much as a guide. The deepest level is always the actual file, every
+line in order, as it was at the indexed commit (the hash is shown). Everything Lantern adds (notes,
+links, equations) is a layer on top that one toggle hides, and every file has a "show the raw file"
+view and a link to the working copy.
 
 ## Install
 
-Requirements: Python 3.11 or newer (stdlib only), git, and one C++ indexer:
+Requirements: Python 3.11 or newer (stdlib only), git, and:
 
-* **libclang** (used today): the Homebrew LLVM, which ships libclang and its Python bindings:
-  `brew install llvm`. Lantern looks under `/opt/homebrew/opt/llvm` (change with `index.llvm_prefix`).
-* **scip-clang** (preferred when present): put the `scip-clang` binary from
-  github.com/sourcegraph/scip-clang/releases on PATH. With `indexer = "auto"` Lantern uses it
-  when it is found and falls back to libclang otherwise.
+* **libclang** for C and C++ indexing: the Homebrew LLVM (`brew install llvm`). Lantern looks
+  under `/opt/homebrew/opt/llvm` (change with `index.llvm_prefix`). **scip-clang** is used instead
+  when `indexer = "auto"` finds it on PATH.
+* **Graphviz** for the diagrams: `brew install graphviz`. Without it the page shows lists instead.
+* **A TeX installation** with `latex` and `dvisvgm` (MacTeX; `/Library/TeX/texbin` is searched
+  first) for the equations. Without it the page shows each equation's LaTeX source.
 
 No install step is needed: run `bin/lantern` from the checkout (or `python3 -m lantern` with the
 checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` command.
 
-The page loads Cytoscape.js, elkjs, cytoscape-elk and CodeMirror 5 from cdn.jsdelivr.net, so the
-browser needs network access. There is no npm build step.
-
 ## Commands
 
     lantern index <repo> --compdb <compile_commands.json> --db <file.sqlite> [--config lantern.toml] [--jobs N]
-    lantern serve --db <file.sqlite> [--port 8765] [--host 127.0.0.1] [--commit <hash prefix>]
+    lantern build --db <file.sqlite> --content <content.json> --out <page.html> [--math <notes dir>] [--pdf <notes.pdf>]
+                  [--commit <hash prefix>] [--cache <dir>] [--dot <path>] [--texbin <dir>]
     lantern info  --db <file.sqlite>
+    lantern serve --db <file.sqlite> [--port 8765]      # the older live page, see below
 
-Example for vesuvius (its config lives in this repo so the vesuvius tree is not touched):
+For vesuvius (its config and content live in this repo so the vesuvius tree is not touched):
 
-    bin/lantern index ~/Developer/vesuvius --config examples/vesuvius.toml         --compdb ~/Developer/vesuvius/build-check/compile_commands.json --db vesuvius.sqlite
-    bin/lantern serve --db vesuvius.sqlite      # then open http://127.0.0.1:8765/
+    bin/lantern index ~/Developer/vesuvius --config examples/vesuvius.toml \
+        --compdb ~/Developer/vesuvius/build-check/compile_commands.json --db vesuvius.sqlite
+    bin/lantern build --db vesuvius.sqlite --content examples/vesuvius/content.json \
+        --math ~/Developer/vesuvius/docs/math --out vesuvius.html
+    open vesuvius.html
 
-Indexing the same commit again replaces it; other commits stay in the database, and `serve`
-shows the latest unless `--commit` picks one.
+`--math` is a directory with the `.tex` notes, `macros.tex`, `anchors.tsv` and, when the PDF has been
+built there, its `.aux` (for equation numbers and PDF links) and `implemented_math.pdf`. Rendered
+equations are cached by a hash of their source in `.lantern-cache/math` next to the output (or
+`--cache`), so a rebuild only renders what changed. An equation that fails to render is shown as
+LaTeX source; it never stops the build. Problems (files in no concept, unknown labels, symbols in
+content.json that match nothing) are printed as warnings and listed in the page under
+"How to read this page".
+
+Indexing the same commit again replaces it; other commits stay in the database, and `build` and
+`serve` use the latest unless `--commit` picks one.
 
 Tests: `python3 -m unittest -v` from the repository root. They index the tiny C++ project in
-`tests/sample` (copied to a temporary git repository) and check the database and the endpoints.
+`tests/sample` (copied to a temporary git repository), build its page from
+`tests/sample/content.json` and `tests/sample_math`, check the database, the page data and, when
+node is installed, run the page script against a minimal fake DOM over every route
+(`tests/viewer_smoke.js`). The Graphviz and LaTeX test is skipped when those are missing.
 
 ## The page
 
-* **Map (left).** Modules start closed. Click a module to open it into its files, click a file to
-  open it into its top-level symbols (plus out-of-line member definitions, so `src/problem.cpp`
-  shows `cs::Problem::assemble`). Edges are references and calls, summed at whatever level is
-  visible (one edge per pair, width shows the count) and laid out top to bottom, callers above callees. Edges take the colour of their source module; hover or select a node to highlight its links and dim the rest. "Min links" drops weak edges; include edges are a separate toggle. Files that differ from the commit have a red border.
-  A bar above the map holds a breadcrumb (Project > module > file > symbol, each part clickable), Up (or Escape), Reset and Fit. Clicking an open module or file closes it. The open set is in the hash (`#open=m1,f3`), so browser Back works.
-* **Code (right).** The whole file, read only, with the selected symbol's lines highlighted.
-  References are underlined: click one to go to its definition; click a definition or declaration
-  to list its references. The gutter dot marks where each outline symbol starts.
-* **Details (below the code).** Definition, declarations, callers, callees, references (with the
-  line text and the enclosing symbol), members, bases and overrides, plugin facts.
-* **Header.** Commit hash and branch (full hash and indexer on hover), search, the annotations
-  toggle (off shows the bare file), edge toggles.
-* **Raw file.** `/raw/<path>` returns the stored text. The file bar also says when the working copy
-  has changed since indexing.
-* URLs carry the state: `#sym=<id>`, `#file=<path>&line=<n>`.
+* **Levels.** The overview shows the top concepts (for vesuvius: what you give it, the program,
+  what you get back) and the flows between them. Each concept opens into its parts, as deep as the
+  content file goes; a leaf concept opens into its files and the calls between them; a file opens
+  into its functions and types with the calls between them; a symbol opens the code at its
+  definition.
+* **Diagrams.** Laid out by Graphviz at build time and embedded as SVG; every box is a link.
+  Solid blue arrows are flows from content.json with their plain label (and the number of code
+  links behind them). Dashed grey arrows are code links found by the indexer (calls and other
+  references, summed per pair). Where a level has described flows, the code-only links between its
+  parts are hidden until "Show code links" is pressed. Links that leave the current concept end at
+  note-shaped stubs on the edge ("calls into Find the eigenvalues (12)", "called from Helper tools
+  and tests (45)"), each a link to that place, so nothing floats unconnected. Every diagram also has
+  its links as a list underneath.
+* **Where you are.** A breadcrumb at the top, an outline of all levels on the left with the current
+  place highlighted, the place in the URL hash (`#c/<concept>`, `#f/<path>`, `#code/<path>:<line>`,
+  `#s/<symbol id>`) so Back and Forward work, Escape for up one level, `/` for search.
+* **Explanations.** The panel on the right shows the plain text, the analogy and the equations of
+  whatever is open; diagram boxes and outline entries show a short version on hover. An
+  explanation whose sha256 no longer matches the indexed text is tagged "may be out of date".
+* **Math.** Equations attached to a concept (its `math`), a file (`anchors.tsv`) or a symbol
+  (content.json `math` and `anchors.tsv`) are shown rendered, with their number and an
+  "open in the PDF" link (`#nameddest=` from the hyperref destination in the `.aux`). In the code,
+  `[IM label]` in a comment is a link that shows the equation.
+* **Code.** The full file at the indexed commit with line numbers and light syntax colouring.
+  With annotations on, each definition that has an explanation gets a note above it, and every
+  indexed name links to its definition (hover for its plain text). "Show the raw file" shows the
+  bare text; "open the working copy" opens the file on disk. Files that are concept members but are
+  not indexed (README.md, Python tools) are shown as text from the working copy at build time.
+* **Search.** Client side, over concept titles and texts, file paths and texts, and symbol names.
+
+`lantern serve` still works and serves the older live page (a zoomable module map next to the
+code). It loads Cytoscape.js, elkjs and CodeMirror from a CDN, so it needs network access; it does
+not read content.json. `build` is the supported way to look at a project.
+
+## content.json: conceptual layers
+
+Lantern's format for the layers above the code. Every key except `concepts` is optional.
+
+    {
+      "project": {"title": "vesuvius", "plain": "3-6 plain sentences: what it computes, for whom, inputs, outputs"},
+      "concepts": [
+        {"id": "system", "title": "vesuvius, the eigenvalue solver", "parent": null, "order": 2,
+         "plain": "2-5 plain sentences: what this part does and why",
+         "analogy": "optional: a one-line comparison from everyday life",
+         "members": [],                              // files, only on leaf concepts
+         "math": ["solvers.slepc_eps:shift_invert"]  // optional [IM] labels central to this concept
+        },
+        {"id": "solve", "title": "Find the eigenvalues", "parent": "system", "order": 4, "plain": "...",
+         "members": ["src/solvers/slepc_eps.cpp", "include/cs/solvers/slepc.hpp"]}
+      ],
+      "flows": [{"from": "solve", "to": "analyse", "label": "eigenvalues and eigenvectors"}],
+      "files":   {"src/problem.cpp": {"plain": "3-6 plain sentences", "sha256": "<of the file text>"}},
+      "symbols": {"cs::Problem::assemble": {"file": "src/problem.cpp", "plain": "1-3 plain sentences",
+                                            "math": ["core.problem:assemble"], "sha256": "<of its source>"}}
+    }
+
+* **Concepts** form a tree of any depth. `parent: null` makes a top concept; the overview shows
+  the top concepts (with a single top concept, the overview is that concept's view). `order` sorts
+  siblings. Files belong to leaf concepts through `members`; every indexed file should belong to
+  exactly one concept (the rest go to a "Not placed yet" concept, with a warning). Members that are
+  not indexed (README.md, scripts) are shown as text.
+* **Flows** may join any two concepts. In each view a flow is drawn between the visible parts that
+  contain its ends, or as a stub when one end is outside.
+* **Files** are keyed by path. `sha256` is of the file text; when it differs from the indexed text
+  the explanation is tagged as possibly out of date.
+* **Symbols** are keyed by qualified name, or by `name@path` when the same name is defined in
+  several files (several programs' `main`). With a plain key, `file` says which definition is
+  meant. `sha256` is of the symbol's source lines (start to end line, joined with newlines) or of
+  its exact extent as indexed (`symbols.code_hash`).
+* **Math labels** name equations or sections in the notes; a label with a suffix after a dot
+  (`physics.viscoelastic:div_stress.x`) shows the whole equation.
 
 ## Configuration: lantern.toml
 
@@ -142,6 +216,8 @@ Both produce the same records (`lantern/model.py`) and share the loader (`lanter
   Homebrew clang resource directory is added. Calls come from call expressions, so the call graph
   is exact for direct and member calls; virtual dispatch shows the call to the base method.
   Overrides come from `clang_getOverriddenCursors`. References to template instances map to the template.
+  A free function defined in several files under one USR (each program's `main`) is keyed
+  `<usr>@<path>`, one symbol per file.
 * `lantern/backends/scip_backend.py`: runs scip-clang and reads `index.scip` with a small protobuf
   decoder (no dependency). It is tested on a hand-made index only; it has not been run against real
   scip-clang output yet. SCIP has no call graph, so calls and uses come from references inside a
@@ -149,11 +225,11 @@ Both produce the same records (`lantern/model.py`) and share the loader (`lanter
 
 ## Roadmap
 
-1. **Done: index, serve, map, code, cross-references, search, config, plugin hook.**
-2. Anchored Mermaid flowcharts per function: nodes tied to line ranges, shown beside the code,
-   marked stale when the symbol's code hash changes.
-3. Plain names and pre-generated explainers per symbol and module, keyed by code hash; annotation
-   layer (margin and collapsible notes) with stale flags.
-4. Sofia Flow (C++) as the second project.
-5. Later: live probing (run a function or test from the page), more languages through indexer hooks
-   (scip-python, scip-typescript, ...), diffs between two indexed commits.
+1. Done: index, cross-references, config, plugin hook.
+2. Done: the generated page with conceptual layers (content.json), Graphviz diagrams, plain
+   explanations with stale flags, and the math from the notes.
+3. Anchored flowcharts per function: nodes tied to line ranges, shown beside the code, marked stale
+   when the symbol's code hash changes.
+4. Sofia Flow (C++) as the second project, with its own content.json.
+5. Later: more languages through indexer hooks (scip-python, scip-typescript, ...), diffs between
+   two indexed commits.

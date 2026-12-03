@@ -1,0 +1,901 @@
+"""'lantern build': write one self-contained HTML file that explains a code base by levels.
+
+Inputs: a Lantern database (lantern index), a content file with the conceptual layers and the plain
+explanations (README, "content.json"), and optionally a directory of LaTeX notes whose equation
+labels the code cites as [IM label]. Output: one HTML file with inline CSS, JS and SVG.
+
+Diagrams are laid out here with Graphviz 'dot'; equations are rendered here with latex and
+dvisvgm. Either tool may be missing: the page then lists nodes and links instead of drawing them,
+or shows the LaTeX source of an equation. Nothing in the page touches the network.
+"""
+
+import base64
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+from lantern.server import Store
+
+VIEWER = os.path.join(os.path.dirname(__file__), "viewer")
+LINK_KINDS = ("calls", "uses", "inherits", "overrides")
+UNPLACED = "_unplaced"
+IM_TAG = re.compile(r"\[IM ([A-Za-z0-9_.:\-]+)\]")
+BS = chr(92)
+
+
+def sha256_text(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------
+# content.json: the conceptual layers
+
+
+class Content:
+    """A tree of concepts of any depth; files belong to leaf concepts; flows join concepts."""
+
+    def __init__(self, data, paths, warn):
+        self.project = data.get("project") or {}
+        self.concepts = {}
+        for c in data.get("concepts", []):
+            if not c.get("id"):
+                warn("a concept without an id is skipped")
+                continue
+            if c["id"] in self.concepts:
+                warn(f"concept id {c['id']} appears twice; the second is skipped")
+                continue
+            self.concepts[c["id"]] = {
+                "id": c["id"], "title": c.get("title") or c["id"], "plain": c.get("plain", ""),
+                "analogy": c.get("analogy", ""), "parent": c.get("parent"), "order": c.get("order", 0),
+                "members": list(c.get("members") or []), "math": list(c.get("math") or []), "children": []}
+        for c in self.concepts.values():
+            if c["parent"] is not None and c["parent"] not in self.concepts:
+                warn(f"concept {c['id']}: parent {c['parent']} does not exist; it becomes a top concept")
+                c["parent"] = None
+        for c in self.concepts.values():
+            seen, p = {c["id"]}, c["parent"]
+            while p is not None:
+                if p in seen:
+                    warn(f"concept {c['id']}: its parents form a cycle; it becomes a top concept")
+                    c["parent"] = None
+                    break
+                seen.add(p)
+                p = self.concepts[p]["parent"]
+        self.roots = sorted([c["id"] for c in self.concepts.values() if c["parent"] is None],
+                            key=lambda i: (self.concepts[i]["order"], i))
+        self.file_concept = {}
+        for c in self.concepts.values():
+            for m in c["members"]:
+                if m in self.file_concept:
+                    warn(f"{m} is a member of {self.file_concept[m]} and {c['id']}; kept in the first")
+                    continue
+                self.file_concept[m] = c["id"]
+        unplaced = sorted(p for p in paths if p not in self.file_concept)
+        if unplaced:
+            warn(f"{len(unplaced)} indexed files are in no concept; they go to 'Not placed yet'")
+            host = "system" if "system" in self.concepts else (self.roots[0] if len(self.roots) == 1 else None)
+            self.concepts[UNPLACED] = {
+                "id": UNPLACED, "title": "Not placed yet", "analogy": "", "parent": host, "order": 10 ** 6,
+                "plain": "Indexed files that content.json does not place in any concept yet.",
+                "members": unplaced, "math": [], "children": []}
+            if host is None:
+                self.roots.append(UNPLACED)
+            for p in unplaced:
+                self.file_concept[p] = UNPLACED
+        for c in self.concepts.values():
+            c["members"] = [m for m in c["members"] if self.file_concept.get(m) == c["id"]]
+            if c["parent"] is not None:
+                self.concepts[c["parent"]]["children"].append(c["id"])
+        for c in self.concepts.values():
+            c["children"].sort(key=lambda i: (self.concepts[i]["order"], i))
+            if c["children"] and c["members"]:
+                warn(f"concept {c['id']} has both sub-concepts and files; both are shown at its level")
+        self.flows = []
+        for f in data.get("flows", []):
+            if f.get("from") in self.concepts and f.get("to") in self.concepts:
+                self.flows.append({"from": f["from"], "to": f["to"], "label": f.get("label", "")})
+            else:
+                warn(f"flow {f.get('from')} -> {f.get('to')}: unknown concept; skipped")
+        self.files = data.get("files") or {}
+        self.symbols = data.get("symbols") or {}
+
+    def path(self, cid):
+        """Concept ids from the top down to cid, inclusive."""
+        out = []
+        while cid is not None:
+            out.append(cid)
+            cid = self.concepts[cid]["parent"]
+        return out[::-1]
+
+
+# ---------------------------------------------------------------------------------------------
+# math notes
+
+
+def _strip_comments(tex):
+    return re.sub(r"(?<!\\)%[^\n]*", "", tex)
+
+
+def read_aux(path):
+    """label -> {number, page, dest} from a LaTeX .aux file written with hyperref."""
+    out = {}
+    if not path or not os.path.exists(path):
+        return out
+    pat = re.compile(r"^\\newlabel\{([^}]*)\}\{\{([^}]*)\}\{([^}]*)\}\{(.*)\}\{([^}]*)\}\{[^}]*\}\}\s*$")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = pat.match(line.strip())
+            if m:
+                out[m.group(1)] = {"number": m.group(2), "page": m.group(3), "dest": m.group(5)}
+    return out
+
+
+def read_anchors(path):
+    """anchors.tsv: label, symbol (comma separated, '-' for none), file, note."""
+    rows = []
+    if not path or not os.path.exists(path):
+        return rows
+    with open(path, encoding="utf-8") as f:
+        for i, line in enumerate(f):
+            parts = line.rstrip("\n").split("\t")
+            if i == 0 and parts[0] == "label":
+                continue
+            if len(parts) < 3 or not parts[0]:
+                continue
+            syms = [] if parts[1].strip() in ("", "-") else [s.strip() for s in parts[1].split(",") if s.strip()]
+            rows.append({"label": parts[0], "symbols": syms, "file": parts[2].strip(),
+                         "note": parts[3].strip() if len(parts) > 3 else ""})
+    return rows
+
+
+ENV = re.compile(r"\\begin\{(equation|align|gather|multline|eqnarray|flalign|alignat)(\*?)\}(.*?)\\end\{\1\2\}", re.S)
+SECTION = re.compile(r"\\(?:sub)*section\*?\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}\s*\\label\{([^}]+)\}")
+FILESEC = re.compile(r"\\filesec\{((?:[^{}]|\{[^{}]*\})*)\}\{([^}]+)\}")
+
+
+def _plain_title(t):
+    t = re.sub(r"\\texorpdfstring\{.*?\}\{(.*?)\}", r"\1", t)
+    t = t.replace(BS + "_", "_")
+    t = re.sub(r"\\[A-Za-z]+\s*", "", t)
+    return t.replace("{", "").replace("}", "").replace("$", "").strip()
+
+
+def read_tex(math_dir):
+    """label -> {kind: equation or section, env, body, section title, tex file}."""
+    out = {}
+    if not math_dir or not os.path.isdir(math_dir):
+        return out
+    for name in sorted(os.listdir(math_dir)):
+        if not name.endswith(".tex") or name == "macros.tex":
+            continue
+        with open(os.path.join(math_dir, name), encoding="utf-8", errors="replace") as f:
+            tex = _strip_comments(f.read())
+        heads = []
+        for m in list(SECTION.finditer(tex)) + list(FILESEC.finditer(tex)):
+            title = _plain_title(m.group(1))
+            heads.append((m.start(), title))
+            out.setdefault(m.group(2), {"kind": "section", "title": title, "tex": name})
+        heads.sort()
+        for m in ENV.finditer(tex):
+            body = m.group(3)
+            labels = re.findall(r"\\label\{([^}]+)\}", body)
+            clean = re.sub(r"\\label\{[^}]+\}", "", body).strip()
+            section = ""
+            for pos, t in heads:
+                if pos < m.start():
+                    section = t
+            for lab in labels:
+                out.setdefault(lab, {"kind": "equation", "env": m.group(1), "body": clean,
+                                     "section": section, "tex": name})
+    return out
+
+
+def _tex_doc(macros, bodies):
+    pages = "\n\\newpage\n".join(f"\\begin{{{env}*}}\n{body}\n\\end{{{env}*}}" for env, body in bodies)
+    return ("\\documentclass[11pt]{article}\n"
+            "\\usepackage[paperwidth=60cm,paperheight=80cm,margin=1cm]{geometry}\n"
+            "\\usepackage[T1]{fontenc}\n\\usepackage{amsmath,amssymb,bm,booktabs,array}\n"
+            + macros + "\n\\pagestyle{empty}\n\\begin{document}\n" + pages + "\n\\end{document}\n")
+
+
+class MathRenderer:
+    """Renders display equations to SVG with latex and dvisvgm, cached by a hash of the source."""
+
+    def __init__(self, macros, cache_dir, texbin, log):
+        self.macros = macros
+        self.cache = cache_dir
+        self.log = log
+        self.latex = (shutil.which("latex", path=texbin) if texbin else None) or shutil.which("latex")
+        self.dvisvgm = (shutil.which("dvisvgm", path=texbin) if texbin else None) or shutil.which("dvisvgm")
+        self.env = dict(os.environ)
+        if texbin:
+            self.env["PATH"] = texbin + os.pathsep + self.env.get("PATH", "")
+        if cache_dir:
+            os.makedirs(cache_dir, exist_ok=True)
+
+    def key(self, env, body):
+        return sha256_text("v2\n" + self.macros + "\n" + env + "\n" + body)
+
+    def _run(self, bodies, workdir):
+        """Render a batch in one latex run; a list of svg text (or None for all on failure)."""
+        for n in os.listdir(workdir):
+            os.remove(os.path.join(workdir, n))
+        with open(os.path.join(workdir, "eq.tex"), "w", encoding="utf-8") as f:
+            f.write(_tex_doc(self.macros, bodies))
+        try:
+            r = subprocess.run([self.latex, "-interaction=nonstopmode", "-halt-on-error", "eq.tex"], cwd=workdir,
+                               env=self.env, capture_output=True, timeout=300)
+            if r.returncode != 0 or not os.path.exists(os.path.join(workdir, "eq.dvi")):
+                return [None] * len(bodies)
+            r = subprocess.run([self.dvisvgm, "--no-fonts", "--optimize", "--precision=2", "--exact-bbox", "--page=1-", "-o", "eq-%4p.svg",
+                                "eq.dvi"], cwd=workdir, env=self.env, capture_output=True, timeout=300)
+        except (OSError, subprocess.SubprocessError):
+            return [None] * len(bodies)
+        svgs = sorted(n for n in os.listdir(workdir) if n.startswith("eq-") and n.endswith(".svg"))
+        if r.returncode != 0 or len(svgs) != len(bodies):
+            return [None] * len(bodies)
+        out = []
+        for n in svgs:
+            with open(os.path.join(workdir, n), encoding="utf-8") as f:
+                out.append(f.read())
+        return out
+
+    def render(self, items):
+        """items: {label: (env, body)} -> {label: svg text or None}."""
+        out, todo = {}, {}
+        for lab, (env, body) in items.items():
+            k = self.key(env, body)
+            p = os.path.join(self.cache, k) if self.cache else None
+            if p and os.path.exists(p + ".svg"):
+                with open(p + ".svg", encoding="utf-8") as f:
+                    out[lab] = f.read()
+            elif p and os.path.exists(p + ".failed"):
+                out[lab] = None
+            else:
+                todo[lab] = (env, body, k)
+        if not todo:
+            return out
+        if not (self.latex and self.dvisvgm):
+            self.log("latex or dvisvgm not found: equations are shown as LaTeX source")
+            return {**out, **{lab: None for lab in todo}}
+        self.log(f"rendering {len(todo)} equations with latex and dvisvgm")
+        labels = list(todo)
+        with tempfile.TemporaryDirectory(prefix="lantern-math-") as wd:
+            res = self._run([todo[lab][:2] for lab in labels], wd)
+            if any(s is None for s in res) and len(labels) > 1:
+                self.log("the batch failed; rendering one equation at a time")
+                res = [self._run([todo[lab][:2]], wd)[0] for lab in labels]
+        failed = 0
+        for lab, svg in zip(labels, res):
+            out[lab] = svg
+            failed += svg is None
+            if self.cache:
+                k = os.path.join(self.cache, todo[lab][2])
+                if svg is None:
+                    open(k + ".failed", "w").close()
+                else:
+                    with open(k + ".svg", "w", encoding="utf-8") as f:
+                        f.write(svg)
+        if failed:
+            self.log(f"{failed} equations did not render; the page shows their LaTeX source")
+        return out
+
+
+def _svg_size(svg):
+    w = re.search(r"<svg[^>]*?\swidth=['\"]([\d.]+)pt['\"]", svg)
+    h = re.search(r"<svg[^>]*?\sheight=['\"]([\d.]+)pt['\"]", svg)
+    return (float(w.group(1)) if w else None), (float(h.group(1)) if h else None)
+
+
+def _subst_refs(body, aux):
+    def num(m):
+        n = aux.get(m.group(1), {}).get("number")
+        return f"({n})" if n else "(?)"
+
+    body = re.sub(r"\\eqref\{([^}]+)\}", num, body)
+    return re.sub(r"\\ref\{([^}]+)\}", lambda m: aux.get(m.group(1), {}).get("number", "?"), body)
+
+
+def build_math(math_dir, labels, pdf, cache_dir, texbin, log, render=True):
+    """Records for the labels the page uses: the rendered SVG (a data URI) or the LaTeX text."""
+    tex = read_tex(math_dir)
+    aux = {}
+    for n in sorted(os.listdir(math_dir)):
+        if n.endswith(".aux"):
+            aux.update(read_aux(os.path.join(math_dir, n)))
+    macros = ""
+    mp = os.path.join(math_dir, "macros.tex")
+    if os.path.exists(mp):
+        with open(mp, encoding="utf-8") as f:
+            macros = f.read()
+
+    def resolve(lab):
+        # a check of one part of an equation adds a suffix after a dot: physics.x:div_stress.x
+        while lab not in tex and ":" in lab and "." in lab.split(":", 1)[1]:
+            lab = lab.rsplit(".", 1)[0]
+        return lab if lab in tex else None
+
+    eqs, todo = {}, {}
+    for lab in sorted(labels):
+        real = resolve(lab)
+        rec = {"label": lab}
+        if real is None:
+            rec["missing"] = True
+        else:
+            t = tex[real]
+            a = aux.get(real, {})
+            rec.update({"target": real, "kind": t["kind"], "number": a.get("number", ""), "page": a.get("page", ""),
+                        "dest": a.get("dest", ""), "section": t.get("section") or t.get("title", ""),
+                        "tex_file": t["tex"]})
+            if t["kind"] == "equation":
+                rec["tex"] = _subst_refs(t["body"], aux)
+                todo[lab] = (t["env"], rec["tex"])
+        eqs[lab] = rec
+    rendered = MathRenderer(macros, cache_dir, texbin, log).render(todo) if todo and render else {}
+    for lab, svg in rendered.items():
+        if svg:
+            w, h = _svg_size(svg)
+            eqs[lab]["img"] = "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode()
+            eqs[lab]["w"], eqs[lab]["h"] = w, h
+    pdf_url = "file://" + os.path.abspath(pdf) if pdf and os.path.exists(pdf) else ""
+    return eqs, pdf_url
+
+
+# ---------------------------------------------------------------------------------------------
+# Graphviz
+
+
+def q(s):
+    return '"' + str(s).replace(BS, BS + BS).replace('"', BS + '"').replace("\n", BS + "n") + '"'
+
+
+def hl(s):
+    return html.escape(str(s), quote=True)
+
+
+def short(text, n=160):
+    text = " ".join(str(text or "").split())
+    m = re.match(r"(.+?[.!?])(\s|$)", text)
+    first = m.group(1) if m else text
+    return first if len(first) <= n else first[: n - 3].rstrip() + "..."
+
+
+def wrap(text, width=24):
+    lines, cur = [], ""
+    for w in str(text).split():
+        if cur and len(cur) + 1 + len(w) > width:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
+
+def run_dot(dot, src):
+    try:
+        r = subprocess.run([dot, "-Tsvg"], input=src.encode("utf-8"), capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, str(e)
+    if r.returncode != 0:
+        return None, r.stderr.decode("utf-8", "replace")[:500]
+    svg = r.stdout.decode("utf-8")
+    svg = svg[svg.find("<svg"):]
+    svg = re.sub(r"<!--.*?-->", "", svg, flags=re.S)
+    svg = re.sub(r"<title>[^<]*</title>", "", svg)  # node ids; the tooltips are on the links
+    return re.sub(r">\s+<", "><", svg), None
+
+
+def view_dot(view):
+    """Graphviz source for one view. Nodes link to '#...' routes, so the SVG is clickable."""
+    out = [f"digraph G {{ graph [rankdir={view.get('rankdir', 'LR')}, splines=spline, nodesep=0.35, ranksep=0.75, "
+           "bgcolor=\"transparent\", fontname=\"Helvetica\", pad=0.2];",
+           " node [fontname=\"Helvetica\", fontsize=11, shape=box, style=\"rounded,filled\", "
+           "color=\"#7a8699\", fillcolor=\"#ffffff\", margin=\"0.15,0.08\"];",
+           " edge [fontname=\"Helvetica\", fontsize=9, color=\"#8a94a6\", fontcolor=\"#4a5568\", arrowsize=0.7];"]
+    groups = defaultdict(list)
+    for n in view["nodes"]:
+        groups[n.get("cluster", "")].append(n)
+    for gi, (g, nodes) in enumerate(sorted(groups.items())):
+        if g:
+            out.append(f" subgraph cluster_{gi} {{ label={q(g)}; fontsize=10; fontcolor=\"#6b7280\"; "
+                       "style=\"rounded,dashed\"; color=\"#c5ccd6\";")
+        for n in nodes:
+            lines = "<br/>".join(hl(x) for x in wrap(n["label"], n.get("wrap", 24)))
+            sub = f"<br/><font point-size=\"9\" color=\"#6b7280\">{hl(n['sub'])}</font>" if n.get("sub") else ""
+            lab = f"<<b>{lines}</b>{sub}>" if n.get("bold", True) else f"<{lines}{sub}>"
+            attrs = {"id": n["id"], "URL": n["href"], "tooltip": n.get("tip") or n["label"], "target": "_self"}
+            if n.get("style") == "stub":
+                attrs.update(shape="note", style="filled,dashed", fillcolor="#f6f7f9", color="#a0aab8",
+                             fontsize="9", fontcolor="#4a5568")
+            else:
+                attrs.update(fillcolor=n.get("fill", "#eef4ff"), color=n.get("border", "#5b7bb0"), penwidth="1.3")
+            a = ", ".join(f"{k}={q(v)}" for k, v in attrs.items())
+            out.append(f"  {q(n['id'])} [label={lab}, {a}];")
+        if g:
+            out.append(" }")
+    for rank in ("source", "sink"):
+        ids = [n["id"] for n in view["nodes"] if n.get("rank") == rank]
+        if ids:
+            out.append(f" {{ rank={rank}; " + "; ".join(q(i) for i in ids) + "; }")
+    for e in view["edges"]:
+        attrs = {"tooltip": e.get("tip", "")}
+        if e.get("label"):
+            attrs["label"] = "\n".join(x for part in e["label"].split("\n") for x in wrap(part, 30))
+        if e.get("flow"):
+            attrs.update(color="#2f5d9e", fontcolor="#2f5d9e", penwidth="1.6")
+        elif e.get("codelink"):
+            # code links between parts that also have described flows: drawn faint, without moving
+            # the layout, and hidden until the reader asks for them
+            attrs.update(style="dashed", color="#b4bccb", constraint="false", penwidth="0.8", arrowsize="0.5")
+            attrs["class"] = "codelink"
+            attrs.pop("label", None)
+        else:
+            attrs.update(style="dashed")
+            if e.get("count"):
+                attrs["penwidth"] = f"{min(3.5, 0.8 + 0.5 * (e['count'] ** 0.35)):.2f}"
+        a = ", ".join(f"{k}={q(v)}" for k, v in attrs.items())
+        out.append(f"  {q(e['from'])} -> {q(e['to'])} [{a}];")
+    out.append("}")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------------------------
+# the model behind the views
+
+
+def _count_text(calls, other):
+    parts = []
+    if calls:
+        parts.append(f"{calls} call{'s' if calls != 1 else ''}")
+    if other:
+        parts.append(f"{other} other reference{'s' if other != 1 else ''}")
+    return ", ".join(parts) or "no code links"
+
+
+def _href(item):
+    if item.startswith("file:"):
+        return "#f/" + item[5:]
+    if item.startswith("s") and item[1:].isdigit():
+        return "#s/" + item[1:]
+    return "#c/" + item
+
+
+def _safe(s):
+    return re.sub(r"[^A-Za-z0-9_]", "_", s)[:40] + "_" + hashlib.md5(s.encode()).hexdigest()[:6]
+
+
+def _symbol_hashes(s, lines):
+    """Hashes a content.json sha256 for a symbol may hold: the index's code_hash (the extent text),
+    or its full source lines, with or without the final newline."""
+    out = {s["code_hash"]} if s["code_hash"] else set()
+    if s["start_line"] and s["end_line"]:
+        block = "\n".join(lines[s["start_line"] - 1: s["end_line"]])
+        out |= {sha256_text(block), sha256_text(block + "\n")}
+    return out
+
+
+class Builder:
+    def __init__(self, store, content, extra_texts):
+        self.st = store
+        self.C = content
+        cid = store.cid
+        self.files = store.q("SELECT id, path, language, sha256, modified, line_count, text FROM files "
+                             "WHERE commit_id=? ORDER BY path", cid)
+        self.file_by_id = {f["id"]: f for f in self.files}
+        self.file_by_path = {f["path"]: f for f in self.files}
+        self.extra = extra_texts  # member files that are not indexed: path -> text or None
+        self.syms = store.q("SELECT id, name, qualified_name, display_name, kind, parent_id, file_id, start_line, "
+                            "start_col, end_line, end_col, name_line, is_defined, code_hash, signature "
+                            "FROM symbols WHERE commit_id=? ORDER BY file_id, start_line", cid)
+        self.sym_by_id = {s["id"]: s for s in self.syms}
+        self.syms_by_file = defaultdict(list)
+        self.by_qname = defaultdict(list)
+        for s in self.syms:
+            self.syms_by_file[s["file_id"]].append(s)
+            self.by_qname[s["qualified_name"]].append(s)
+        self.owner = store.owners()
+        self.outline = store.outline
+        rels = store.db().execute(
+            "SELECT kind, src_symbol_id, dst_symbol_id, site_file_id FROM relationships "
+            f"WHERE commit_id=? AND kind IN ({','.join('?' * len(LINK_KINDS))})", (cid, *LINK_KINDS)).fetchall()
+        # link counts between files and between outline symbols: (a, b) -> [calls, other]
+        self.flinks = defaultdict(lambda: [0, 0])
+        self.slinks = defaultdict(lambda: [0, 0])
+        self.callers = defaultdict(lambda: defaultdict(int))
+        self.callees = defaultdict(lambda: defaultdict(int))
+        for kind, a, b, site in rels:
+            sa, sb = self.sym_by_id.get(a), self.sym_by_id.get(b)
+            if not sa or not sb:
+                continue
+            i = 0 if kind == "calls" else 1
+            fa, fb = site or sa["file_id"], sb["file_id"]
+            if fa != fb:
+                self.flinks[(fa, fb)][i] += 1
+            oa, ob = self.owner.get(a), self.owner.get(b)
+            if oa and ob and oa != ob:
+                self.slinks[(oa, ob)][i] += 1
+            if kind == "calls" and a != b:
+                self.callees[a][b] += 1
+                self.callers[b][a] += 1
+
+    def fpath(self, path):
+        return self.C.path(self.C.file_concept[path]) + ["file:" + path]
+
+    @staticmethod
+    def place(endpoint, here):
+        """Where an endpoint (ids from the top down) shows in the view of 'here' (ids from the top down):
+        ('in', the visible child that holds it), ('out', the concept to name on a stub: the child of
+        the lowest common ancestor on the endpoint's side), or (None, None) for an ancestor of 'here'."""
+        n = len(here)
+        if endpoint[:n] == here:
+            return ("in", endpoint[n]) if len(endpoint) > n else (None, None)
+        i = 0
+        while i < min(len(endpoint), n) and endpoint[i] == here[i]:
+            i += 1
+        if i >= len(endpoint):
+            return None, None
+        return "out", endpoint[i]
+
+    def files_under(self, cid):
+        c = self.C.concepts[cid]
+        out = list(c["members"])
+        for ch in c["children"]:
+            out += self.files_under(ch)
+        return out
+
+    def node_for(self, item):
+        C = self.C
+        if item.startswith("file:"):
+            p = item[5:]
+            f = self.file_by_path.get(p)
+            plain = (C.files.get(p) or {}).get("plain", "")
+            nsym = sum(1 for s in self.syms_by_file[f["id"]] if s["id"] in self.outline) if f else 0
+            return {"id": "n_" + _safe(item), "label": os.path.basename(p), "wrap": 30,
+                    "sub": (os.path.dirname(p) or ".") + (f" | {nsym} symbols" if f else " | text only"),
+                    "href": "#f/" + p, "tip": short(plain) or p, "fill": "#fffaf0", "border": "#b08a4a"}
+        c = C.concepts[item]
+        nfiles = len(self.files_under(item))
+        sub = (f"{len(c['children'])} parts, " if c["children"] else "") + f"{nfiles} file{'s' if nfiles != 1 else ''}"
+        return {"id": "n_" + _safe(item), "label": c["title"], "sub": sub, "href": "#c/" + item,
+                "tip": short(c["plain"]) or c["title"]}
+
+    def concept_view(self, cid):
+        """The view of one concept (cid None: the top, the root concepts): its children and member
+        files as nodes, flows and code links between them, and stubs for links that leave it."""
+        C = self.C
+        here = C.path(cid) if cid else []
+        items = (C.concepts[cid]["children"] + ["file:" + m for m in C.concepts[cid]["members"]]) if cid \
+            else list(C.roots)
+        nodes = [self.node_for(i) for i in items]
+        if cid and not C.concepts[cid]["children"]:
+            dirs = {os.path.dirname(i[5:]) for i in items}
+            if len(dirs) > 1:
+                for n, i in zip(nodes, items):
+                    n["cluster"] = (os.path.dirname(i[5:]) or ".") + "/"
+        nid = {i: "n_" + _safe(i) for i in items}
+        edges, stubs = {}, {}
+
+        def add(a_end, b_end, calls, other, flow=None):
+            pa, pb = self.place(a_end, here), self.place(b_end, here)
+            if pa[0] is None or pb[0] is None or (pa[0] == "out" and pb[0] == "out"):
+                return
+            if pa[0] == "in" and pb[0] == "in":
+                if pa[1] == pb[1]:
+                    return
+                e = edges.setdefault((pa[1], pb[1]), {"calls": 0, "other": 0, "flows": []})
+            elif pa[0] == "in":
+                e = stubs.setdefault(("out", pa[1], pb[1]), {"calls": 0, "other": 0, "flows": []})
+            else:
+                e = stubs.setdefault(("in", pb[1], pa[1]), {"calls": 0, "other": 0, "flows": []})
+            e["calls"] += calls
+            e["other"] += other
+            if flow and flow not in e["flows"]:
+                e["flows"].append(flow)
+
+        for (fa, fb), (calls, other) in self.flinks.items():
+            pa, pb = self.file_by_id[fa]["path"], self.file_by_id[fb]["path"]
+            if pa in C.file_concept and pb in C.file_concept:
+                add(self.fpath(pa), self.fpath(pb), calls, other)
+        for fl in C.flows:
+            add(C.path(fl["from"]), C.path(fl["to"]), 0, 0, fl["label"])
+        return self._assemble("c/" + cid if cid else "", nodes, nid, edges, stubs, self._title)
+
+    def _title(self, x):
+        if x.startswith("file:"):
+            return os.path.basename(x[5:])
+        if x.startswith("s") and x[1:].isdigit():
+            return self.sym_by_id[int(x[1:])]["qualified_name"]
+        return self.C.concepts[x]["title"] if x in self.C.concepts else x
+
+    def _assemble(self, key, nodes, nid, edges, stubs, title_of):
+        out_edges, links = [], []
+        for (a, b), e in sorted(edges.items()):
+            n = e["calls"] + e["other"]
+            flows = "; ".join(e["flows"])
+            cnt = _count_text(e["calls"], e["other"])
+            label = (flows + (f"\n({n} code links)" if n else "")) if flows else (str(n) if n > 1 else "")
+            out_edges.append({"from": nid[a], "to": nid[b], "label": label, "flow": bool(flows), "count": n,
+                              "tip": f"{title_of(a)} to {title_of(b)}: " + (flows + "; " if flows else "") + cnt})
+            links.append({"from": a, "to": b, "flows": e["flows"], "calls": e["calls"], "other": e["other"]})
+        stub_nodes = {}
+        for (d, inner, outer), e in sorted(stubs.items()):
+            sid = f"stub_{d}_{_safe(outer)}"
+            s = stub_nodes.setdefault(sid, {"id": sid, "dir": d, "target": outer, "calls": 0, "other": 0, "flows": []})
+            s["calls"] += e["calls"]
+            s["other"] += e["other"]
+            s["flows"] += [f for f in e["flows"] if f not in s["flows"]]
+            n = e["calls"] + e["other"]
+            flows = "; ".join(e["flows"])
+            label = (flows + (f" ({n})" if n else "")) if flows else (str(n) if n > 1 else "")
+            ends = (nid[inner], sid) if d == "out" else (sid, nid[inner])
+            out_edges.append({"from": ends[0], "to": ends[1], "label": label, "flow": bool(flows), "count": n,
+                              "tip": (flows + "; " if flows else "") + _count_text(e["calls"], e["other"])})
+            links.append({"stub": d, "inner": inner, "outer": outer, "flows": e["flows"],
+                          "calls": e["calls"], "other": e["other"]})
+        for s in stub_nodes.values():
+            t = title_of(s["target"])
+            n = s["calls"] + s["other"]
+            if s["dir"] == "out":
+                verb = "calls into" if s["calls"] else ("uses" if n else "feeds")
+            else:
+                verb = "called from" if s["calls"] else ("used by" if n else "fed by")
+            nodes.append({"id": s["id"], "label": f"{verb} {t}" + (f" ({n})" if n else ""), "wrap": 22, "bold": False,
+                          "style": "stub", "href": _href(s["target"]), "rank": "sink" if s["dir"] == "out" else "source",
+                          "tip": f"{verb} {t}: " + "; ".join(s["flows"] + [_count_text(s["calls"], s["other"])])
+                          + ". Click to go there."})
+        if any(e["flow"] for e in out_edges):
+            inner_ids = set(nid.values())
+            for e in out_edges:
+                if not e["flow"] and e["from"] in inner_ids and e["to"] in inner_ids:
+                    e["codelink"] = True
+        flows = any(e["flow"] for e in out_edges)
+        return {"key": key, "nodes": nodes, "edges": out_edges, "links": links, "rankdir": "TB" if flows else "LR",
+                "codelinks": sum(1 for e in out_edges if e.get("codelink"))}
+
+    def sym_content(self, s):
+        """The content.json entry for a symbol: keyed 'qualified name@file' or 'qualified name'
+        (then its 'file', when given, must be the symbol's file unless no symbol of that name lives there)."""
+        path = self.file_by_id[s["file_id"]]["path"]
+        e = self.C.symbols.get(f"{s['qualified_name']}@{path}")
+        if e:
+            return e
+        e = self.C.symbols.get(s["qualified_name"])
+        if not e:
+            return None
+        if e.get("file") and e["file"] != path:
+            same = [x for x in self.by_qname[s["qualified_name"]] if self.file_by_id[x["file_id"]]["path"] == e["file"]]
+            if same:
+                return None
+        return e
+
+    def file_view(self, path):
+        f = self.file_by_path[path]
+        here = self.fpath(path)
+        syms = [s for s in self.syms_by_file[f["id"]] if s["id"] in self.outline]
+        linked = {x for (a, b) in self.slinks for x in (a, b)}
+        hidden = 0
+        if len(syms) > 45:
+            keep = [s for s in syms if s["id"] in linked or self.sym_content(s)]
+            hidden = len(syms) - len(keep[:80])
+            syms = keep[:80]
+        nodes, nid = [], {}
+        for s in syms:
+            item = f"s{s['id']}"
+            nid[item] = f"n_{item}"
+            plain = (self.sym_content(s) or {}).get("plain", "")
+            parts = s["qualified_name"].split("::")
+            label = "::".join(parts[-2:]) if s["kind"] in ("method", "constructor", "destructor") else parts[-1]
+            nodes.append({"id": nid[item], "label": label, "wrap": 34,
+                          "sub": f"{s['kind'].replace('_', ' ')}, line {s['start_line']}", "href": f"#s/{s['id']}",
+                          "tip": short(plain) or s["qualified_name"], "fill": "#f3faf3", "border": "#5d9b62"})
+        edges, stubs = {}, {}
+        for (a, b), (calls, other) in self.slinks.items():
+            sa, sb = self.sym_by_id[a], self.sym_by_id[b]
+            ina, inb = sa["file_id"] == f["id"], sb["file_id"] == f["id"]
+            if not (ina or inb):
+                continue
+            if ina and inb:
+                ka, kb = f"s{a}", f"s{b}"
+                if ka in nid and kb in nid:
+                    e = edges.setdefault((ka, kb), {"calls": 0, "other": 0, "flows": []})
+                    e["calls"] += calls
+                    e["other"] += other
+                continue
+            inner = f"s{a}" if ina else f"s{b}"
+            if inner not in nid:
+                continue
+            other_path = self.file_by_id[sb["file_id"] if ina else sa["file_id"]]["path"]
+            if other_path not in self.C.file_concept:
+                continue
+            ofp = self.fpath(other_path)
+            if ofp[:-1] == here[:-1]:
+                outer = ofp[-1]  # a file in the same concept: name the file
+            else:
+                d, outer = self.place(ofp, here[:-1])
+                if d is None:
+                    continue
+            e = stubs.setdefault(("out" if ina else "in", inner, outer), {"calls": 0, "other": 0, "flows": []})
+            e["calls"] += calls
+            e["other"] += other
+        v = self._assemble("f/" + path, nodes, nid, edges, stubs, self._title)
+        v["hidden"] = hidden
+        return v
+
+
+# ---------------------------------------------------------------------------------------------
+
+
+def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None, cache_dir=None,
+          dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print):
+    """Write the page to out_path and return the data embedded in it. dot=False skips the diagrams
+    (lists instead); render_math=False shows every equation as its LaTeX source."""
+    warnings = []
+
+    def warn(msg):
+        warnings.append(msg)
+        log("warning: " + msg)
+
+    st = Store(db_path, commit)
+    with open(content_path, encoding="utf-8") as f:
+        raw = json.load(f)
+    root = st.commit["root"]
+    paths = {r["path"] for r in st.q("SELECT path FROM files WHERE commit_id=?", st.cid)}
+    C = Content(raw, paths, warn)
+    # members that are not indexed (README.md, scripts in other languages): shown as text from the working copy
+    extra = {}
+    for p in sorted(C.file_concept):
+        if p not in paths:
+            try:
+                with open(os.path.join(root, p), encoding="utf-8", errors="replace", newline="") as fh:
+                    extra[p] = fh.read()
+            except OSError:
+                extra[p] = None
+                warn(f"{p} is a concept member but is neither indexed nor readable under {root}")
+    B = Builder(st, C, extra)
+
+    views = {"": B.concept_view(None)}
+    for cid in C.concepts:
+        views["c/" + cid] = B.concept_view(cid)
+    for f in B.files:
+        if f["path"] in C.file_concept:
+            views["f/" + f["path"]] = B.file_view(f["path"])
+    dot = None if dot is False else dot or shutil.which("dot") or next((p for p in ("/opt/homebrew/bin/dot", "/usr/local/bin/dot")
+                                              if os.path.exists(p)), None)
+    if dot:
+        log(f"laying out {len(views)} diagrams with {dot}")
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+            res = dict(zip(views, ex.map(lambda v: run_dot(dot, view_dot(v)), views.values())))
+        bad = 0
+        for k, (svg, err) in res.items():
+            views[k]["svg"] = svg
+            if err:
+                bad += 1
+                if bad <= 3:
+                    warn(f"dot failed on view {k or '(top)'}: {err.strip()[:200]}")
+    else:
+        warn("Graphviz 'dot' not found: the page lists nodes and links instead of drawing diagrams "
+             "(brew install graphviz)")
+
+    # ---- math labels the page will show
+    labels = set()
+    for c in C.concepts.values():
+        labels.update(c["math"])
+    anchors = read_anchors(os.path.join(math_dir, "anchors.tsv")) if math_dir else []
+    anchor_by_file, anchor_by_sym = defaultdict(list), defaultdict(list)
+    for a in anchors:
+        labels.add(a["label"])
+        anchor_by_file[a["file"]].append(a["label"])
+        for s in a["symbols"]:
+            anchor_by_sym[s].append(a["label"])
+    for e in C.symbols.values():
+        labels.update(e.get("math") or [])
+    for f in B.files:
+        labels.update(IM_TAG.findall(f["text"]))
+    for t in extra.values():
+        labels.update(IM_TAG.findall(t or ""))
+
+    # ---- symbols
+    sym_out = {}
+    file_idx = {f["id"]: i for i, f in enumerate(B.files)}
+    lines_of = {f["id"]: f["text"].split("\n") for f in B.files}
+    used = set()
+    for s in B.syms:
+        path = B.file_by_id[s["file_id"]]["path"]
+        e = B.sym_content(s) or {}
+        if e:
+            used.add(f"{s['qualified_name']}@{path}" if f"{s['qualified_name']}@{path}" in C.symbols
+                     else s["qualified_name"])
+        rec = {"q": s["qualified_name"], "k": s["kind"], "f": file_idx[s["file_id"]], "l": s["start_line"],
+               "e": s["end_line"], "nl": s["name_line"], "d": s["is_defined"], "o": 1 if s["id"] in B.outline else 0}
+        if s["signature"]:
+            rec["sig"] = s["signature"]
+        if e.get("plain"):
+            rec["p"] = e["plain"]
+            if e.get("sha256") and e["sha256"] not in _symbol_hashes(s, lines_of[s["file_id"]]):
+                rec["stale"] = 1
+        math = list(dict.fromkeys((e.get("math") or []) + anchor_by_sym.get(s["qualified_name"], [])))
+        if math:
+            rec["m"] = math
+        if B.callers.get(s["id"]):
+            rec["cr"] = sorted(B.callers[s["id"]].items(), key=lambda x: -x[1])[:40]
+        if B.callees.get(s["id"]):
+            rec["ce"] = sorted(B.callees[s["id"]].items(), key=lambda x: -x[1])[:40]
+        sym_out[s["id"]] = rec
+    unused = [k for k in C.symbols if k not in used]
+    if unused:
+        warn(f"{len(unused)} symbols in content.json match nothing in the index, e.g. {unused[:3]}")
+
+    occ = defaultdict(list)
+    for r in st.db().execute("SELECT file_id, start_line, start_col, end_col, symbol_id, role FROM occurrences "
+                             "WHERE commit_id=? AND start_line=end_line ORDER BY file_id, start_line, start_col",
+                             (st.cid,)):
+        occ[r[0]].append([r[1], r[2], r[3], r[4], r[5][0]])
+
+    files_out = []
+    for f in B.files:
+        e = C.files.get(f["path"]) or {}
+        rec = {"path": f["path"], "concept": C.file_concept.get(f["path"]), "lang": f["language"] or "",
+               "text": f["text"], "occ": occ.get(f["id"], []), "modified": f["modified"],
+               "math": list(dict.fromkeys(anchor_by_file.get(f["path"], [])))}
+        if e.get("plain"):
+            rec["plain"] = e["plain"]
+            if e.get("sha256") and e["sha256"] != f["sha256"]:
+                rec["stale"] = 1
+        files_out.append(rec)
+    for p, text in extra.items():
+        e = C.files.get(p) or {}
+        rec = {"path": p, "concept": C.file_concept[p], "lang": os.path.splitext(p)[1][1:], "text": text,
+               "occ": [], "math": anchor_by_file.get(p, []), "unindexed": 1, "plain": e.get("plain", "")}
+        if text is not None and e.get("sha256") and e["sha256"] != sha256_text(text):
+            rec["stale"] = 1
+        files_out.append(rec)
+
+    if math_dir and pdf is None:
+        cand = os.path.join(math_dir, "implemented_math.pdf")
+        pdf = cand if os.path.exists(cand) else None
+    if cache_dir is None:
+        cache_dir = os.path.join(os.path.dirname(os.path.abspath(out_path)), ".lantern-cache", "math")
+    eqs, pdf_url = build_math(math_dir, labels, pdf, cache_dir, texbin, log, render_math) if math_dir else ({}, "")
+    missing = [k for k, e in eqs.items() if e.get("missing")]
+    if missing:
+        warn(f"{len(missing)} math labels are not in the notes, e.g. {missing[:3]}")
+
+    m = st.meta()
+    data = {
+        "project": {"title": C.project.get("title") or m["project"], "plain": C.project.get("plain", ""),
+                    "root": root, "commit": m["commit"], "branch": m["branch"], "dirty": m["dirty"],
+                    "indexed_at": m["indexed_at"], "indexer": m["indexer"]},
+        "concepts": C.concepts, "roots": C.roots, "flows": C.flows, "files": files_out, "symbols": sym_out,
+        "views": views, "math": eqs, "pdf": pdf_url, "warnings": warnings,
+    }
+    page = render_page(data)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(page)
+    log(f"wrote {out_path} ({len(page) / 1e6:.1f} MB): {len(C.concepts)} concepts, {len(files_out)} files, "
+        f"{len(views)} views, {sum(1 for e in eqs.values() if e.get('img'))} of {len(eqs)} equations rendered")
+    return data
+
+
+def render_page(data):
+    def read(n):
+        with open(os.path.join(VIEWER, n), encoding="utf-8") as f:
+            return f.read()
+
+    blob = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+    # safe inside <script>: no '</script>', no raw line separators
+    for ch in ("<", ">", chr(0x2028), chr(0x2029)):
+        blob = blob.replace(ch, BS + "u%04x" % ord(ch))
+    title = html.escape(data["project"]["title"]) + " | Lantern"
+    page = read("page.html").replace("<!--TITLE-->", title)
+    page = page.replace("/*CSS*/", read("viewer.css"), 1).replace("/*JS*/", read("viewer.js"), 1)
+    return page.replace("/*DATA*/", blob, 1)  # last, so nothing searches the project's text
+

@@ -16,4 +16,4 @@ build-backend = "setuptools.build_meta"
 packages = ["lantern", "lantern.backends"]
 
 [tool.setuptools.package-data]
-lantern = ["schema.sql", "static/*"]
+lantern = ["schema.sql", "static/*", "viewer/*"]
