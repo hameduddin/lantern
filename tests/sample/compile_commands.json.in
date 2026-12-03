@@ -1,0 +1,6 @@
+[
+  {"directory": "@ROOT@/build", "file": "@ROOT@/src/shape.cpp",
+   "arguments": ["clang++", "-std=c++17", "-I@ROOT@/include", "-isystem", "@ROOT@/third_party", "-c", "@ROOT@/src/shape.cpp", "-o", "shape.o"]},
+  {"directory": "@ROOT@/build", "file": "@ROOT@/src/main.cpp",
+   "command": "clang++ -std=c++17 -I@ROOT@/include -isystem @ROOT@/third_party -c @ROOT@/src/main.cpp -o main.o"}
+]

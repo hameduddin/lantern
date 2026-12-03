@@ -1,0 +1,23 @@
+# Lantern config for the test sample.
+[project]
+name = "sample"
+
+[index]
+languages = ["cpp"]
+indexer = "libclang"
+compdb = "build/compile_commands.json"
+
+[paths]
+exclude = ["third_party/**"]
+
+[[modules]]
+name = "geometry"
+paths = ["include/geo/**", "src/shape.cpp"]
+
+[[modules]]
+name = "app"
+paths = ["src/main.cpp"]
+
+[plugin]
+module = "lantern_plugin.py"
+greeting = "hello"
