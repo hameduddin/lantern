@@ -50,7 +50,8 @@ Tests: `python3 -m unittest -v` from the repository root. They index the tiny C+
 * **Map (left).** Modules start closed. Click a module to open it into its files, click a file to
   open it into its top-level symbols (plus out-of-line member definitions, so `src/problem.cpp`
   shows `cs::Problem::assemble`). Edges are references and calls, summed at whatever level is
-  visible; include edges are a separate toggle. Files that differ from the commit have a red border.
+  visible (one edge per pair, width shows the count) and laid out top to bottom, callers above callees. Edges take the colour of their source module; hover or select a node to highlight its links and dim the rest. "Min links" drops weak edges; include edges are a separate toggle. Files that differ from the commit have a red border.
+  A bar above the map holds a breadcrumb (Project > module > file > symbol, each part clickable), Up (or Escape), Reset and Fit. Clicking an open module or file closes it. The open set is in the hash (`#open=m1,f3`), so browser Back works.
 * **Code (right).** The whole file, read only, with the selected symbol's lines highlighted.
   References are underlined: click one to go to its definition; click a definition or declaration
   to list its references. The gutter dot marks where each outline symbol starts.

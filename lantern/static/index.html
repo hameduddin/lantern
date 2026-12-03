@@ -25,12 +25,19 @@
   <label><input type="checkbox" id="opt-refs" checked> reference edges</label>
   <label><input type="checkbox" id="opt-includes"> include edges</label>
   <button id="expand-all" type="button">expand modules</button>
-  <button id="collapse-all" type="button">collapse</button>
 </header>
 <main>
   <section id="map-pane">
+    <div id="map-bar">
+      <span id="map-crumbs"></span>
+      <button id="map-up" type="button" title="Up one level (Escape)">Up</button>
+      <button id="map-reset" type="button" title="Back to the top view">Reset</button>
+      <button id="map-fit" type="button" title="Fit the map to the pane">Fit</button>
+      <label title="Drop links with fewer references than this">Min links <input type="number" id="opt-min" value="1" min="1" style="width:48px"></label>
+    </div>
     <div id="map"></div>
-    <div id="map-help">Click a module or file to open or close it. Click a symbol to show its code.</div>
+    <div id="map-help">Click a module or file to open or close it, a symbol to show its code. Hover or select a node to highlight its links (the count is shown); the rest dim.</div>
+    <div id="tip" hidden></div>
   </section>
   <section id="right">
     <div id="filebar">

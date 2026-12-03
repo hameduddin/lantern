@@ -15,7 +15,7 @@ header button { font-size: 12px; }
 #results .where { color: #778; font-size: 11px; }
 main { display: flex; height: calc(100% - 40px); }
 #map-pane { width: 45%; min-width: 300px; border-right: 1px solid #ccd; position: relative; }
-#map { position: absolute; inset: 0 0 22px 0; background: #fafbfd; }
+#map { position: absolute; inset: 32px 0 22px 0; background: #fafbfd; }
 #map-help { position: absolute; bottom: 0; left: 0; right: 0; height: 22px; font-size: 11px; color: #667; padding: 3px 8px; border-top: 1px solid #e4e6ee; }
 #right { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 #filebar { display: flex; gap: 12px; align-items: center; padding: 4px 8px; border-bottom: 1px solid #ccd; background: #f3f5fa; min-height: 28px; flex-wrap: wrap; }
@@ -44,3 +44,10 @@ main { display: flex; height: calc(100% - 40px); }
 .flash-line { background: #ffe08a; }
 .lantern-gutter { width: 10px; }
 .gutter-mark { color: #5a9a5a; font-size: 10px; padding-left: 2px; cursor: pointer; }
+#map-bar { position: absolute; top: 0; left: 0; right: 0; height: 32px; display: flex; gap: 8px; align-items: center; padding: 0 8px;
+  background: #f3f5fa; border-bottom: 1px solid #ccd; font-size: 12px; }
+#map-crumbs { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#map-crumbs a { cursor: pointer; color: #2457c5; }
+#map-crumbs .sep { color: #99a; margin: 0 5px; }
+#map-bar label { white-space: nowrap; }
+#tip { position: fixed; z-index: 20; max-width: 420px; padding: 3px 7px; background: #1d2330; color: #fff; font-size: 12px; border-radius: 3px; pointer-events: none; word-break: break-all; }

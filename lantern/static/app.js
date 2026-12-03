@@ -7,6 +7,7 @@
   var META = null;         // /api/meta
   var expanded = new Set(); // node ids of open modules ("m1") and files ("f7")
   var cy = null, cm = null;
+  var focusId = null, hoverId = null;  // the node the map follows, and the node under the mouse
   var current = { path: null, file: null, symbol: null };
   var marks = [];
   var selLines = [];
@@ -28,6 +29,8 @@
 
   // ------------------------------------------------------------------ map
   function buildIndex() {
+    G.modules.sort(function (a, b) { return a.name < b.name ? -1 : a.name > b.name ? 1 : 0; });  // stable order
+    G.modules.forEach(function (m, i) { m.hue = Math.round(i * 360 / G.modules.length); });
     G.modules.forEach(function (m) { idx.module[m.id] = m; idx.filesByModule[m.id] = []; });
     G.files.forEach(function (f) {
       idx.file[f.id] = f; idx.fileByPath[f.path] = f; idx.symsByFile[f.id] = [];
@@ -56,29 +59,53 @@
     return expanded.has("m" + f.module_id) ? id : "m" + f.module_id;
   }
 
+  // Long names wrap at :: and _ so they stay readable; the full name goes in the tooltip.
+  function wrapName(name, max) {
+    max = max || 22;
+    var parts = String(name).split(/(?<=::|_)/), lines = [], line = "";
+    parts.forEach(function (p) {
+      if (line && (line + p).length > max) { lines.push(line); line = ""; }
+      line += p;
+    });
+    if (line) lines.push(line);
+    return lines.join("\n");
+  }
+
+  function moduleOf(id) {
+    var n = +id.slice(1), f = id.charAt(0) === "m" ? null : id.charAt(0) === "f" ? idx.file[n] : idx.file[(idx.symbol[n] || {}).file_id];
+    return id.charAt(0) === "m" ? idx.module[n] : f && idx.module[f.module_id];
+  }
+  function tint(m, l1, l2) { return "hsl(" + (m ? m.hue : 220) + ",55%," + l1 + "%)"; }
+
   function elements() {
     var els = [];
     G.modules.forEach(function (m) {
       var files = idx.filesByModule[m.id];
       var open = expanded.has("m" + m.id);
-      els.push({ data: { id: "m" + m.id, label: open ? m.name : m.name + "\n" + files.length + " files", type: "module" },
+      els.push({ data: { id: "m" + m.id, type: "module", full: m.name + " (" + files.length + " files)",
+                         label: open ? wrapName(m.name, 30) : wrapName(m.name) + "\n" + files.length + " files",
+                         minw: Math.min(m.name.length, 30) * 7 + 24,
+                         bg: tint(m, 90), bd: tint(m, 45) },
                  classes: open ? "module open" : "module" });
       if (!open) return;
       files.forEach(function (f) {
         var syms = idx.symsByFile[f.id];
         var fopen = expanded.has("f" + f.id);
-        els.push({ data: { id: "f" + f.id, parent: "m" + m.id, type: "file",
-                           label: fopen ? base(f.path) : base(f.path) + (syms.length ? "\n" + syms.length + " symbols" : "") },
+        els.push({ data: { id: "f" + f.id, parent: "m" + m.id, type: "file", full: f.path,
+                           label: wrapName(base(f.path)) + (fopen || !syms.length ? "" : "\n" + syms.length + " symbols"),
+                           minw: Math.min(base(f.path).length, 30) * 7 + 24,
+                           bg: tint(m, 95), bd: tint(m, 55) },
                    classes: "file" + (fopen ? " open" : "") + (f.modified ? " modified" : "") });
         if (!fopen) return;
         syms.forEach(function (s) {
-          els.push({ data: { id: "s" + s.id, parent: "f" + f.id, type: "symbol", label: s.name, kind: s.kind },
+          els.push({ data: { id: "s" + s.id, parent: "f" + f.id, type: "symbol", label: wrapName(s.name),
+                             full: s.qualified_name || s.name, kind: s.kind },
                      classes: "symbol k-" + s.kind });
         });
       });
     });
     var showRefs = $("opt-refs").checked, showInc = $("opt-includes").checked;
-    var agg = {};
+    var agg = {}, minLinks = Math.max(1, +$("opt-min").value || 1);
     G.edges.forEach(function (e) {
       if (e[3] === "ref" && !showRefs) return;
       if (e[3] === "include" && !showInc) return;
@@ -89,8 +116,9 @@
     });
     Object.keys(agg).forEach(function (k) {
       var p = k.split(">");
-      els.push({ data: { id: "e" + k, source: p[0], target: p[1], weight: agg[k], kind: p[2],
-                         width: Math.min(8, 1 + Math.log(agg[k]) ) }, classes: "edge " + p[2] });
+      if (agg[k] < minLinks) return;  // one edge per pair, weak ones dropped on request
+      els.push({ data: { id: "e" + k, source: p[0], target: p[1], weight: agg[k], kind: p[2], color: tint(moduleOf(p[0]), 45),
+                         width: Math.min(7, 1 + Math.log(agg[k])) }, classes: "edge " + p[2] });
     });
     return els;
   }
@@ -98,25 +126,47 @@
   var hasElk = false;
   function layoutOptions() {
     if (hasElk) {
-      return { name: "elk", nodeDimensionsIncludeLabels: true, fit: true, padding: 20, animate: false,
-               elk: { algorithm: "layered", "elk.direction": "RIGHT", "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-                      "elk.spacing.nodeNode": 18, "elk.layered.spacing.nodeNodeBetweenLayers": 40,
-                      "elk.padding": "[top=28,left=10,bottom=10,right=10]" } };
+      return { name: "elk", nodeDimensionsIncludeLabels: true, fit: true, padding: 30, animate: false,
+               elk: { algorithm: "layered", "elk.direction": "DOWN", "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+                      "elk.edgeRouting": "ORTHOGONAL", "elk.layered.mergeEdges": true,
+                      "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+                      "elk.spacing.nodeNode": 50, "elk.layered.spacing.nodeNodeBetweenLayers": 110,
+                      "elk.spacing.edgeNode": 30, "elk.layered.spacing.edgeNodeBetweenLayers": 30,
+                      "elk.spacing.edgeEdge": 14, "elk.layered.spacing.edgeEdgeBetweenLayers": 14,
+                      "elk.padding": "[top=34,left=14,bottom=14,right=14]" } };
     }
-    return { name: "cose", animate: false, fit: true, padding: 20, nodeDimensionsIncludeLabels: true };
+    return { name: "cose", animate: false, fit: true, padding: 30, nodeDimensionsIncludeLabels: true };
   }
 
-  function render(focusId) {
+  // Full relayout: needed only when the set of open modules and files changes.
+  function render() {
     cy.elements().remove();
     cy.add(elements());
     var lay = cy.layout(layoutOptions());
-    lay.one("layoutstop", function () {
-      if (focusId && cy.getElementById(focusId).length) {
-        cy.$(":selected").unselect();
-        cy.getElementById(focusId).select();
-      }
-    });
+    lay.one("layoutstop", select);
     lay.run();
+    mapCrumbs();
+  }
+
+  // Select the visible node that stands for the focus, then redraw the edges.
+  function select() {
+    cy.$(":selected").unselect();
+    var v = focusId ? visible(focusId) : null;
+    if (v && cy.getElementById(v).length) cy.getElementById(v).select();
+    updateEdges();
+  }
+
+  // Emphasis, not hiding: the links of the hovered (else selected) node get full opacity, a count
+  // label and more width; every other link dims.
+  function updateEdges() {
+    cy.batch(function () {
+      cy.edges().removeClass("hl dim");
+      var n = hoverId ? cy.getElementById(hoverId) : cy.$("node:selected").first();
+      if (!n || !n.length) return;
+      var group = n.union(n.descendants()), linked = group.connectedEdges();
+      cy.edges().addClass("dim");
+      linked.removeClass("dim").addClass("hl");
+    });
   }
 
   function initMap() {
@@ -128,59 +178,119 @@
       container: $("map"),
       wheelSensitivity: 0.3,
       style: [
-        { selector: "node", style: { "label": "data(label)", "font-size": 10, "text-wrap": "wrap",
+        { selector: "node", style: { "label": "data(label)", "font-size": 12, "text-wrap": "wrap", "text-max-width": 170,
             "text-valign": "center", "text-halign": "center", "width": "label", "height": "label",
-            "padding": "6px", "shape": "round-rectangle", "background-color": "#dfe6f5", "border-width": 1,
+            "padding": "8px", "shape": "round-rectangle", "background-color": "#dfe6f5", "border-width": 1,
             "border-color": "#9aa8c7" } },
-        { selector: "node.module", style: { "background-color": "#d4e3ff", "border-color": "#5b7fc8", "font-weight": "bold" } },
-        { selector: "node.file", style: { "background-color": "#eef2e2", "border-color": "#8ba05a" } },
+        { selector: "node.module", style: { "background-color": "data(bg)", "border-color": "data(bd)", "font-weight": "bold" } },
+        { selector: "node.file", style: { "background-color": "data(bg)", "border-color": "data(bd)" } },
         { selector: "node.file.modified", style: { "border-color": "#c0392b", "border-width": 2 } },
-        { selector: "node.symbol", style: { "background-color": "#fff", "border-color": "#a0a0b8", "font-size": 9 } },
+        { selector: "node.symbol", style: { "background-color": "#fff", "border-color": "#a0a0b8", "font-size": 11 } },
         { selector: "node.k-class, node.k-struct, node.k-class_template", style: { "background-color": "#f4e8ff", "border-color": "#8a5cc8" } },
         { selector: "node.k-function, node.k-method, node.k-function_template, node.k-constructor", style: { "background-color": "#e9f6ee", "border-color": "#3c9a63" } },
         { selector: "node.k-macro", style: { "background-color": "#fdeee0", "border-color": "#c87f3c" } },
-        { selector: "node.open", style: { "text-valign": "top", "text-halign": "center", "text-margin-y": 14,
-            "background-opacity": 0.35 } },
+        // open (compound) nodes: label sits on top, outside the children, and the box is wide enough for it
+        { selector: "node.open", style: { "text-valign": "top", "text-halign": "center", "text-margin-y": -4,
+            "background-opacity": 0.35, "padding": "12px", "min-width": "data(minw)", "text-max-width": 240 } },
         { selector: "node:selected", style: { "border-width": 3, "border-color": "#e69b00" } },
-        { selector: "edge", style: { "width": "data(width)", "curve-style": "bezier", "line-color": "#9fb0d0",
-            "target-arrow-shape": "triangle", "target-arrow-color": "#9fb0d0", "arrow-scale": 0.7, "opacity": 0.7 } },
-        { selector: "edge.include", style: { "line-style": "dashed", "line-color": "#b0a080", "target-arrow-color": "#b0a080" } },
-        { selector: "edge:selected, edge.hover", style: { "label": "data(weight)", "font-size": 9, "line-color": "#e69b00",
-            "target-arrow-color": "#e69b00", "opacity": 1 } }
+        { selector: "edge", style: { "width": "data(width)", "curve-style": "taxi", "taxi-direction": "downward",
+            "taxi-turn": "50%", "line-color": "data(color)", "target-arrow-shape": "triangle",
+            "target-arrow-color": "data(color)", "arrow-scale": 0.6, "opacity": 0.45 } },
+        { selector: "edge.include", style: { "line-style": "dashed" } },
+        { selector: "edge.dim", style: { "opacity": 0.07 } },
+        { selector: "edge.hl", style: { "opacity": 1, "width": "mapData(weight, 1, 50, 3, 9)", "label": "data(weight)",
+            "font-size": 11, "color": "data(color)", "z-index": 10, "arrow-scale": 0.9,
+            "text-background-color": "#fff", "text-background-opacity": 0.9, "text-background-padding": 2 } }
       ]
     });
     cy.on("tap", "node", function (ev) {
       var n = ev.target, id = n.id(), t = n.data("type");
-      if (t === "module") { toggle(id); showModule(+id.slice(1)); }
-      else if (t === "file") {
-        var f = idx.file[+id.slice(1)];
-        if (current.path === f.path || expanded.has(id)) toggle(id);
-        openFile(f.path).then(function () { showFile(f); });
-      } else if (t === "symbol") { location.hash = "sym=" + id.slice(1); }
+      if (t === "module") { go({ mod: id.slice(1) }, toggled(id)); }
+      else if (t === "file") { go({ file: idx.file[+id.slice(1)].path }, toggled(id)); }
+      else if (t === "symbol") { go({ sym: id.slice(1) }, expanded); }
     });
-    cy.on("mouseover", "edge", function (ev) { ev.target.addClass("hover"); });
-    cy.on("mouseout", "edge", function (ev) { ev.target.removeClass("hover"); });
+    cy.on("select unselect", "node", updateEdges);
+    cy.on("mouseover", "node", function (ev) {
+      hoverId = ev.target.id(); updateEdges();
+      var tip = $("tip"), oe = ev.originalEvent;
+      tip.textContent = ev.target.data("full") || "";
+      tip.style.left = (oe ? oe.clientX + 12 : 20) + "px"; tip.style.top = (oe ? oe.clientY + 14 : 20) + "px";
+      tip.hidden = false;
+    });
+    cy.on("mouseout", "node", function () { hoverId = null; $("tip").hidden = true; updateEdges(); });
+    cy.on("viewport", function () { $("tip").hidden = true; });
     render();
   }
 
-  function toggle(id) {
-    if (expanded.has(id)) {
-      expanded.delete(id);
-      if (id.charAt(0) === "m") {  // closing a module closes its files
-        (idx.filesByModule[+id.slice(1)] || []).forEach(function (f) { expanded.delete("f" + f.id); });
-      }
-    } else { expanded.add(id); }
-    render(id);
+  // The open set after clicking a module or file: closed becomes open, open becomes closed
+  // (closing a module closes its files).
+  function toggled(id) {
+    var s = new Set(expanded);
+    if (s.has(id)) {
+      s.delete(id);
+      if (id.charAt(0) === "m") (idx.filesByModule[+id.slice(1)] || []).forEach(function (f) { s.delete("f" + f.id); });
+    } else { s.add(id); }
+    return s;
   }
 
-  function reveal(sym) {  // open the module and file that hold an outline symbol
-    var f = idx.file[sym.file_id];
-    if (!f) return;
-    var changed = !expanded.has("m" + f.module_id) || !expanded.has("f" + f.id);
-    expanded.add("m" + f.module_id); expanded.add("f" + f.id);
-    var target = idx.symbol[sym.id] ? "s" + sym.id : "f" + f.id;
-    if (changed) render(target);
-    else { cy.$(":selected").unselect(); cy.getElementById(target).select(); }
+  // ------------------------------------------------------------------ map navigation
+  // State lives in the hash: open=m1,f3 (open modules and files) plus one of mod=, file=, sym=.
+  function parseHash() {
+    var p = {};
+    location.hash.replace(/^#/, "").split("&").forEach(function (kv) {
+      var i = kv.indexOf("=");
+      if (i > 0) p[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1));
+    });
+    return p;
+  }
+  function serialize(p) {
+    return ["open", "mod", "sym", "file", "line"].filter(function (k) { return p[k] != null; }).map(function (k) {
+      return k + "=" + (k === "open" ? p[k] : encodeURIComponent(p[k]));
+    }).join("&");
+  }
+  function openStr(set) { return Array.from(set).sort().join(","); }
+
+  // Go to a place with a given open set. A new history entry, so browser Back undoes it.
+  function go(nav, open) {
+    var p = {}; Object.keys(nav).forEach(function (k) { p[k] = nav[k]; });
+    p.open = openStr(open);
+    var h = "#" + serialize(p);
+    if (h === location.hash) route(); else location.hash = h;
+  }
+
+  function mapCrumbs() {
+    var parts = [{ act: "reset", text: META.project }], f = null, m = null, s = null, c = focusId;
+    if (c && c.charAt(0) === "s") { s = idx.symbol[+c.slice(1)]; f = s && idx.file[s.file_id]; }
+    else if (c && c.charAt(0) === "f") f = idx.file[+c.slice(1)];
+    if (f) m = idx.module[f.module_id]; else if (c && c.charAt(0) === "m") m = idx.module[+c.slice(1)];
+    if (m) parts.push({ act: "mod", id: m.id, text: m.name });
+    if (f) parts.push({ act: "file", id: f.path, text: base(f.path) });
+    if (s) parts.push({ act: "sym", text: s.name });
+    $("map-crumbs").innerHTML = parts.map(function (p, i) {
+      var last = i === parts.length - 1;
+      return last ? "<b>" + esc(p.text) + "</b>"
+        : '<a data-act="' + p.act + '" data-id="' + esc(p.id == null ? "" : p.id) + '">' + esc(p.text) + "</a>";
+    }).join('<span class="sep">&gt;</span>');
+    $("map-up").disabled = !focusId;
+  }
+
+  // One level up: symbol to its file, file (closed) to its module, module (closed) to the top view.
+  function up() {
+    var c = focusId, s = new Set(expanded);
+    if (!c) return;
+    if (c.charAt(0) === "s") { var sy = idx.symbol[+c.slice(1)]; go({ file: idx.file[sy.file_id].path }, s); }
+    else if (c.charAt(0) === "f") { var f = idx.file[+c.slice(1)]; s.delete(c); go({ mod: f.module_id }, s); }
+    else { s = toggledClosed(c); go({}, s); }
+  }
+  function toggledClosed(mid) { var s = expanded.has(mid) ? toggled(mid) : new Set(expanded); return s; }
+
+  function mapCrumbClick(e) {
+    var a = e.target.closest("a");
+    if (!a) return;
+    var act = a.getAttribute("data-act"), id = a.getAttribute("data-id"), s = new Set(expanded);
+    if (act === "reset") go({}, new Set());
+    else if (act === "mod") { (idx.filesByModule[+id] || []).forEach(function (f) { s.delete("f" + f.id); }); s.add("m" + id); go({ mod: id }, s); }
+    else if (act === "file") { var f = idx.fileByPath[id]; s.add("m" + f.module_id); s.add("f" + f.id); go({ file: id }, s); }
   }
 
   // ------------------------------------------------------------------ code pane
@@ -345,10 +455,28 @@
   }
 
   // ------------------------------------------------------------------ navigation (URL hash)
+  function sameSet(a, b) {
+    if (a.size !== b.size) return false;
+    var ok = true; a.forEach(function (x) { if (!b.has(x)) ok = false; });
+    return ok;
+  }
+
   function route() {
-    var h = location.hash.replace(/^#/, "");
-    var p = {};
-    h.split("&").forEach(function (kv) { var i = kv.indexOf("="); if (i > 0) p[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
+    var p = parseHash(), before = expanded, next;
+    if (p.open !== undefined) {
+      next = new Set(p.open.split(",").filter(function (id) {
+        return id.charAt(0) === "m" ? idx.module[+id.slice(1)] : id.charAt(0) === "f" ? idx.file[+id.slice(1)] : false;
+      }));
+    } else if (location.hash.replace(/^#/, "") === "") next = new Set();  // empty hash is the top view
+    else next = new Set(expanded);
+    function finish(focus) {  // the open set and focus are final: fix the URL, then draw
+      var changed = !sameSet(before, next);
+      expanded = next; focusId = focus;
+      p.open = openStr(expanded);
+      var h = "#" + serialize(p);
+      if (h !== location.hash) history.replaceState(null, "", h);
+      if (changed) { render(); } else { mapCrumbs(); select(); }
+    }
     if (p.sym) {
       getJSON("/api/symbol?id=" + p.sym).then(function (s) {
         current.symbol = s;
@@ -356,7 +484,9 @@
           highlight(s.start_line, s.end_line, false);
           crumbs(f, s);
           showSymbol(s);
-          reveal(s);
+          var fi = idx.fileByPath[s.path];
+          if (fi) { next.add("m" + fi.module_id); next.add("f" + fi.id); }  // reveal it on the map
+          finish(idx.symbol[s.id] ? "s" + s.id : fi ? "f" + fi.id : null);
         });
       }).catch(err);
     } else if (p.file) {
@@ -364,7 +494,15 @@
         if (p.line) highlight(+p.line, +p.line, true);
         var fi = idx.fileByPath[f.path];
         if (fi && !p.line) showFile(fi);
+        if (fi) next.add("m" + fi.module_id);
+        finish(fi ? "f" + fi.id : null);
       }).catch(err);
+    } else if (p.mod && idx.module[+p.mod]) {
+      showModule(+p.mod);
+      finish("m" + p.mod);
+    } else {
+      showSystem();
+      finish(null);
     }
   }
 
@@ -417,10 +555,19 @@
       else { getJSON("/api/symbol?id=" + sid).then(showSymbol); }       // list references
     });
     $("opt-annotations").addEventListener("change", applyAnnotations);
-    $("opt-refs").addEventListener("change", function () { render(); });
-    $("opt-includes").addEventListener("change", function () { render(); });
-    $("expand-all").addEventListener("click", function () { G.modules.forEach(function (m) { expanded.add("m" + m.id); }); render(); });
-    $("collapse-all").addEventListener("click", function () { expanded.clear(); render(); });
+    $("opt-refs").addEventListener("change", render);
+    $("opt-includes").addEventListener("change", render);
+    $("opt-min").addEventListener("change", render);
+    $("expand-all").addEventListener("click", function () {
+      var s = new Set(expanded); G.modules.forEach(function (m) { s.add("m" + m.id); }); go({}, s);
+    });
+    $("map-reset").addEventListener("click", function () { go({}, new Set()); });
+    $("map-up").addEventListener("click", up);
+    $("map-fit").addEventListener("click", function () { cy.fit(undefined, 30); });
+    $("map-crumbs").addEventListener("click", mapCrumbClick);
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) up();
+    });
     $("crumbs").addEventListener("click", function (e) {
       var a = e.target.closest("a");
       if (!a) return;
