@@ -62,6 +62,20 @@ so another LLM can be plugged in later.
   from the index, Lantern note.
 - Everything that names something is a cross-reference link.
 
+## Later: a live assistant while browsing (owner idea, 2026-12-03, not designed yet)
+
+- Ask questions about what is on screen; the context pack for the current view (concept, file,
+  function, region, equations) goes with the question, so answers cite the code and link back.
+- Generate quick tests on the fly for the file or function being viewed, run them, show results.
+- UI: probably a floating panel over the canvas, like the sheet; undecided.
+- Constraints to remember: the HTML file is static and must not hold an API key, so the live part
+  needs a small local helper (`lantern assist`, bound to localhost) that the page talks to when it
+  is running, and that calls the API or Claude Code headless. Generated tests run in a scratch
+  directory, never in the repo, and are shown before they run.
+- Testing C++ from Python needs a way in: through the command-line apps and run files (works
+  today), the Python tools, or later Python bindings (nanobind or pybind11) for selected functions;
+  a generated Catch2 snippet compiled against the build is the other route.
+
 ## Appendix: the prompts used for vesuvius (first drafts of the skills)
 
 These were run as one-off agents on 2026-12-03. Paths refer to that session's scratch folders.
