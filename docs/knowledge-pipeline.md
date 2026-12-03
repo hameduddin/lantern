@@ -76,6 +76,11 @@ so another LLM can be plugged in later.
   today), the Python tools, or later Python bindings (nanobind or pybind11) for selected functions;
   a generated Catch2 snippet compiled against the build is the other route.
 
+- Likely needs more than one static HTML page (several windows, a live helper). Path, cheapest
+  first: pop-out windows of the same page kept in sync (BroadcastChannel); the local helper
+  serving the page; a desktop shell (Tauri) only if those fall short. Keep the knowledge database
+  and the renderer independent of the shell so this stays a swap, not a rewrite.
+
 ## Appendix: the prompts used for vesuvius (first drafts of the skills)
 
 These were run as one-off agents on 2026-12-03. Paths refer to that session's scratch folders.
