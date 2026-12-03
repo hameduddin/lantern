@@ -1,0 +1,211 @@
+"""'lantern index': collect files, run a backend, load everything into SQLite."""
+
+import datetime
+import hashlib
+import os
+import sqlite3
+import subprocess
+import time
+
+from lantern import backends, plugins
+from lantern.config import load_config
+from lantern.model import RelRec
+
+SCHEMA = os.path.join(os.path.dirname(__file__), "schema.sql")
+
+
+def connect(path):
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    with open(SCHEMA) as f:
+        db.executescript(f.read())
+    return db
+
+
+def git(repo, *args):
+    try:
+        out = subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True)
+        return out.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def git_blob_id(data: bytes):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def collect_files(repo, cfg):
+    tracked = git(repo, "ls-files", "-z")
+    if tracked is not None:
+        others = git(repo, "ls-files", "-z", "--others", "--exclude-standard") or ""
+        paths = [p for p in (tracked + others).split("\0") if p]
+    else:
+        paths = []
+        for d, dirs, names in os.walk(repo):
+            dirs[:] = [x for x in dirs if not x.startswith(".")]
+            for n in names:
+                paths.append(os.path.relpath(os.path.join(d, n), repo).replace(os.sep, "/"))
+    return sorted(p for p in set(paths) if cfg.wanted(p) and os.path.isfile(os.path.join(repo, p)))
+
+
+def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log=print, overrides=None):
+    repo = os.path.realpath(repo)
+    cfg = load_config(repo, config_path, compdb)
+    for k, v in (overrides or {}).items():
+        setattr(cfg, k, v)
+    if compdb:
+        cfg.compdb = os.path.abspath(compdb)
+    log(f"project {cfg.name} at {repo}" + (f" (config {cfg.source})" if cfg.source else ""))
+    plugin = plugins.load(cfg.plugin, repo, os.path.dirname(cfg.source) if cfg.source else None)
+    files = collect_files(repo, cfg)
+    log(f"{len(files)} files to store")
+    backend = backends.choose(cfg, log)
+    log(f"indexer: {backend.name}")
+    t0 = time.time()
+    data = backend.run(repo, cfg, files, log)
+    for w in data.warnings[:20]:
+        log("warning: " + w)
+    if len(data.warnings) > 20:
+        log(f"... {len(data.warnings) - 20} more warnings")
+
+    head = (git(repo, "rev-parse", "HEAD") or "").strip()
+    branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None
+    blobs = {}
+    if head:
+        for line in (git(repo, "ls-tree", "-r", "-z", "HEAD") or "").split("\0"):
+            if "\t" in line:
+                meta, path = line.split("\t", 1)
+                blobs[path] = meta.split()[2]
+
+    db = connect(db_path)
+    with db:
+        db.execute("INSERT INTO projects (name, root, config) VALUES (?,?,?) "
+                   "ON CONFLICT(name) DO UPDATE SET root=excluded.root, config=excluded.config",
+                   (cfg.name, repo, cfg.to_json()))
+        project_id = db.execute("SELECT id FROM projects WHERE name=?", (cfg.name,)).fetchone()[0]
+        db.execute("DELETE FROM commits WHERE project_id=? AND hash=?", (project_id, head))
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        cur = db.execute("INSERT INTO commits (project_id, hash, dirty, branch, indexed_at, indexer) "
+                         "VALUES (?,?,?,?,?,?)", (project_id, head, 0, branch, now, data.indexer))
+        commit_id = cur.lastrowid
+        counts = load(db, commit_id, repo, cfg, plugin, files, blobs, data)
+        dirty = db.execute("SELECT COUNT(*) FROM files WHERE commit_id=? AND modified=1",
+                           (commit_id,)).fetchone()[0]
+        db.execute("UPDATE commits SET dirty=? WHERE id=?", (1 if dirty else 0, commit_id))
+        ctx = plugins.Context(repo, cfg, db, commit_id)
+        counts["facts"] = plugins.run_facts(plugin, ctx, log)
+    db.execute("ANALYZE")
+    db.close()
+    log(f"commit {head or '(no git)'}" + (f", {dirty} files differ from it" if dirty else ""))
+    log("loaded: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + f" in {time.time() - t0:.0f}s")
+    return counts
+
+
+def load(db, commit_id, repo, cfg, plugin, files, blobs, data):
+    module_fn = getattr(plugin, "module_of", None) if plugin else None
+    module_ids = {}
+    file_ids = {}
+    texts = {}
+    for path in files:
+        with open(os.path.join(repo, path), "rb") as f:
+            raw = f.read()
+        text = raw.decode("utf-8", "replace")
+        texts[path] = text.split("\n")
+        mod = (module_fn(path) if module_fn else None) or cfg.module_of(path)
+        if mod not in module_ids:
+            module_ids[mod] = db.execute("INSERT INTO modules (commit_id, name) VALUES (?,?)",
+                                         (commit_id, mod)).lastrowid
+        blob = git_blob_id(raw)
+        modified = 0 if blobs.get(path) == blob else 1
+        file_ids[path] = db.execute(
+            "INSERT INTO files (commit_id, module_id, path, language, sha256, git_blob, modified, "
+            "line_count, text) VALUES (?,?,?,?,?,?,?,?,?)",
+            (commit_id, module_ids[mod], path, cfg.language_of(path), hashlib.sha256(raw).hexdigest(),
+             blob, modified, text.count("\n") + (0 if text.endswith("\n") else 1), text)).lastrowid
+
+    sym_ids = {}
+    rows = []
+    for key, s in data.symbols.items():
+        if s.path not in file_ids:
+            continue
+        rows.append(s)
+    for s in rows:
+        code = _slice(texts[s.path], s.start, s.end)
+        sym_ids[s.key] = db.execute(
+            "INSERT INTO symbols (commit_id, key, name, qualified_name, display_name, kind, file_id, "
+            "start_line, start_col, end_line, end_col, name_line, name_col, is_defined, signature, "
+            "documentation, code_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (commit_id, s.key, s.name, s.qualified_name, s.display_name, s.kind, file_ids[s.path],
+             s.start[0], s.start[1], s.end[0], s.end[1], s.name_pos[0], s.name_pos[1],
+             1 if s.is_definition else 0, s.signature, s.documentation,
+             hashlib.sha256(code.encode()).hexdigest())).lastrowid
+    db.executemany("UPDATE symbols SET parent_id=? WHERE id=?",
+                   [(sym_ids[s.parent_key], sym_ids[s.key]) for s in rows
+                    if s.parent_key in sym_ids and s.parent_key != s.key])
+
+    # innermost enclosing symbol by extent, for occurrences the backend left without one
+    enclosers = {}
+    for s in rows:
+        if s.is_definition and s.kind != "namespace" and s.start[0] < s.end[0]:
+            enclosers.setdefault(s.path, []).append((s.start, s.end, s.key))
+    for v in enclosers.values():
+        v.sort()
+
+    def enclosing(path, line, col):
+        best = None
+        for st, en, key in enclosers.get(path, ()):
+            if st > (line, col):
+                break
+            if (line, col) <= en:
+                best = key
+        return best
+
+    occ = []
+    for o in data.occurrences:
+        sid = sym_ids.get(o.key)
+        if sid is None or o.path not in file_ids:
+            continue
+        enc = o.enclosing_key if o.enclosing_key in sym_ids else None
+        if enc is None and o.role == "reference":
+            enc = enclosing(o.path, o.start_line, o.start_col)
+            if enc is not None and enc != o.key:  # e.g. a macro expanded inside a function
+                data.relationships.add(RelRec("uses", enc, o.key, site_path=o.path,
+                                              site_line=o.start_line, site_col=o.start_col))
+        occ.append((commit_id, sid, file_ids[o.path], o.start_line, o.start_col, o.end_line, o.end_col,
+                    o.role, sym_ids.get(enc)))
+    occ.sort(key=lambda r: (r[2], r[3], r[4]))
+    db.executemany("INSERT INTO occurrences (commit_id, symbol_id, file_id, start_line, start_col, "
+                   "end_line, end_col, role, enclosing_id) VALUES (?,?,?,?,?,?,?,?,?)", occ)
+
+    rels = []
+    for r in data.relationships:
+        src = sym_ids.get(r.src_key) if r.src_key else None
+        dst = sym_ids.get(r.dst_key) if r.dst_key else None
+        if r.kind == "includes":
+            if r.src_path in file_ids and r.dst_path in file_ids:
+                rels.append((commit_id, r.kind, None, None, file_ids[r.src_path], file_ids[r.dst_path],
+                             file_ids[r.site_path], r.site_line, r.site_col))
+            continue
+        if src is None or dst is None or src == dst:
+            continue
+        rels.append((commit_id, r.kind, src, dst, None, None, file_ids.get(r.site_path), r.site_line,
+                     r.site_col))
+    rels.sort(key=lambda r: (r[1], r[2] or 0, r[3] or 0))
+    db.executemany("INSERT INTO relationships (commit_id, kind, src_symbol_id, dst_symbol_id, "
+                   "src_file_id, dst_file_id, site_file_id, site_line, site_col) "
+                   "VALUES (?,?,?,?,?,?,?,?,?)", rels)
+    return {"files": len(file_ids), "modules": len(module_ids), "symbols": len(sym_ids),
+            "occurrences": len(occ), "relationships": len(rels)}
+
+
+def _slice(lines, start, end):
+    (sl, sc), (el, ec) = start, end
+    if not (1 <= sl <= len(lines)):
+        return ""
+    if sl == el:
+        return lines[sl - 1][sc - 1: ec - 1]
+    out = [lines[sl - 1][sc - 1:]] + lines[sl: el - 1]
+    if el <= len(lines):
+        out.append(lines[el - 1][: ec - 1])
+    return "\n".join(out)

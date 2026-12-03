@@ -1,0 +1,421 @@
+"""C and C++ through libclang (the Homebrew LLVM's libclang.dylib and its python bindings).
+
+One parse per translation unit in a process pool. Only cursors that sit in the files Lantern
+stores are visited; system and third-party headers are skipped at the top level, so a large
+include tree costs parse time but no Python time.
+"""
+
+import ctypes
+import glob
+import os
+import sys
+import time
+import json
+import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from lantern import compdb
+from lantern.model import IndexData, OccRec, RelRec, SymbolRec
+
+name = "libclang"
+
+_ci = None
+
+
+def _bindings(llvm_prefix):
+    global _ci
+    if _ci is not None:
+        return _ci
+    ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    cands = [os.path.join(llvm_prefix, "lib", ver, "site-packages")]
+    cands += sorted(glob.glob(os.path.join(llvm_prefix, "lib", "python3*", "site-packages")), reverse=True)
+    for c in cands:
+        if os.path.exists(os.path.join(c, "clang", "cindex.py")):
+            sys.path.insert(0, c)
+            break
+    import clang.cindex as ci  # noqa: E402
+
+    for lib in ("libclang.dylib", "libclang.so"):
+        p = os.path.join(llvm_prefix, "lib", lib)
+        if os.path.exists(p):
+            if not ci.Config.loaded:
+                ci.Config.set_library_file(p)
+            break
+    _ci = ci
+    return ci
+
+
+def available(cfg):
+    try:
+        ci = _bindings(cfg.llvm_prefix)
+        ci.conf.lib  # loads the library
+    except Exception as e:  # noqa: BLE001
+        return False, f"libclang python bindings not usable under {cfg.llvm_prefix}: {e}"
+    if not cfg.compdb:
+        return False, "no compile_commands.json given (--compdb or index.compdb)"
+    return True, ""
+
+
+def resource_dir(llvm_prefix):
+    import subprocess
+
+    clang = os.path.join(llvm_prefix, "bin", "clang")
+    try:
+        return subprocess.run([clang, "-print-resource-dir"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def run(repo, cfg, files, log):
+    ci = _bindings(cfg.llvm_prefix)
+    data = IndexData()
+    try:
+        import subprocess
+
+        v = subprocess.run([os.path.join(cfg.llvm_prefix, "bin", "clang"), "--version"],
+                           capture_output=True, text=True).stdout.splitlines()[0]
+    except (OSError, IndexError):
+        v = "unknown version"
+    data.indexer = f"libclang ({v})"
+    compdb_path = cfg.compdb if os.path.isabs(cfg.compdb) else os.path.join(repo, cfg.compdb)
+    entries = compdb.load(compdb_path)
+    root = os.path.realpath(repo)
+    wanted = frozenset(files)
+    tus = [e for e in entries if _rel(e["file"], root) in wanted]
+    skipped = len(entries) - len(tus)
+    log(f"{len(tus)} translation units ({skipped} outside the stored files skipped)")
+    extra = list(cfg.extra_args)
+    rd = resource_dir(cfg.llvm_prefix)
+    if rd and not any(a.startswith("-resource-dir") for a in extra):
+        extra = ["-resource-dir", rd] + extra
+    tasks = [(e, extra, root, sorted(wanted), cfg.llvm_prefix) for e in tus]
+    jobs = cfg.jobs or os.cpu_count() or 4
+    t0 = time.time()
+    done = 0
+    # One worker process per translation unit, driven from threads. This avoids
+    # multiprocessing semaphores, which some sandboxes forbid, and isolates libclang crashes.
+    with ThreadPoolExecutor(max_workers=min(jobs, max(1, len(tasks)))) as pool:
+        futs = {pool.submit(_run_worker, t): t[0]["file"] for t in tasks}
+        for fut in as_completed(futs):
+            done += 1
+            res = fut.result()
+            _merge(data, res)
+            rel = _rel(futs[fut], root)
+            if res["errors"]:
+                data.warnings.append(f"{rel}: {len(res['errors'])} errors, first: {res['errors'][0]}")
+            log(f"[{done}/{len(tasks)}] {rel} {res['seconds']:.1f}s"
+                + (f" ({len(res['errors'])} errors)" if res["errors"] else ""))
+    log(f"parsed in {time.time() - t0:.0f}s")
+    return data
+
+
+def _run_worker(task):
+    pkg_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = pkg_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    p = subprocess.run([sys.executable, "-m", "lantern.backends.libclang_backend"], input=json.dumps(task),
+                       capture_output=True, text=True, env=env)
+    if p.returncode != 0:
+        return {"symbols": [], "occurrences": [], "relationships": [], "paths": [], "seconds": 0.0,
+                "errors": [f"worker failed (exit {p.returncode}): {p.stderr.strip()[-500:]}"]}
+    return json.loads(p.stdout)
+
+
+def _merge(data, res):
+    for s in res["symbols"]:
+        for k in ("start", "end", "name_pos"):
+            s[k] = tuple(s[k])
+        data.add_symbol(SymbolRec(**s))
+    data.occurrences.update(OccRec(*o) for o in res["occurrences"])
+    data.relationships.update(RelRec(*r) for r in res["relationships"])
+    data.paths.update(res["paths"])
+
+
+def _rel(path, root):
+    p = os.path.realpath(path) if not path.startswith(root + "/") else os.path.normpath(path)
+    if p.startswith(root + "/"):
+        return p[len(root) + 1:]
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Worker side
+
+
+def parse_tu(task):
+    entry, extra, root, wanted, llvm_prefix = task
+    wanted = frozenset(wanted)
+    ci = _bindings(llvm_prefix)
+    t0 = time.time()
+    args = compdb.clean_args(entry, extra)
+    os.chdir(entry["directory"])
+    idx = ci.Index.create()
+    opts = ci.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD
+    try:
+        tu = idx.parse(entry["file"], args=args, options=opts)
+    except ci.TranslationUnitLoadError as e:
+        return {"symbols": [], "occurrences": [], "relationships": [], "paths": [],
+                "errors": [f"parse failed: {e}"], "seconds": time.time() - t0}
+    errors = [str(d) for d in tu.diagnostics if d.severity >= ci.Diagnostic.Error]
+    w = _Walker(ci, root, wanted)
+    w.run(tu)
+    return {"symbols": w.symbols, "occurrences": list(w.occs), "relationships": list(w.rels),
+            "paths": list(w.paths), "errors": errors, "seconds": time.time() - t0}
+
+
+_KIND_NAMES = {
+    "STRUCT_DECL": "struct", "CLASS_DECL": "class", "UNION_DECL": "union", "ENUM_DECL": "enum",
+    "ENUM_CONSTANT_DECL": "enumerator", "FUNCTION_DECL": "function", "CXX_METHOD": "method",
+    "CONSTRUCTOR": "constructor", "DESTRUCTOR": "destructor", "CONVERSION_FUNCTION": "method",
+    "FIELD_DECL": "field", "VAR_DECL": "variable", "TYPEDEF_DECL": "typedef",
+    "TYPE_ALIAS_DECL": "type_alias", "TYPE_ALIAS_TEMPLATE_DECL": "type_alias",
+    "NAMESPACE": "namespace", "NAMESPACE_ALIAS": "namespace_alias",
+    "FUNCTION_TEMPLATE": "function_template", "CLASS_TEMPLATE": "class_template",
+    "CLASS_TEMPLATE_PARTIAL_SPECIALIZATION": "class_template", "CONCEPT_DECL": "concept",
+    "MACRO_DEFINITION": "macro",
+}
+_FUNC = {"FUNCTION_DECL", "CXX_METHOD", "CONSTRUCTOR", "DESTRUCTOR", "CONVERSION_FUNCTION",
+         "FUNCTION_TEMPLATE"}
+_REFS = {"TYPE_REF", "TEMPLATE_REF", "NAMESPACE_REF", "MEMBER_REF", "VARIABLE_REF",
+         "OVERLOADED_DECL_REF", "DECL_REF_EXPR", "MEMBER_REF_EXPR", "MACRO_INSTANTIATION"}
+_TRANSPARENT = {"TRANSLATION_UNIT", "LINKAGE_SPEC", "UNEXPOSED_DECL"}
+
+
+class _Walker:
+    def __init__(self, ci, root, wanted):
+        self.ci = ci
+        self.root = root
+        self.wanted = wanted
+        self.symbols = []
+        self.seen_decl = set()
+        self.occs = set()
+        self.rels = set()
+        self.paths = set()
+        self.lines = {}
+        self.relcache = {}
+        self.qcache = {}
+        self.overridden = _overridden_fn(ci)
+
+    # paths and positions -------------------------------------------------------------------
+    def rel(self, f):
+        if f is None:
+            return None
+        n = f.name
+        r = self.relcache.get(n, 0)
+        if r == 0:
+            p = os.path.normpath(n if os.path.isabs(n) else os.path.join(os.getcwd(), n))
+            if not p.startswith(self.root + "/"):
+                p = os.path.realpath(p)
+            r = p[len(self.root) + 1:] if p.startswith(self.root + "/") else None
+            if r is not None and r not in self.wanted:
+                r = None
+            self.relcache[n] = r
+        return r
+
+    def col(self, rel, line, bcol):
+        """libclang columns are 1-based byte offsets; convert to 1-based characters."""
+        lines = self.lines.get(rel)
+        if lines is None:
+            try:
+                with open(os.path.join(self.root, rel), "rb") as f:
+                    lines = f.read().split(b"\n")
+            except OSError:
+                lines = []
+            self.lines[rel] = lines
+        if 0 < line <= len(lines):
+            raw = lines[line - 1]
+            if raw.isascii():
+                return bcol
+            return len(raw[: bcol - 1].decode("utf-8", "replace")) + 1
+        return bcol
+
+    def text_at(self, rel, line, col, n):
+        lines = self.lines.get(rel) or []
+        if 0 < line <= len(lines):
+            return lines[line - 1][col - 1: col - 1 + n].decode("utf-8", "replace")
+        return ""
+
+    # names ---------------------------------------------------------------------------------
+    def qualified(self, c):
+        usr = c.get_usr()
+        q = self.qcache.get(usr)
+        if q is not None:
+            return q
+        parts = []
+        cur = c
+        while cur is not None and cur.kind.name != "TRANSLATION_UNIT":
+            if cur.kind.name not in _TRANSPARENT:
+                s = cur.spelling
+                if cur.kind.name == "NAMESPACE" and not s:
+                    s = "(anonymous)"
+                elif cur.kind.name in ("CLASS_DECL", "STRUCT_DECL") and cur.specialized_template is not None:
+                    s = cur.displayname
+                parts.append(s or "(unnamed)")
+            cur = cur.semantic_parent
+        q = "::".join(reversed(parts))
+        self.qcache[usr] = q
+        return q
+
+    def parent_key(self, c):
+        p = c.semantic_parent
+        while p is not None and p.kind.name in ("LINKAGE_SPEC", "UNEXPOSED_DECL"):
+            p = p.semantic_parent
+        if p is None or p.kind.name == "TRANSLATION_UNIT":
+            return None
+        return p.get_usr() or None
+
+    def target(self, ref):
+        """The symbol a reference points at, mapped from template instances to the template."""
+        if ref is None:
+            return None, None
+        st = ref.specialized_template
+        if st is not None and self.rel(st.location.file) is not None:
+            ref = st
+        if self.rel(ref.location.file) is None:
+            return None, None
+        usr = ref.get_usr()
+        return (usr or None), ref
+
+    # walk ----------------------------------------------------------------------------------
+    def run(self, tu):
+        for inc in tu.get_includes():
+            src = self.rel(inc.source)
+            dst = self.rel(inc.include)
+            if src and dst:
+                self.rels.add(("includes", None, None, src, dst, src, inc.location.line, None))
+        for c in tu.cursor.get_children():
+            rel = self.rel(c.location.file)
+            if rel is None:
+                continue
+            self.paths.add(rel)
+            self.visit(c, rel, None, None, False)
+
+    def visit(self, c, rel, scope, func, local):
+        kname = c.kind.name
+        new_scope, new_func, new_local = scope, func, local
+        if kname in _KIND_NAMES and not local:
+            usr = c.get_usr()
+            if usr:
+                self.declare(c, kname, usr, rel)
+                new_scope = usr
+                if kname in _FUNC:
+                    new_func = usr
+                    new_local = True  # parameters and locals are not indexed as symbols
+        elif kname in _REFS:
+            self.reference(c, rel, scope)
+        elif kname == "CALL_EXPR":
+            usr, ref = self.target(c.referenced)
+            if usr and (func or scope) and ref.kind.name in _FUNC:
+                loc = c.location
+                self.rels.add(("calls", func or scope, usr, None, None, rel, loc.line,
+                               self.col(rel, loc.line, loc.column)))
+        elif kname == "CXX_BASE_SPECIFIER":
+            usr, _ = self.target(c.referenced)
+            if usr and scope:
+                loc = c.location
+                self.rels.add(("inherits", scope, usr, None, None, rel, loc.line, None))
+        if kname == "MACRO_DEFINITION" or kname == "MACRO_INSTANTIATION":
+            return
+        for ch in c.get_children():
+            self.visit(ch, rel, new_scope, new_func, new_local)
+
+    def declare(self, c, kname, usr, rel):
+        loc = c.location
+        line = loc.line
+        col = self.col(rel, line, loc.column)
+        defn = c.is_definition() or kname in ("NAMESPACE", "MACRO_DEFINITION", "ENUM_CONSTANT_DECL",
+                                              "TYPEDEF_DECL", "TYPE_ALIAS_DECL", "NAMESPACE_ALIAS",
+                                              "CONCEPT_DECL", "TYPE_ALIAS_TEMPLATE_DECL")
+        name = c.spelling or "(unnamed)"
+        end_col = col + len(name) if self.text_at(rel, line, col, len(name)) == name else col + 1
+        role = "definition" if defn else "declaration"
+        self.occs.add((usr, rel, line, col, line, end_col, role, self.parent_key(c)))
+        k = (usr, rel, line, col)
+        if k in self.seen_decl:
+            return
+        self.seen_decl.add(k)
+        ext = c.extent
+        s, e = ext.start, ext.end
+        kind = _KIND_NAMES[kname]
+        parent = self.parent_key(c)
+        if kname == "FUNCTION_TEMPLATE" and c.semantic_parent is not None and \
+                c.semantic_parent.kind.name in ("CLASS_DECL", "STRUCT_DECL", "CLASS_TEMPLATE"):
+            kind = "method_template"
+        sig = None
+        if kname in _FUNC or kname in ("FIELD_DECL", "VAR_DECL", "TYPEDEF_DECL", "TYPE_ALIAS_DECL"):
+            try:
+                sig = c.type.spelling
+            except Exception:  # noqa: BLE001
+                sig = None
+        try:
+            doc = c.raw_comment
+        except Exception:  # noqa: BLE001
+            doc = None
+        self.symbols.append(dict(
+            key=usr, name=name, qualified_name=self.qualified(c), kind=kind, path=rel,
+            start=(s.line, self.col(rel, s.line, s.column)), end=(e.line, self.col(rel, e.line, e.column)),
+            name_pos=(line, col), is_definition=defn, parent_key=parent,
+            display_name=c.displayname or name, signature=sig, documentation=doc or None))
+        if kname in ("CXX_METHOD", "DESTRUCTOR") and self.overridden is not None:
+            for o in self.overridden(c):
+                ousr, _ = self.target(o)
+                if ousr:
+                    self.rels.add(("overrides", usr, ousr, None, None, None, None, None))
+
+    def reference(self, c, rel, scope):
+        usr, ref = self.target(c.referenced)
+        if not usr:
+            return
+        loc = c.location
+        if loc.file is not None and self.rel(loc.file) != rel:
+            rel2 = self.rel(loc.file)
+            if rel2 is None:
+                return
+            rel = rel2
+        line = loc.line
+        col = self.col(rel, line, loc.column)
+        name = ref.spelling or ""
+        if name and self.text_at(rel, line, col, len(name)) == name:
+            end_col = col + len(name)
+        else:
+            e = c.extent.end
+            end_col = self.col(rel, e.line, e.column) if e.line == line and e.column > loc.column else col + 1
+        self.occs.add((usr, rel, line, col, line, end_col, "reference", scope))
+        tk = ref.kind.name
+        if scope and usr != scope and tk not in _FUNC and tk != "NAMESPACE":
+            self.rels.add(("uses", scope, usr, None, None, rel, line, col))
+
+
+def _overridden_fn(ci):
+    """clang_getOverriddenCursors through ctypes (the python bindings do not wrap it)."""
+    try:
+        lib = ci.conf.lib
+        f = lib.clang_getOverriddenCursors
+        dispose = lib.clang_disposeOverriddenCursors
+    except Exception:  # noqa: BLE001
+        return None
+    f.argtypes = [ci.Cursor, ctypes.POINTER(ctypes.POINTER(ci.Cursor)), ctypes.POINTER(ctypes.c_uint)]
+    f.restype = None
+    dispose.argtypes = [ctypes.POINTER(ci.Cursor)]
+    dispose.restype = None
+
+    def overridden(c):
+        arr = ctypes.POINTER(ci.Cursor)()
+        n = ctypes.c_uint(0)
+        f(c, ctypes.byref(arr), ctypes.byref(n))
+        out = []
+        for i in range(n.value):
+            oc = ci.Cursor()
+            ctypes.memmove(ctypes.byref(oc), ctypes.byref(arr[i]), ctypes.sizeof(ci.Cursor))
+            oc._tu = c._tu
+            out.append(oc)
+        if n.value:
+            dispose(arr)
+        return out
+
+    return overridden
+
+
+if __name__ == "__main__":
+    json.dump(parse_tu(json.load(sys.stdin)), sys.stdout)

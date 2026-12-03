@@ -1,0 +1,127 @@
+"""Project configuration: lantern.toml.
+
+Looked up in this order: --config on the command line, <repo>/lantern.toml, built-in defaults.
+Command-line options (--compdb) override the file. See README.md for the format.
+"""
+
+import json
+import os
+import tomllib
+from dataclasses import dataclass, field
+
+from lantern.globs import match_any
+
+LANGUAGE_EXTENSIONS = {
+    "cpp": [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h", ".ipp", ".tpp", ".inl", ".cu", ".cuh"],
+    "c": [".c"],
+}
+
+DEFAULT_EXCLUDE = [
+    "third_party/**", "thirdparty/**", "external/**", "extern/**", "vendor/**",
+    "build/**", "build-*/**", "build_*/**", "cmake-build-*/**", ".git/**",
+]
+
+
+@dataclass
+class Module:
+    name: str
+    paths: list  # globs
+
+
+@dataclass
+class Config:
+    name: str = ""
+    languages: list = field(default_factory=lambda: ["cpp"])
+    indexer: str = "auto"  # auto, scip-clang, libclang
+    compdb: str = ""  # path to compile_commands.json (relative to the repo or absolute)
+    extra_args: list = field(default_factory=list)  # appended to every compile command
+    scip_clang: str = "scip-clang"  # executable used when indexer is scip-clang or auto
+    llvm_prefix: str = "/opt/homebrew/opt/llvm"  # where libclang and its python bindings live
+    jobs: int = 0  # parallel parse workers, 0 = cpu count
+    include: list = field(default_factory=list)  # extra file globs to store (no symbols)
+    exclude: list = field(default_factory=lambda: list(DEFAULT_EXCLUDE))
+    modules: list = field(default_factory=list)  # list of Module, first match wins
+    module_depth: int = 2  # fallback: module = first N directories of the path
+    plugin: str = ""  # python module path or file implementing the hook
+    plugin_options: dict = field(default_factory=dict)
+    source: str = ""  # file the config came from
+
+    def extensions(self):
+        exts = []
+        for lang in self.languages:
+            exts += LANGUAGE_EXTENSIONS.get(lang, [])
+        return exts
+
+    def language_of(self, path):
+        ext = os.path.splitext(path)[1].lower()
+        for lang, exts in LANGUAGE_EXTENSIONS.items():
+            if ext in exts:
+                return lang
+        return {".py": "python", ".cmake": "cmake", ".toml": "toml", ".md": "markdown",
+                ".sh": "shell", ".txt": "text"}.get(ext, "text")
+
+    def excluded(self, rel):
+        return match_any(rel, self.exclude)
+
+    def wanted(self, rel):
+        if self.excluded(rel):
+            return False
+        if os.path.splitext(rel)[1].lower() in self.extensions():
+            return True
+        return bool(self.include) and match_any(rel, self.include)
+
+    def module_of(self, rel):
+        for m in self.modules:
+            if match_any(rel, m.paths):
+                return m.name
+        parts = rel.split("/")[:-1]
+        if not parts:
+            return "(root)"
+        return "/".join(parts[: self.module_depth])
+
+    def to_json(self):
+        d = dict(self.__dict__)
+        d["modules"] = [m.__dict__ for m in self.modules]
+        return json.dumps(d, indent=1, sort_keys=True)
+
+
+def load_config(repo, config_path=None, compdb=None):
+    cfg = Config(name=os.path.basename(os.path.abspath(repo)))
+    path = config_path or os.path.join(repo, "lantern.toml")
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+        cfg.source = os.path.abspath(path)
+        apply(cfg, data)
+    elif config_path:
+        raise SystemExit(f"config file not found: {config_path}")
+    if compdb:
+        cfg.compdb = compdb
+    return cfg
+
+
+def apply(cfg, data):
+    known = {"project", "index", "paths", "modules", "plugin"}
+    unknown = set(data) - known
+    if unknown:
+        raise SystemExit(f"lantern.toml: unknown sections {sorted(unknown)}")
+    p = data.get("project", {})
+    cfg.name = p.get("name", cfg.name)
+    i = data.get("index", {})
+    for key in ("languages", "indexer", "compdb", "extra_args", "scip_clang", "llvm_prefix", "jobs"):
+        if key in i:
+            setattr(cfg, key, i[key])
+    paths = data.get("paths", {})
+    if "exclude" in paths:
+        cfg.exclude = list(paths["exclude"]) + (DEFAULT_EXCLUDE if paths.get("keep_default_exclude", True) else [])
+    cfg.include = list(paths.get("include", []))
+    mods = data.get("modules", [])
+    if isinstance(mods, dict):  # [modules] depth = 2 style
+        cfg.module_depth = mods.get("depth", cfg.module_depth)
+        mods = mods.get("group", [])
+    cfg.modules = [Module(m["name"], list(m["paths"])) for m in mods]
+    plug = data.get("plugin", {})
+    cfg.plugin = plug.get("module", "")
+    cfg.plugin_options = {k: v for k, v in plug.items() if k != "module"}
+    if cfg.indexer not in ("auto", "scip-clang", "libclang"):
+        raise SystemExit(f"lantern.toml: index.indexer must be auto, scip-clang or libclang, not {cfg.indexer!r}")
