@@ -2,7 +2,7 @@
 """Validate content.json against the Lantern index and the math anchors.
 
 Usage: check_content.py [content.json] [vesuvius.sqlite] [anchors.tsv]
-Checks: concept tree, every indexed file in exactly one leaf concept, flow endpoints exist,
+Checks: regions (lines in range, parent nesting, sha256 of the lines, math labels), concept tree, every indexed file in exactly one leaf concept, flow endpoints exist,
 layers (unique ids, title and plain, numeric order, every indexed file in exactly one layer,
 external libraries as name -> include prefixes), math labels exist in anchors.tsv, symbol names
 and files exist in the index, sha256 fields present, no em or en dashes. Prints the layer breaks
@@ -129,9 +129,96 @@ for q, v in data["symbols"].items():
     for m in v.get("math", []):
         if m not in labels:
             err("symbol %s: unknown math label %s" % (q, m))
+import hashlib, re
+RKINDS = {"fgroup", "function", "section", "math", "check", "loop", "group", "line"}
+LV1 = {"section", "loop", "check", "math"}
+LV2 = {"group", "loop", "check", "math"}
+refs = names | indexed | set(concepts) | labels
+nreg = 0
+
+def check_refs(where, txt):
+    for ref in re.findall(r"\[\[([^\]]+)\]\]", txt):
+        if ref not in refs:
+            err("%s: unresolved [[%s]]" % (where, ref))
+
+for group in (concepts.values(), data["files"].values(), data["symbols"].values(), data.get("layers", [])):
+    for v in group:
+        check_refs("plain of " + str(v.get("id") or v.get("title") or v.get("file")), v.get("plain", ""))
+for f, regs in data.get("regions", {}).items():
+    if f not in indexed:
+        err("regions: file not indexed: " + f)
+        continue
+    flines = open(os.path.join(repo, f), encoding="utf-8").read().split("\n")
+    if flines and flines[-1] == "":
+        flines.pop()
+    kids = {}
+    for i, r in enumerate(regs):
+        nreg += 1
+        w = "regions %s #%d" % (f, i)
+        a, b = r["lines"]
+        k = r.get("kind")
+        if not (1 <= a <= b <= len(flines)):
+            err(w + ": lines out of range")
+            continue
+        if k not in RKINDS:
+            err(w + ": bad kind")
+        if not r.get("title") or not r.get("plain"):
+            err(w + ": lacks title or plain")
+        check_refs(w, r.get("plain", "") + " " + r.get("title", ""))
+        if hashlib.sha256("\n".join(flines[a - 1:b]).encode()).hexdigest() != r.get("sha256"):
+            err(w + ": sha256 mismatch (lines %d-%d)" % (a, b))
+        for m in r.get("math", []):
+            if m not in labels:
+                err(w + ": unknown math label " + m)
+        p = r.get("parent")
+        pk = None
+        if p is None:
+            if k not in ("function", "fgroup"):
+                err(w + ": top-level region must be a function or fgroup")
+        elif not (isinstance(p, int) and 0 <= p < i):
+            err(w + ": parent must be an earlier index")
+            continue
+        else:
+            pk = regs[p]["kind"]
+            pa, pb = regs[p]["lines"]
+            if not (pa <= a and b <= pb):
+                err(w + ": lines outside parent")
+            kids.setdefault(p, []).append(r)
+            if k != "line":
+                if pk == "fgroup" and k != "function":
+                    err(w + ": fgroup children must be functions")
+                elif pk == "function" and k not in LV1:
+                    err(w + ": under a function only section/loop/check/math")
+                elif pk in LV1 and k not in LV2:
+                    err(w + ": under a section only group/loop/check/math")
+                elif pk in LV2 and pk not in LV1 or (pk in LV1 and regs[p].get("parent") is not None and regs[regs[p]["parent"]]["kind"] in LV1):
+                    err(w + ": too deep (function > section > group)")
+        if k == "line" and a != b:
+            err(w + ": line region spans lines")
+    # partition: a function tiles by its non-line children; a section over 8 lines likewise
+    depth = {}
+    for i, r in enumerate(regs):
+        p = r.get("parent")
+        depth[i] = 0 if p is None else depth.get(p, 0) + 1
+    for i, r in enumerate(regs):
+        a, b = r["lines"]
+        k = r.get("kind")
+        ks = sorted((c for c in kids.get(i, []) if c["kind"] != "line"), key=lambda c: c["lines"][0])
+        is_section = k in LV1 and r.get("parent") is not None and regs[r["parent"]]["kind"] == "function"
+        if k == "function" or (is_section and (b - a + 1 > 8 or ks)):
+            pos = a
+            for c in ks:
+                if c["lines"][0] != pos:
+                    err("regions %s #%d (%d-%d): partition gap or overlap before line %d" % (f, i, a, b, c["lines"][0]))
+                pos = c["lines"][1] + 1
+            if pos != b + 1:
+                err("regions %s #%d (%d-%d): partition does not reach the end" % (f, i, a, b))
+            if len(ks) < 2:
+                err("regions %s #%d (%d-%d): needs at least 2 partition children" % (f, i, a, b))
 if chr(0x2014) in text or chr(0x2013) in text:
     err("em or en dash present")
 tops = [c for c in concepts.values() if c.get("parent") is None]
+print("regions %d" % nreg)
 print("concepts %d (top %d), flows %d, layers %d, files %d, symbols %d" % (
     len(concepts), len(tops), len(data["flows"]), len(layers), len(data["files"]), len(data["symbols"])))
 for b in sorted(breaks):
