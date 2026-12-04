@@ -8,6 +8,10 @@ GET /api/file?path=P      full text of a file at the indexed commit, its occurre
 GET /api/symbol?id=N      one symbol: definition, declarations, references, callers, callees, members
 GET /api/search?q=TEXT    symbols by name
 GET /raw/<path>           the stored file text, exactly as indexed, as text/plain
+
+Every request must name a local host in its Host header (localhost, 127.0.0.1, ::1, or the address
+the server is bound to): a page on another site cannot reach the server by pointing its own name at
+127.0.0.1 (DNS rebinding). Other requests get 403.
 """
 
 import hashlib
@@ -266,6 +270,23 @@ def dispatch(st, url):
         return 400, js, {"error": str(e)}
 
 
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def host_allowed(header, bound=None):
+    """Whether a Host header names this machine: a local name or the address the server is bound
+    to (not a wildcard), with or without a port."""
+    h = (header or "").strip().lower()
+    if h.startswith("["):
+        h = h[1:h.find("]")] if "]" in h else ""
+    elif h.count(":") == 1:
+        h = h.split(":")[0]
+    ok = set(LOCAL_HOSTS)
+    if bound and bound not in ("0.0.0.0", "::", ""):
+        ok.add(bound.lower().strip("[]"))
+    return h in ok
+
+
 class Handler(BaseHTTPRequestHandler):
     store = None  # set by make_server()
 
@@ -273,7 +294,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):  # noqa: N802
-        code, ctype, body = dispatch(self.store, self.path)
+        if not host_allowed(self.headers.get("Host"), self.server.server_address[0]):
+            code, ctype, body = 403, "text/plain; charset=utf-8", "only local host names are served\n"
+        else:
+            code, ctype, body = dispatch(self.store, self.path)
         if not isinstance(body, (bytes, str)):
             body = json.dumps(body)
         if isinstance(body, str):

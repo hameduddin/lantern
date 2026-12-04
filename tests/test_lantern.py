@@ -26,7 +26,7 @@ from lantern.config import load_config
 from lantern.index import run_index
 from lantern.kdb import build_db
 from lantern.reanchor import reanchor
-from lantern.server import Store, dispatch, make_server
+from lantern.server import Store, dispatch, host_allowed, make_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SAMPLE = os.path.join(HERE, "sample")
@@ -209,6 +209,11 @@ class SampleIndex(unittest.TestCase):
             self.assertEqual(get("/raw/src/main.cpp"), fh.read())
         self.assertIn(b"cytoscape", get("/"))
         self.assertEqual(dispatch(st, "/static/../server.py")[0], 404)
+        # only local host names: a rebound outside name pointing at 127.0.0.1 is refused
+        for h in ("localhost:8765", "127.0.0.1", "[::1]:8765", "LOCALHOST"):
+            self.assertTrue(host_allowed(h, "127.0.0.1"), h)
+        for h in ("evil.example:8765", "", None, "127.0.0.1.evil.example"):
+            self.assertFalse(host_allowed(h, "127.0.0.1"), h)
 
     def test_http_roundtrip(self):
         try:
