@@ -249,6 +249,30 @@ and see how the scores move (the ablation of SARIF, ESEC/FSE 2023). Also run wit
 checks and compare the newcomer scores of step 15. References are in docs/knowledge-agent-instructions.md
 section 13 and docs/research.md.
 
+## The page (lantern build)
+
+One self-contained HTML file, built from the knowledge database alone. Rules it follows:
+
+### Math typesetting
+
+- All math is set by TeX at 10 pt and sized on the page in em of the text around it (10 pt of TeX
+  is 1.05 em), so inline math matches the sentence it sits in and display math matches its pane,
+  wherever it appears: descriptions, the right pane, hovers, margin notes, the lookup pane and the
+  canvas. Inline math sits on the text's baseline.
+- A display equation wider than its container breaks where the markup allows. The build cuts each
+  one-line equation (and each line of a gathered block) at its top level, outside braces,
+  brackets, absolute values and environments: at its \quad and \qquad separators and a comma
+  between two relations first, then before each relation and each binary plus or minus (a sign
+  before a number, as in n-1, stays put, and so does the relation after a short left side such as
+  i). The page sets the pieces in a row: it breaks between the
+  parts separated by \quad first and inside a part only when the part alone is too wide; a line that
+  wraps is set flush left with its continuation lines indented.
+- An equation that still does not fit (no break points, as in aligned blocks, or one piece wider
+  than the pane) shrinks, to no less than 85 percent of the surrounding size, and past that it
+  scrolls sideways inside the equation only; the page never scrolls sideways.
+- The code that applies these rules carries the same list in a comment (viewer.js, before eqImg;
+  build.py, split_pieces).
+
 ## Lessons from the vesuvius run (moved from the knowledge-agent instructions, draft 8)
 
 - Concepts first written as the folder tree renamed; they became a real abstraction only with

@@ -1074,17 +1074,31 @@
     else body = '<pre title="This equation did not render; its LaTeX source is shown">' + esc(e.tex || "") + "</pre>";
     return '<div class="eq' + (focus ? " focus" : "") + '" data-eq="' + esc(label) + '" title="' + esc(e.section || "") + '">' + head + body + iml + "</div>";
   }
-  // Math sizes follow the text around them: the equations are set in TeX at 10 pt, and 10 pt of TeX
-  // is EQ_SCALE em here, so an equation is as large as the text it sits in, in the right pane, the
-  // notes, the lookup pane and the cards alike. An equation is never shrunk to fit: when it is wider
-  // than its place, the build's stacked version (broken at its top-level separators) takes its
-  // place, and when even that is too wide it scrolls sideways inside its card.
-  var EQ_SCALE = 1.05, EQ_EM = EQ_SCALE / 10;
+  // Math typesetting rules (the build sets all math in TeX at 10 pt, so sizes are known in pt):
+  // 1. Every piece of math is sized in em of the text around it: 10 pt of TeX is EQ_SCALE em, inline
+  //    math sits on the text's baseline (its depth comes from the build). This holds wherever math
+  //    appears: descriptions, the right pane, hovers, margin notes, the lookup pane and the canvas.
+  // 2. A display equation wider than its container breaks where the markup allows: the build cuts
+  //    it at its top level before each relation and each binary plus or minus, and at its \quad
+  //    separators; the pieces sit in a row that wraps between them, continuation lines indented.
+  // 3. An equation (or a piece) that is still too wide shrinks, to no less than EQ_MIN (85 percent)
+  //    of the surrounding size; past that it scrolls sideways, inside the equation only.
+  var EQ_SCALE = 1.05, EQ_EM = EQ_SCALE / 10, EQ_MIN = 0.85;
   function emw(pt) { return (pt * EQ_EM).toFixed(3) + "em"; }
+  // the space TeX puts before a relation (5 mu) or a binary operator (4 mu), in pt of the 10 pt set:
+  // a piece's image is cut at its ink, so the space before its first sign is added here
+  var EQ_LEAD = { rel: 50 / 18, bin: 40 / 18 };
   function eqImg(e, label) {
-    var one = '<img class="eq1" alt="' + esc(e.tex || label) + '" src="' + e.img + '"' + (e.w ? ' style="width:' + emw(e.w) + '"' : "") + ">";
-    var two = e.img2 ? '<img class="eq2" alt="' + esc(e.tex || label) + '" src="' + e.img2 + '" style="width:' + emw(e.w2) + '" hidden>' : "";
-    return '<div class="eqimg">' + one + two + "</div>";
+    if (e.pieces) {
+      // lines (eql) hold clauses (eqc, the parts between \quad separators), which hold the pieces;
+      // a line breaks between clauses first, and inside a clause only when the clause alone is too wide
+      return '<div class="eqimg eqflow" role="img" aria-label="' + esc(e.tex || label) + '"><div class="eql"><span class="eqc">' + e.pieces.map(function (p, i) {
+        var lead = p.k === "line" ? '</span></div><div class="eql"><span class="eqc">' :
+          p.k === "sep" ? '</span><span class="eqgap" style="width:' + (p.g * EQ_SCALE).toFixed(3) + 'em"></span><wbr><span class="eqc">' : i ? "<wbr>" : "";
+        return lead + '<img class="eqp" alt="" src="' + p.img + '" style="width:' + emw(p.w) + ";vertical-align:-" + emw(p.d) + (EQ_LEAD[p.k] ? ";margin-left:" + emw(EQ_LEAD[p.k]) : "") + '">';
+      }).join("") + "</span></div></div>";
+    }
+    return '<div class="eqimg"><img class="eq1" alt="' + esc(e.tex || label) + '" src="' + e.img + '"' + (e.w ? ' style="width:' + emw(e.w) + '"' : "") + "></div>";
   }
   // inline math: the same em rule, on the baseline of the text (the depth comes from the build)
   function mathHtml(tex) {
@@ -1092,19 +1106,32 @@
     if (!m || !m.img) return '<span class="texsrc">' + esc(tex) + "</span>";
     return '<img class="imath" alt="' + esc(tex) + '" src="' + m.img + '" style="width:' + emw(m.w) + ";vertical-align:-" + emw(m.d) + '">';
   }
-  // choose, for each equation under root, the one-line or the stacked version, or a sideways scroll
+  // apply rules 2 and 3 to every display equation under root
   function eqFit(root) {
     if (!root || !root.querySelectorAll) return;
     Array.prototype.forEach.call(root.querySelectorAll(".eqimg"), function (box) {
-      var one = box.querySelector(".eq1"), two = box.querySelector(".eq2");
-      if (!one) return;
+      if (!box.querySelector("img.eqp, img.eq1")) return;
+      var lines = box.querySelectorAll(".eql");
+      box.style.fontSize = "";
+      box.classList.remove("scroll", "atend");
       var room = box.clientWidth;
       if (!room) return;
-      one.hidden = false;
-      if (two) two.hidden = true;
-      box.classList.remove("scroll", "atend");
-      if (one.offsetWidth <= room + 1) return;
-      if (two) { one.hidden = true; two.hidden = false; if (two.offsetWidth <= room + 1) return; }
+      // a line that wraps is set flush left with its continuation lines indented
+      function marks() {
+        Array.prototype.forEach.call(box.querySelectorAll(".eqc"), function (c) { c.classList.remove("brk"); if (c.offsetWidth > room) c.classList.add("brk"); });
+        Array.prototype.forEach.call(lines, function (l) {
+          l.classList.remove("wrapped");
+          var im = l.querySelectorAll("img.eqp");
+          if (im.length > 1 && im[im.length - 1].offsetTop > im[0].offsetTop + 2) l.classList.add("wrapped");
+        });
+      }
+      marks();
+      var over = box.scrollWidth;
+      if (over > room + 1) {
+        box.style.fontSize = (100 * Math.max(EQ_MIN, room / over)).toFixed(1) + "%";
+        marks();
+      }
+      if (box.scrollWidth <= room + 1) return;
       box.classList.add("scroll");
       box.scrollLeft = 0;
       if (!box._sc) { box._sc = 1; box.addEventListener("scroll", function () { box.classList.toggle("atend", box.scrollLeft + box.clientWidth >= box.scrollWidth - 2); }); }

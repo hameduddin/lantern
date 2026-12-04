@@ -9,7 +9,6 @@ dvisvgm. Either tool may be missing: the page then lists nodes and links instead
 or shows the LaTeX source of an equation. Nothing in the page touches the network.
 """
 
-import base64
 import hashlib
 import html
 import json
@@ -364,57 +363,157 @@ def _svg_viewbox(svg):
 
 
 def _svg_uri(svg):
+    """An SVG as a data URI, percent-encoding only what a URI or the page's JSON needs (smaller than base64)."""
     svg = re.sub(r"<g id='page\d+'>", "<g>", svg)
-    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode()
+    svg = re.sub(r">\s+<", "><", svg.strip()).replace("\n", " ")
+    for a, b in (("%", "%25"), ("#", "%23"), ('"', "%22"), ("&", "%26"), ("<", "%3C"), (">", "%3E")):
+        svg = svg.replace(a, b)
+    return "data:image/svg+xml," + svg
 
 
 RELATION = re.compile(r"(?<![\\a-zA-Z])(=|<|>)|\\(le|ge|leq|geq|ne|neq|approx|sim|simeq|equiv|to|in|propto)(?![a-zA-Z])")
+REL_CMDS = {"le", "ge", "leq", "geq", "ne", "neq", "approx", "sim", "simeq", "equiv", "to", "in", "propto", "mapsto",
+            "ll", "gg", "subset", "subseteq", "Rightarrow", "Leftrightarrow", "rightarrow", "coloneqq", "lesssim", "gtrsim"}
+BIN_CMDS = {"pm", "mp"}
+OPEN_CMDS = {"left", "begin", "bigl", "Bigl", "biggl", "Biggl"}
+CLOSE_CMDS = {"right", "end", "bigr", "Bigr", "biggr", "Biggr"}
+SEP_EM = {"quad": 1.0, "qquad": 2.0}
 
 
-def split_display(env, body):
-    """The body of a display equation broken into stacked lines at its top-level separators (\\qquad,
-    \\quad, a comma between two relations), as a gathered block; None when there is nothing to break.
-    Environments that already have several lines are left alone."""
-    if env not in ("equation", "displaymath") or "\\\\" in body:
+def split_pieces(env, body):
+    r"""Where a display equation may break: the body cut into pieces at its top level (outside braces,
+    brackets, absolute values and environments), before each relation (=, \le, ...) and each binary
+    plus or minus, and at the separators \quad, \qquad and a comma between two relations.
+    [(kind, gap_em, tex)] with kind first, rel, bin or sep (gap_em: the space before a separator piece,
+    in em of the equation's 10 pt); None when there is no break point or the environment has several
+    lines of its own. The page sets the pieces in a row and lets the line break between them."""
+    if env not in ("equation", "displaymath", "gather") or "&" in body:
         return None
-    pieces, cur, depth, i, n = [], [], 0, 0, len(body)
+    # centred lines (gather, or one gathered block): each line breaks on its own
+    m = re.fullmatch(r"\s*\\begin\{gathered\}(.*)\\end\{gathered\}\s*", body, re.S)
+    if m or env == "gather":
+        lines = _top_lines(m.group(1) if m else body)
+        if not lines:
+            return None
+    elif "\\\\" in body:
+        return None
+    else:
+        lines = [body]
+    out = []
+    for ln in lines:
+        p = _line_pieces(ln)
+        if p is None:
+            return None
+        p[0] = ("line" if out else "first",) + p[0][1:]
+        out += p
+    return out if len(out) >= 2 else None
+
+
+def _top_lines(body):
+    """The lines of a body at its top level (split at \\\\ outside braces and environments); None when unbalanced."""
+    lines, cur, depth, i = [], [], 0, 0
+    while i < len(body):
+        if body.startswith("\\\\", i) and depth == 0:
+            lines.append("".join(cur))
+            cur = []
+            i += 2
+            continue
+        m = re.match(r"\\(begin|end)\b", body[i:])
+        if m:
+            depth += 1 if m.group(1) == "begin" else -1
+        elif body[i] == "{" and (i == 0 or body[i - 1] != "\\"):
+            depth += 1
+        elif body[i] == "}" and (i == 0 or body[i - 1] != "\\"):
+            depth -= 1
+        cur.append(body[i])
+        i += 1
+    lines.append("".join(cur))
+    lines = [ln.strip() for ln in lines if ln.strip()]
+    return lines if depth == 0 else None
+
+
+def _line_pieces(body):
+    """One line of a display equation cut at its break points (see split_pieces); None when unbalanced."""
+    pieces, cur, kind, gap = [], [], "first", 0.0
+    depth, bars, i, n = 0, False, 0, len(body)
+
+    def cut(next_kind, next_gap=0.0):
+        nonlocal cur, kind, gap
+        t = "".join(cur).strip()
+        if t:
+            pieces.append([kind, gap, t])
+        elif pieces and next_kind == "sep":
+            pass
+        cur, kind, gap = [], next_kind, next_gap
+
+    def short_lhs():
+        # a clause that so far is one short symbol (i, T_n, \xi T_n) keeps its relation: a line holding
+        # only "i" reads badly
+        return kind in ("first", "sep") and len("".join(cur).strip()) <= 8
+
+    def operand_before():
+        t = "".join(cur).rstrip()
+        if not t:
+            return False
+        m = re.search(r"\\([a-zA-Z]+)$", t)
+        if m and (m.group(1) in REL_CMDS or m.group(1) in BIN_CMDS or m.group(1) in ("cdot", "times", "quad", "qquad")):
+            return False
+        return t[-1] not in "=<>+-*/,([{&^_"
+
     while i < n:
         c = body[i]
+        top = depth == 0 and not bars
         if c == "\\":
             m = re.match(r"\\([a-zA-Z]+)", body[i:])
-            word = m.group(1) if m else body[i:i + 2]
-            if m and word in ("left", "begin"):
-                depth += 1
-            elif m and word in ("right", "end"):
-                depth -= 1
-            if depth == 0 and m and word in ("quad", "qquad"):
-                pieces.append("".join(cur))
-                cur = []
-                i += len(word) + 1
-                continue
+            word = m.group(1) if m else body[i + 1:i + 2]
             tok = body[i:i + (len(word) + 1 if m else 2)]
+            if m and word in OPEN_CMDS:
+                depth += 1
+            elif m and word in CLOSE_CMDS:
+                depth -= 1
+            elif not m and word == "{":
+                depth += 1
+            elif not m and word == "}":
+                depth -= 1
+            elif m and top and word in SEP_EM:
+                cut("sep", SEP_EM[word])
+                i += len(tok)
+                continue
+            elif m and top and word in REL_CMDS and operand_before() and not short_lhs():
+                cut("rel")
+            elif m and top and word in BIN_CMDS and operand_before():
+                cut("bin")
             cur.append(tok)
             i += len(tok)
             continue
-        if c == "{":
+        if c in "{([":
             depth += 1
-        elif c == "}":
+        elif c in "})]":
             depth -= 1
-        elif c == "," and depth == 0:
+        elif c == "|" and depth == 0:
+            bars = not bars
+        elif top and c in "=<>" and operand_before() and not short_lhs():
+            cut("rel")
+        elif top and c in "+-" and operand_before() and not re.match(r"[->]|\s*\d", body[i + 1:i + 4]):
+            # (a sign before a number, as in n-1, stays with what precedes it)
+            cut("bin")
+        elif top and c == ",":
             left, right = "".join(cur), body[i + 1:]
             nxt = re.split(r",|\\q?quad(?![a-zA-Z])", right, maxsplit=1)[0]
             if RELATION.search(left) and RELATION.search(nxt):
-                pieces.append(left + ",")
-                cur = []
+                cur.append(",")
+                cut("sep", 0.17)
                 i += 1
                 continue
         cur.append(c)
         i += 1
-    pieces.append("".join(cur))
-    pieces = [p.strip() for p in pieces if p.strip() and p.strip() not in (",", ".")]
-    if len(pieces) < 2:
+    cut("end")
+    pieces = [p for p in pieces if p[2] not in (",", ".")]
+    if not pieces or depth != 0:
         return None
-    return "\\begin{gathered}\n" + " \\\\\n".join(pieces) + "\n\\end{gathered}"
+    pieces[0][0] = "first"
+    pieces[0][1] = 0.0
+    return [tuple(p) for p in pieces]
 
 
 def _subst_refs(body, aux):
@@ -437,7 +536,7 @@ def build_math(math, labels, cache_dir, texbin, log, render=True):
             lab = lab.rsplit(".", 1)[0]
         return lab if lab in tex else None
 
-    eqs, todo = {}, {}
+    eqs, todo, ptodo, split = {}, {}, {}, {}
     for lab in sorted(labels):
         real = resolve(lab)
         rec = {"label": lab}
@@ -451,23 +550,43 @@ def build_math(math, labels, cache_dir, texbin, log, render=True):
                         "tex_file": t["tex"]})
             if t["kind"] == "equation":
                 rec["tex"] = _subst_refs(t["body"], aux)
-                todo[lab] = (t["env"], rec["tex"])
-                stacked = split_display(t["env"], rec["tex"])
-                if stacked:
-                    todo[lab + "\n2"] = (t["env"], stacked)
+                cuts = split_pieces(t["env"], rec["tex"])
+                if cuts:
+                    split[lab] = cuts
+                    for j, (kind, _, ptex) in enumerate(cuts):
+                        # a piece that starts with a relation or an operator gets an empty atom before it,
+                        # so TeX spaces it as it does inside the whole equation
+                        ptodo[f"{lab}\n{j}"] = ("$", "\\displaystyle " + ("{}" if kind in ("rel", "bin") else "") + ptex)
+                else:
+                    todo[lab] = (t["env"], rec["tex"])
         eqs[lab] = rec
-    rendered = MathRenderer(macros, cache_dir, texbin, log).render(todo) if todo and render else {}
-    for key, svg in rendered.items():
+    R = MathRenderer(macros, cache_dir, texbin, log)
+    rendered = R.render(todo) if todo and render else {}
+    for lab, svg in rendered.items():
         if svg:
-            lab, alt = key.split("\n")[0], key.endswith("\n2")
             w, h = _svg_size(svg)
-            eqs[lab]["img2" if alt else "img"] = _svg_uri(svg)
-            eqs[lab]["w2" if alt else "w"] = w
-            if not alt:
-                eqs[lab]["h"] = h
-    for rec in eqs.values():
-        if "img2" in rec and "img" not in rec:
-            del rec["img2"], rec["w2"]
+            eqs[lab].update({"img": _svg_uri(svg), "w": w, "h": h})
+    # a breakable equation is its pieces, each on the baseline, with the space before it: the page
+    # sets them in a row that wraps between pieces
+    prend = R.render(ptodo) if ptodo and render else {}
+    for lab, cuts in split.items():
+        out = []
+        for j, (kind, gap, _) in enumerate(cuts):
+            svg = prend.get(f"{lab}\n{j}")
+            vb = _svg_viewbox(svg) if svg else None
+            if not vb:
+                out = None
+                break
+            out.append({"img": _svg_uri(svg), "w": round(vb[2], 3), "h": round(vb[3], 3),
+                        "d": round(max(0.0, vb[1] + vb[3]), 3), "k": kind, "g": gap})
+        if out:
+            eqs[lab].update({"img": "pieces", "pieces": out, "w": round(sum(p["w"] + p["g"] * 10 for p in out), 3)})
+        elif render and R.latex and R.dvisvgm:
+            # a piece failed alone: the whole equation as one image instead
+            one = R.render({lab: (math["tex"][eqs[lab]["target"]]["env"], eqs[lab]["tex"])}).get(lab)
+            if one:
+                w, h = _svg_size(one)
+                eqs[lab].update({"img": _svg_uri(one), "w": w, "h": h})
     return eqs
 
 

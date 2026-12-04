@@ -341,7 +341,10 @@ class SampleIndex(unittest.TestCase):
         self.assertTrue(svg.startswith("<svg"))
         self.assertNotIn('href="#c/app"', svg)  # links that leave the level are listed, not drawn
         self.assertIn('href="#c/geometry.area"', svg)
-        self.assertTrue(data["math"]["geometry.shape:area"]["img"].startswith("data:image/svg+xml;base64,"))
+        area = data["math"]["geometry.shape:area"]
+        # a breakable equation comes as pieces, each its own image on the baseline
+        imgs = [p["img"] for p in area["pieces"]] if area.get("pieces") else [area["img"]]
+        self.assertTrue(imgs and all(i.startswith("data:image/svg+xml,") for i in imgs))
         broken = data["math"]["geometry.shape:broken"]
         self.assertNotIn("img", broken)  # did not render: the LaTeX source stays
         self.assertIn("undefinedmacro", broken["tex"])
@@ -741,6 +744,22 @@ class ConfigAndGlobs(unittest.TestCase):
         self.assertTrue(cfg.excluded("third_party/fake/lib.hpp"))
         self.assertTrue(cfg.excluded("build/x.cpp"))  # default exclusions are kept
         self.assertEqual(cfg.plugin_options, {"greeting": "hello"})
+
+
+class MathBreaks(unittest.TestCase):
+    def test_split_pieces(self):
+        from lantern.build import split_pieces
+
+        p = split_pieces("equation", r"\alpha_{ab}=b+c-\frac{d}{e+f},\quad (x+y)_{kk}=-z, \qquad n-1\,q_{ij}=m")
+        self.assertEqual([x[0] for x in p], ["first", "rel", "bin", "bin", "sep", "rel", "sep", "rel"])
+        self.assertEqual(p[3][2], r"-\frac{d}{e+f},")  # nothing breaks inside braces
+        self.assertEqual(p[4][1:], (1.0, "(x+y)_{kk}"))  # nor inside brackets; \quad is a 1 em gap
+        self.assertEqual(p[6][2], r"n-1\,q_{ij}")       # a sign before a number stays
+        self.assertIsNone(split_pieces("equation", "i=lo"))  # a short symbol keeps its relation
+        lines = split_pieces("equation", "\\begin{gathered} a=b+c \\\\ c=d-e \\end{gathered}")
+        self.assertEqual([x[0] for x in lines], ["first", "bin", "line", "bin"])
+        self.assertIsNone(split_pieces("equation", "a+b"[:1]))        # nothing to break
+        self.assertIsNone(split_pieces("align", "a&=b"))              # alignment stays whole
 
 
 if __name__ == "__main__":

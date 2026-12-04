@@ -238,6 +238,14 @@ a.xr:hover { text-decoration: none; background: var(--accent-bg); }
 .eqimg { overflow: hidden; text-align: center; padding: 4px 0; }
 .eqimg img { max-width: none; height: auto; vertical-align: middle; }
 .eqimg img[hidden] { display: none; }
+/* a breakable equation: pieces in a row that wraps between them; continuation lines are indented */
+.eqflow { line-height: 1.5; padding: 6px 0; }
+.eqflow img.eqp { display: inline; }
+.eqflow .eqgap { display: inline-block; }
+.eqflow .eqc { display: inline-block; white-space: nowrap; text-indent: 0; }
+.eqflow .eqc.brk { display: inline; white-space: normal; }
+.eqflow .eql.wrapped { text-align: left; padding-left: 2em; text-indent: -2em; }
+.eqflow .eql + .eql { margin-top: .3em; }
 .eqimg.scroll { overflow-x: auto; text-align: left; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
 .eqimg.scroll.atend { -webkit-mask-image: none; mask-image: none; }
 img.imath { height: auto; display: inline; margin: 0 .06em; }
