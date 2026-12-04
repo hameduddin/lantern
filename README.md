@@ -90,19 +90,24 @@ commit, date, and per file its path, size and sha256), offered in the page's Exp
 
 * `--snapshot`: the source files at the indexed commit ("Export files"). The repository (`--repo`,
   default the root recorded in the database) must hold that commit; a missing commit is an error,
-  never a silent fall back to the working tree.
+  never a silent fall back to the working tree. Submodules are left out.
 * `--snapshot-worktree`: the working tree instead, explicitly: the files git does not ignore
   (`git ls-files -co --exclude-standard`), or every file when the folder is not a git repository.
-  The output page, the equation cache and Lantern's own databases are always left out.
+  The untracked files it takes are listed as a warning. The output page, the equation cache,
+  Lantern's own databases and any page that carries Lantern exports are always left out.
+* When the project is a folder inside a larger git repository, both take only that folder, with
+  paths relative to it.
 * `--snapshot-git`: a git bundle of the indexed commit and its history ("Export with history"),
-  fetched into a scratch repository without reading every blob.
+  fetched into a scratch repository without reading every blob. It holds the whole repository,
+  also when the project is only a folder of it (the build warns then).
 * `--embed-db`: the knowledge database itself ("Export knowledge database").
 * `--snapshot-max-mb N` (default 50): the most the exports may take together. The size is
   estimated first and the build stops before writing anything bigger.
 
-`lantern extract <page.html> <outdir>` writes what a page embeds back to files. It reads each
-zip's manifest first, refuses entries the manifest does not list, a hash that does not match,
-names that leave the folder and any path through a symbolic link, and only then writes.
+`lantern extract <page.html> <outdir>` writes what a page embeds back to files. It checks every
+entry of every export first: listed in the zip's manifest, with the hash the manifest gives, at a
+name that stays in the folder and passes through no symbolic link, and, for a link, pointing
+inside the folder. Only then does it write anything. File modes come from the manifest.
 
 `fill-regions` makes the coverage of every indexed C++ file complete and deterministic: each line that
 no region covers (blank lines, and a closing brace right after a covered line, count as covered) is
@@ -175,11 +180,14 @@ time; the script draws text, cards and the code on top.
 ### Interaction log
 
 On by default (a red dot in the strip while recording; switch off in settings). Events go to
-IndexedDB in this browser (database `lantern-log`, at most 50,000, oldest dropped). "Export log" saves
-them as JSON lines; nothing leaves the page unless `window.LANTERN_LOG_ENDPOINT` is set, in which
-case batches are POSTed there as JSON arrays. One event:
+IndexedDB in this browser, in a database of the page's own project and commit
+(`lantern-log:<project>:<commit>`, at most 50,000 events, oldest dropped), so pages opened in the
+same browser never mix their logs. "Export log" saves this page's events as JSON lines; nothing
+leaves the page unless `window.LANTERN_LOG_ENDPOINT` is set, in which case batches are POSTed there
+as JSON arrays. Every event names its `project` and `commit` (the first 12 characters). One event:
 
-    {"time": "2026-12-03T10:15:02.120Z", "session": "<session id>", "type": "viewport",
+    {"time": "2026-12-03T10:15:02.120Z", "session": "<session id>", "project": "vesuvius",
+     "commit": "0df91208df5a", "type": "viewport",
      "target": "concept:solve", "view": "flow", "route": "concept:solve",
      "visible": ["file:src/solvers/slepc_eps.cpp", "..."], "centered": "file:src/solvers/slepc_eps.cpp", "lod": 3}
 

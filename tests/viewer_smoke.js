@@ -37,9 +37,13 @@ const document = {
 };
 const location = { hash: "" };
 const store = {};
+// the interaction log: what the page would send to a helper, and the databases it opens
+const posted = [], opened = [];
 const window = {
   addEventListener(n, f) { on(listeners.window, n, f); }, removeEventListener() {}, innerWidth: 1400, innerHeight: 900,
   localStorage: { getItem(k) { return k in store ? store[k] : null; }, setItem(k, v) { store[k] = String(v); } },
+  LANTERN_LOG_ENDPOINT: "helper", fetch(u, o) { posted.push(...JSON.parse(o.body)); return { catch() {} }; },
+  indexedDB: { open(n) { opened.push(n); return {}; } },
 };
 let timers = [];
 function setTimeout(f) { timers.push(f); return timers.length; }
@@ -131,6 +135,10 @@ try {
   key("v"); checks.panesBack = !body.classList.contains("canvas");
 } catch (e) { errors.push("canvas: " + (e.stack || e).toString().split("\n").slice(0, 4).join(" | ")); }
 empty.push(...cvEmpty.map((r) => "canvas " + r));
+// every logged event names this project and commit, and the log database is this project's own
+const commit = (D.project.commit || "").slice(0, 12);
+checks.logPerProject = posted.length > 0 && posted.every((e) => e.project === D.project.title && e.commit === commit) &&
+  opened.length > 0 && opened.every((n) => n === "lantern-log:" + D.project.title + ":" + (commit || "none"));
 const bad = Object.keys(checks).filter((k) => checks[k] === false);
 console.log(JSON.stringify({ routes: routes.length, empty, errors: errors.slice(0, 10), nerrors: errors.length, checks, bad }));
 process.exit(empty.length || errors.length || bad.length ? 1 : 0);

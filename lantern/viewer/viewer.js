@@ -220,7 +220,7 @@
     }
     if (file) out.push({ label: base(file.path), href: "#f/" + file.path, level: "file", path: file.path });
     if (sym) out.push({ label: sname(sym), href: "#s/" + sym.id, level: "function", sym: sym.id });
-    if (r.t === "missing") out.push({ label: "Not found", href: "#", level: "missing" });
+    if (r.t === "missing") out.push({ label: noLayers(r) ? "No layers" : "Not found", href: "#", level: "missing" });
     return out;
   }
   function go(h) { if (location.hash !== h) location.hash = h; else render(); }
@@ -2169,11 +2169,16 @@
     else showView(h + diagram(v, HINT), v);
     setPanel("#c/" + id, conceptPanel(id));
   }
+  // a layer route in a project whose knowledge describes no layers
+  function noLayers(r) { return !HAS_LAYERS && /^(L|l\/|x\/)/.test(String(r.h || "")); }
   function renderMissing(r) {
     var v = $("view");
     if (v.classList) { v.classList.remove("codemode", "dmode"); v.classList.toggle("cvdoc", isCanvas()); }
-    v.innerHTML = head("", "Not found") + '<p class="lede">There is no page at <code>#' + esc(r.h) + '</code> in this snapshot. ' +
-      '<a href="#">Go to the overview</a>.</p>';
+    v.innerHTML = noLayers(r)
+      ? head("", "No layers") + '<p class="lede">The knowledge of this project describes no layers, so there is no Architecture view. ' +
+        '<a href="#">Go to the overview</a>.</p>'
+      : head("", "Not found") + '<p class="lede">There is no page at <code>#' + esc(r.h) + '</code> in this snapshot. ' +
+        '<a href="#">Go to the overview</a>.</p>';
     CODE = null; DG = null;
     setPanel("#", commitInfo());
     try { if (window.history && window.history.replaceState) window.history.replaceState(null, "", "#/"); } catch (e) { /* file: pages may refuse */ }
@@ -2684,8 +2689,12 @@
 
   // ------------------------------------------------------------------ interaction log
   // Semantic events kept in IndexedDB in this browser, at most LOG_CAP, oldest dropped. Sent nowhere
-  // unless window.LANTERN_LOG_ENDPOINT names a local helper. Format: README.
+  // unless window.LANTERN_LOG_ENDPOINT names a local helper. Format: README. Each project and commit
+  // has its own database, every event names both, and an export holds only this page's events, so
+  // pages opened in the same browser never mix their logs.
   var LOG_CAP = 50000;
+  var LOG_PROJECT = String(D.project.title || ""), LOG_COMMIT = String(D.project.commit || "").slice(0, 12);
+  var LOG_NAME = "lantern-log:" + LOG_PROJECT + ":" + (LOG_COMMIT || "none");
   var LOG = { db: null, q: [], t: null, sid: (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)), opening: false };
   function logOpen(cb) {
     if (LOG.db) return cb(LOG.db);
@@ -2694,7 +2703,7 @@
     if (!idb || LOG.opening) return cb(null);
     LOG.opening = true;
     try {
-      var rq = idb.open("lantern-log", 1);
+      var rq = idb.open(LOG_NAME, 1);
       rq.onupgradeneeded = function () { rq.result.createObjectStore("events", { autoIncrement: true }); };
       rq.onsuccess = function () { LOG.db = rq.result; LOG.opening = false; cb(LOG.db); };
       rq.onerror = function () { LOG.opening = false; cb(null); };
@@ -2702,7 +2711,7 @@
   }
   function logEv(type, target, extra) {
     if (!SET.log) return;
-    var ev = { time: new Date().toISOString(), session: LOG.sid, type: type, target: tid(target == null ? "" : String(target)), view: MODE, route: tid(location.hash || "#") };
+    var ev = { time: new Date().toISOString(), session: LOG.sid, project: LOG_PROJECT, commit: LOG_COMMIT, type: type, target: tid(target == null ? "" : String(target)), view: MODE, route: tid(location.hash || "#") };
     if (extra) Object.keys(extra).forEach(function (k) { ev[k] = extra[k]; });
     LOG.q.push(ev);
     if (!LOG.t) LOG.t = setTimeout(logFlush, 1500);
@@ -2735,10 +2744,11 @@
       if (!db) return;
       var rq = db.transaction("events").objectStore("events").getAll();
       rq.onsuccess = function () {
-        var blob = new Blob([rq.result.map(function (x) { return JSON.stringify(x); }).join("\n") + "\n"], { type: "application/x-ndjson" });
+        var mine = rq.result.filter(function (x) { return x && x.project === LOG_PROJECT && x.commit === LOG_COMMIT; });
+        var blob = new Blob([mine.map(function (x) { return JSON.stringify(x); }).join("\n") + "\n"], { type: "application/x-ndjson" });
         var a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = "lantern-log-" + (D.project.title || "page") + ".jsonl";
+        a.download = "lantern-log-" + (LOG_PROJECT || "page") + (LOG_COMMIT ? "-" + LOG_COMMIT : "") + ".jsonl";
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
       };
     });
