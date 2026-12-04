@@ -698,6 +698,141 @@ class SampleIndex(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_reanchor_citations(self):
+        """Line citations move on their own, from the version of the cited file each item recorded: stable
+        after the first run, every movable citation moved, every one that cannot move reported."""
+        def H(s):
+            return hashlib.sha256(s.encode()).hexdigest()
+
+        def LH(s, a, b):
+            return H("\n".join(s.split("\n")[a - 1:b]))
+
+        A1 = "// header\nint f() {\n  return 1;\n}\n\nint g() {\n  return 2;\n}\n"
+        A2c = A1.replace("int g", "// a comment\nint g")  # a comment above g: g moves to 7-9
+        A2s = A1.replace("  return 2", "  // inside\n  return 2")  # a comment inside g
+        A2x = A1.replace("  return 1", "  int x = 0;\n  return 1")  # code added in f: g moves to 7-9
+        B1 = "int h() { return 3; }\nint k() { return 4; }\n"
+        B2 = "int z = 0;\nint h() { return 30; }\nint k() { return 4; }\n"  # h's line changed
+        B3 = "// only a comment\n" + B1  # later: b.cc is its first version plus a comment
+        C1 = "int c() { return 5; }\n"
+
+        def prov(**rec):
+            return {"generated_by": {"model": "hand", "prompt": "p", "version": "1", "date": "2026-12-04"},
+                    "inputs": {"file:" + p.replace("_", "."): H(t) for p, t in rec.items()}, "reviewed": None}
+
+        def note(text, plain, **rec):
+            return {"plain": plain, "sha256": H(text), "provenance": prov(**rec)}
+
+        g_note = {"plain": "g calls [[b.cc:1]]", "sha256": LH(A1, 6, 8), "provenance": prov(b_cc=B1)}
+        scenarios = {
+            # S1, and the review's finding 2: a.cc moves although b.cc's citation cannot; later b.cc moves too
+            "s1": ({"a.cc": A2c, "b.cc": B2}, {
+                "a.cc": {"note": note(A1, "two functions")}, "b.cc": {"note": note(B1, "h and k")},
+                "c.cc": {"note": note(C1, "uses g [[a.cc:6-8]] and h [[b.cc:1]]", a_cc=A1, b_cc=B1)},
+                "d.cc": {"note": note(C1, "no record: [[a.cc:6]]")}},
+                {"c.cc": "uses g [[a.cc:7-9]] and h [[b.cc:1]]", "d.cc": "no record: [[a.cc:6]]"},
+                {("file:c.cc", "b.cc:1"), ("file:d.cc", "a.cc:6")},
+                {"c.cc": "uses g [[a.cc:7-9]] and h [[b.cc:2]]"}, {("file:d.cc", "a.cc:6")}),
+            # S2: a symbol note whose own citation cannot move does not move anyone else's
+            "s2": ({"a.cc": A2s, "b.cc": B2}, {
+                "a.cc": {"note": note(A1, "two functions"), "symbols": {"g": g_note}},
+                "b.cc": {"note": note(B1, "h and k")},
+                "c.cc": {"note": note(C1, "returns like [[a.cc:7]]", a_cc=A1)}},
+                {"c.cc": "returns like [[a.cc:8]]", "a.cc#g": "g calls [[b.cc:1]]"},
+                {("symbol:g@a.cc", "b.cc:1")}, None, None),
+            # S3: a note citing its own file and another; its own refresh is separate
+            "s3": ({"a.cc": A2c, "b.cc": B2}, {
+                "a.cc": {"note": note(A1, "g is [[a.cc:6-8]]; h is [[b.cc:1]].", a_cc=A1, b_cc=B1)},
+                "b.cc": {"note": note(B1, "Two functions.")}},
+                {"a.cc": "g is [[a.cc:7-9]]; h is [[b.cc:1]]."}, {("file:a.cc", "b.cc:1")},
+                {"a.cc": "g is [[a.cc:7-9]]; h is [[b.cc:2]]."}, set()),
+            # S4 and S5: regions with citations (a.cc with and without a file note)
+            "s4": ({"a.cc": A2x, "b.cc": B2}, {
+                "a.cc": {"note": note(A1, "two functions"), "regions": [
+                    {"kind": "section", "lines": [6, 8], "plain": "g; see [[a.cc:6-8]] and [[b.cc:1]]",
+                     "sha256": LH(A1, 6, 8), "provenance": prov(a_cc=A1, b_cc=B1)},
+                    {"kind": "section", "lines": [2, 4], "plain": "f, like [[a.cc:6-8]]", "sha256": LH(A1, 2, 4),
+                     "provenance": prov(a_cc=A1)}]},
+                "b.cc": {"note": note(B1, "h and k")}, "c.cc": {"note": note(C1, "uses g [[a.cc:6-8]]", a_cc=A1)}},
+                {"a.cc@0": "g; see [[a.cc:7-9]] and [[b.cc:1]]", "a.cc@1": "f, like [[a.cc:7-9]]",
+                 "c.cc": "uses g [[a.cc:7-9]]"}, {("region", "b.cc:1")}, None, None),
+            "s5": ({"a.cc": A2x, "b.cc": B2}, {
+                "a.cc": {"regions": [
+                    {"kind": "section", "lines": [6, 8], "plain": "g", "sha256": LH(A1, 6, 8)},
+                    {"kind": "section", "lines": [2, 4], "plain": "f, before g at [[a.cc:6-8]], uses [[b.cc:1]]",
+                     "sha256": LH(A1, 2, 4), "provenance": prov(a_cc=A1, b_cc=B1)}]},
+                "b.cc": {"note": note(B1, "h and k")}},
+                {"a.cc@1": "f, before g at [[a.cc:7-9]], uses [[b.cc:1]]"}, {("region", "b.cc:1")}, None, None),
+        }
+        tmp = tempfile.mkdtemp(prefix="lantern-cite-")
+        try:
+            for name, (v2, docs, want, bad, want_later, bad_later) in scenarios.items():
+                repo, kdir = os.path.join(tmp, name), os.path.join(tmp, name + "-k")
+                os.makedirs(repo)
+                git(repo, "init", "-q")
+
+                def commit(files, msg):
+                    for p, t in files.items():
+                        with open(os.path.join(repo, p), "w") as f:
+                            f.write(t)
+                    git(repo, "add", "-A")
+                    git(repo, "-c", "user.name=x", "-c", "user.email=x@y", "commit", "-qm", msg)
+                commit({"a.cc": A1, "b.cc": B1, "c.cc": C1, "d.cc": C1}, "v1")
+                K.write_dir({"project.json": {"format": 1, "project": {"title": "t", "plain": "t"}},
+                             **{f"files/{p}.json": dict(d, path=p) for p, d in docs.items()}}, kdir)
+                index = None
+                if name == "s2":  # g at 6-9 after the comment inside it
+                    index = os.path.join(tmp, "s2.db")
+                    db = sqlite3.connect(index)
+                    db.executescript("CREATE TABLE commits(id INTEGER); CREATE TABLE files(id INTEGER, path TEXT, "
+                                     "commit_id INTEGER); CREATE TABLE symbols(qualified_name TEXT, file_id INTEGER, "
+                                     "start_line INT, end_line INT, code_hash TEXT, commit_id INT); INSERT INTO "
+                                     "commits VALUES(1); INSERT INTO files VALUES(1, 'a.cc', 1);")
+                    db.execute("INSERT INTO symbols VALUES('g', 1, 6, 9, ?, 1)", (LH(A2s, 6, 9),))
+                    db.commit()
+                    db.close()
+                commit(v2, "v2")
+
+                def texts():
+                    data = K.read_dir(kdir)
+                    out = {}
+                    for p in docs:
+                        d = data[f"files/{p}.json"]
+                        if "note" in d:
+                            out[p] = d["note"]["plain"]
+                        for key, e in (d.get("symbols") or {}).items():
+                            out[f"{p}#{key}"] = e["plain"]
+                        for i, r in enumerate(d.get("regions") or []):
+                            out[f"{p}@{i}"] = r["plain"]
+                    return out, json.dumps(data, sort_keys=True)
+
+                def runs(want, bad):
+                    seen = []
+                    for i in range(3):
+                        rep = reanchor(kdir, repo, index=index, log=lambda m: None, today="2026-12-05")
+                        got, raw = texts()
+                        for k, v in want.items():
+                            self.assertEqual(got[k], v, (name, i, k))
+                        self.assertEqual({(t if not t.startswith("region:") else "region", c)
+                                          for t, c, _ in rep["citations_not_shifted"]}, bad, (name, i))
+                        if i:
+                            self.assertEqual(rep["citations_shifted"], 0, (name, i))
+                        seen.append(raw)
+                    self.assertEqual(seen[0], seen[2], name)  # nothing changes after the first run
+                    return seen[0]
+                raw = runs(want, bad)
+                if name == "s2":  # the symbol note refreshed its own hash and kept b.cc's old record
+                    g = json.loads(raw)["files/a.cc.json"]["symbols"]["g"]
+                    self.assertEqual((g["sha256"], g["provenance"]["inputs"]["file:b.cc"]), (LH(A2s, 6, 9), H(B1)))
+                if name == "s3":
+                    n = json.loads(raw)["files/a.cc.json"]["note"]
+                    self.assertEqual((n["sha256"], n["provenance"]["inputs"]), (H(A2c), {"file:a.cc": H(A2c), "file:b.cc": H(B1)}))
+                if want_later:
+                    commit({"b.cc": B3}, "v3")
+                    runs(want_later, bad_later)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_fill_regions(self):
         from lantern.fill import run as fill_run, uncovered
 

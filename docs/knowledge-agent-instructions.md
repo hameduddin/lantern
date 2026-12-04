@@ -170,7 +170,9 @@ several files), never by line number alone. Overloads share one qualified name a
 describes the overload set, also when its members sit in a header and a source file (key it by the name,
 in the file of the non-deleted definition; a method set needs no @path); functions declared `= delete`
 need no note. Never write a sha256 by hand: after writing notes, `lantern stamp --knowledge
-<dir> --repo <repo> --index <db>` writes the hash of every note that has none (and logs what it hashed);
+<dir> --repo <repo> --index <db>` writes the hash of every note that has none, and for each item with line citations `[[path:a-b]]` the
+sha256 of each cited file (`provenance.inputs`), which `reanchor` moves the citations from (it logs what
+it hashed); after editing a citation, remove that file's record and stamp again;
 `lantern check` names the note and the missing field. When the code moves on: re-index, `lantern
 reanchor`, `lantern check`, and regenerate only what is stale (`prepare --since` lists steps 1 to 6 only
 when the structure changed, and says why).

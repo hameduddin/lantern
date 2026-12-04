@@ -420,9 +420,14 @@ through that alignment; otherwise the exact text near the old place (inside the 
 range), then the same text with added comment-only lines (such as `[IM]` tags). Comment lines that
 end up between partition children go to the following child, so sections still tile their
 function. File and symbol notes (symbols need `--index`) get their hash refreshed when only comment
-lines were added. Line citations `[[path:a-b]]` in every knowledge file move with that alignment; a
-citation whose first or last line changed cannot move, is reported, and the note that holds it keeps its
-old hash (it stays stale). What cannot be re-attached is listed and left unchanged.
+lines were added. Line citations `[[path:a-b]]` move on their own: each item records, per file it
+cites, that file's sha256 when the citations were written or last moved (`provenance.inputs`
+`"file:<path>"`, filled by `lantern stamp`). A cited file unchanged since that hash is left alone; a
+changed one is compared with the recorded version from git (comment-only additions, unchanged runs of
+lines, or the cited text found once), the item's citations of it move and the record becomes the current
+hash. When one of them cannot move, none of that file's citations in that item move, the record stays and
+the citation is reported; a citation without a record is reported, never moved by guess. The note's own
+sha256 refresh is separate. What cannot be re-attached is listed and left unchanged.
 
 Every command that takes `--knowledge` (`checks`, `packs`, `fill-regions`, `stamp`, `check`,
 `reanchor`, `build-db`) stops unless it is an existing directory holding knowledge files (`project.json`,

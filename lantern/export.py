@@ -401,7 +401,19 @@ def _is_abs(s):
 
 
 # an absolute path inside a text: "/" then two or more path parts, where a path starts
-_ABS_IN = re.compile(r"(?:file://|(?<![\w.~/:<>*?-]))/[\w.+-]+/[\w.+ -]*")  # a glob such as **/x/** is no path
+_ABS_IN = re.compile(r"(?:file://|(?<![\w.~/:<>-]))/[\w.+-]+/[\w.+ -]*")
+_GLOB_AFTER = re.compile(r"(?<=/)\*|\?|\*[\w.*?/\[]")  # /** or /* after a path part, or a part with * or ? in it
+
+
+def _abs_in(s):
+    """The first absolute path in s, or None. A glob (**/testing/**, src/*.cc, a/b?) is no path; a path in
+    *emphasis* is."""
+    if not isinstance(s, str):
+        return None
+    for m in _ABS_IN.finditer(s):
+        if not _GLOB_AFTER.match(s, m.end()):
+            return m.group(0)
+    return None
 
 
 def _no_abs(v):
@@ -502,7 +514,7 @@ def _db_without_root(db_path, root, log=print):
                 log("warning: --embed-db: the root of the checkout is still in " + ", ".join(left))
             # any other absolute path outside the file texts (a folder of the build machine, a system
             # header in a name): named, with one example, so the builder can judge it
-            db.create_function("lantern_abs", 1, lambda s: (m.group(0) if isinstance(s, str) and (m := _ABS_IN.search(s)) else None),
+            db.create_function("lantern_abs", 1, _abs_in,
                                deterministic=True)
             seen = []
             for name, sql in tables(True):

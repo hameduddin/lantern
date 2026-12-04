@@ -148,15 +148,6 @@ class CommentsAndCitations(unittest.TestCase):
         self.assertTrue(r.resolve("ns::A::f").ok)
         self.assertFalse(r.resolve("ns::g").ok)  # free functions of one name in two files stay ambiguous
 
-    def test_reanchor_shifts_citations(self):
-        from lantern.reanchor import shift_citations
-
-        text = "[[a.cc:3-4]] [[a.cc:9]] [[b.cc:1-3|x]] [[b.cc:2]] [[c.cc:5]] [[d.cc:7]]"
-        new, n, bad = shift_citations(text, {"a.cc": {3: 4, 4: 5, 9: 11}},
-                                      {"b.cc": [(1, 3, 6, 8)], "c.cc": [(1, 3, 1, 3)]}, {"b.cc", "c.cc"})
-        self.assertEqual(new, "[[a.cc:4-5]] [[a.cc:11]] [[b.cc:6-8|x]] [[b.cc:7]] [[c.cc:5]] [[d.cc:7]]")
-        self.assertEqual((n, bad), (4, ["c.cc:5"]))  # c.cc changed and no region holds line 5; d.cc did not change
-
     def test_knowledge_dir_required(self):
         from lantern.knowledge import require_dir
 

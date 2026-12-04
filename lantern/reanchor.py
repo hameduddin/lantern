@@ -17,7 +17,7 @@ current extents). Every change is recorded in the item's provenance under "reanc
 
 import datetime
 import hashlib
-import copy
+import difflib
 import os
 import re
 import sqlite3
@@ -167,18 +167,19 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         db.close()
 
     def stamp(item, frm, method, target, sha):
-        if id(item) not in prov_before:  # what an undone refresh puts back
-            prov_before[id(item)] = copy.deepcopy(item.get(K.PROV))
+        """The item's own refresh: its input becomes the new hash; the records of the files its citations
+        cite (provenance.inputs "file:<path>") are left to the citation pass, which ran first."""
         p = item.setdefault(K.PROV, {})
-        p["inputs"] = {target: sha}
+        cited = {"file:" + c for c in cited_paths(item)}
+        inputs = {k: v for k, v in (p.get("inputs") or {}).items() if k in cited}
+        if target not in cited:
+            inputs[target] = sha
+        p["inputs"] = inputs
         p["reanchored"] = {"date": today, "commit": head, "from": frm, "method": method}
 
     changed = set()
-    prov_before = {}
-    refreshed = {}  # note id -> (item, its hash before this run, knowledge file): undone when a citation cannot move
-    shift_maps = {}  # path -> {old line: new line} of the version its notes were written against
-    region_moves, touched = {}, set()  # path -> [(old a, old b, new a, new b)]; paths whose lines changed
-    rep["citations_shifted"], rep["citations_not_shifted"] = 0, []
+    # ---- [[path:a-b]] citations, each on its own, before any note is refreshed: see move_item_citations
+    move_all_citations(parts, repo, hist, rep, changed)
     for rel in sorted(k for k in parts if k.startswith("files/")):
         doc = parts[rel]
         path = doc.get("path") or rel[6:-5]
@@ -210,7 +211,7 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         # ---- regions
         regs = doc.get("regions") or []
         orig = [list(r["lines"]) for r in regs]
-        moved, failed_here = {}, set()
+        moved = {}
         for i, r in enumerate(regs):
             rep["regions"] += 1
             a, b = r["lines"]
@@ -245,7 +246,6 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
             if hit is None:
                 why = "the old text is not in the file's history" if old_block is None else "the text changed"
                 rep["failed"].append((path, i, [a, b], why))
-                failed_here.add(i)
                 continue
             r["lines"] = [hit[0], hit[1]]
             moved[i] = hit[2]
@@ -257,15 +257,9 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
             stamp(r, orig[i], method, K.region_target(path, r), r["sha256"])
             changed.add(rel)
 
-        region_moves[path] = [(o[0], o[1], r["lines"][0], r["lines"][1]) for i, (o, r) in enumerate(zip(orig, regs))
-                              if i not in failed_here]
-        if moved or failed_here:
-            touched.add(path)
         # ---- the version the notes were written against, and whether only comments were added since
         note = doc.get("note")
         file_sha = hashlib.sha256(raw).hexdigest()
-        if note and note.get("sha256") and note["sha256"] != file_sha:
-            touched.add(path)
         base = None
         if note and note.get("sha256") and note["sha256"] != file_sha:
             base = next((v for v in old_versions() if hashlib.sha256(v[2]).hexdigest() == note["sha256"]), None)
@@ -274,8 +268,6 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
                 old_sha = note["sha256"]
                 note["sha256"] = file_sha
                 stamp(note, old_sha, "comments", "file:" + path, file_sha)
-                refreshed["file:" + path] = (note, old_sha, rel)
-                shift_maps[path] = {o: n for n, o in amap.items()}  # old line -> new line
                 rep["file_notes_refreshed"] += 1
                 changed.add(rel)
             else:
@@ -301,8 +293,6 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
                         new_sha = line_hashes(cur, s0, s1)[0]
                         old_sha = e["sha256"]
                         e["sha256"] = new_sha
-                        refreshed[K.symbol_target(key, path)] = (e, old_sha, rel)
-                        shift_maps.setdefault(path, {o: n for n, o in amap.items()})
                         stamp(e, old_sha, "comments", K.symbol_target(key, path), new_sha)
                         done = True
                         break
@@ -313,53 +303,6 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
                 changed.add(rel)
             else:
                 rep["symbol_notes_stale"].append(key)
-
-    # ---- [[path:a-b]] citations move with the code they cite, in every knowledge file. First settle which
-    # notes keep their refresh: a refreshed note with a citation that cannot move goes back to its old hash and
-    # provenance, and the alignment of its file is no longer used (its notes still hold the old version), which
-    # can leave more citations unmovable; repeat until nothing changes. Then move the citations of every item
-    # whose citations can all move; an item with one that cannot keeps its text as it is.
-    texted = [(rel, target, item) for rel in sorted(parts) for target, item in _texted(parts[rel], rel)]
-
-    def cites(item):
-        return [(f, item[f]) for f in ("plain", "title") if isinstance(item.get(f), str) and "[[" in item[f]]
-
-    def unmovable(item):
-        return [c for _, txt in cites(item) for c in shift_citations(txt, shift_maps, region_moves, touched)[2]]
-
-    while True:
-        undone = False
-        for rel, target, item in texted:
-            if target in refreshed and unmovable(item):
-                it, old_sha, frel = refreshed.pop(target)
-                it["sha256"] = old_sha
-                before = prov_before.get(id(it))
-                if before is None:
-                    it.pop(K.PROV, None)
-                else:
-                    it[K.PROV] = copy.deepcopy(before)
-                kind = "file_notes" if target.startswith("file:") else "symbol_notes"
-                rep[kind + "_refreshed"] -= 1
-                rep[kind + "_stale"].append(target.split(":", 1)[1])
-                if target.startswith("file:"):
-                    path = target[5:]
-                    shift_maps.pop(path, None)
-                    touched.add(path)
-                changed.add(frel)
-                undone = True
-        if not undone:
-            break
-    for rel, target, item in texted:
-        bad = unmovable(item)
-        if bad:
-            rep["citations_not_shifted"] += [(target, c) for c in bad]
-            continue
-        for field, txt in cites(item):
-            new, n, _ = shift_citations(txt, shift_maps, region_moves, touched)
-            if n:
-                item[field] = new
-                rep["citations_shifted"] += n
-                changed.add(rel)
 
     if write:
         for rel in sorted(changed):
@@ -382,53 +325,132 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
     for k in rep["symbol_notes_stale"][:30]:
         log(f"  symbol note stale (code changed): {k}")
     log(f"line citations moved {rep['citations_shifted']}, not moved {len(rep['citations_not_shifted'])}")
-    for t, c in rep["citations_not_shifted"][:30]:
-        log(f"  {t}: [[{c}]] cannot be moved (the cited lines changed, or their file's notes could not be "
-            "re-attached); the item is left as it was")
+    for t, c, why in rep["citations_not_shifted"][:50]:
+        log(f"  {t}: [[{c}]] not moved: {why}")
     if write:
         log(f"wrote {len(changed)} knowledge files")
     return rep
 
 
-CITE_LINES = re.compile(r"\[\[([^\]|:]+):(\d+)(?:-(\d+))?((?:\|[^\]]*)?)\]\]")
+CITE_LINES = re.compile(r"\[\[(?!(?:calls|called-by|eq|doc|record|commit):)([^\]|:]+):(\d+)(?:-(\d+))?((?:\|[^\]]*)?)\]\]")
 
 
-def shift_citations(text, maps, region_moves=None, touched=()):
-    """(text, moved, not moved) of the [[path:a-b]] citations in text. A citation into a path whose lines
-    changed moves through the alignment of that path ({old line: new line}, when only comment lines were
-    added), else with the region whose old lines hold it (to the region's new lines when it cites the whole
-    region, by the region's shift when the region kept its length). One that neither can move is left as it
-    is and returned. Citations into paths that did not change are left alone."""
-    moved, bad = 0, []
-    region_moves = region_moves or {}
+def cited_paths(item):
+    """The paths the [[path:a-b]] citations in an item's text cite."""
+    return sorted({m.group(1) for f in ("plain", "title") if isinstance(item.get(f), str)
+                   for m in CITE_LINES.finditer(item[f])})
 
-    def place(p, a, b):
-        mp = maps.get(p)
-        if mp is not None:
-            return (mp[a], mp[b]) if a in mp and b in mp else None
-        holders = sorted((ob - oa, oa, ob, na, nb) for oa, ob, na, nb in region_moves.get(p, []) if oa <= a <= b <= ob)
-        for _, oa, ob, na, nb in holders:
-            if (oa, ob) == (a, b):
-                return na, nb
-            if nb - na == ob - oa:
-                return a + na - oa, b + na - oa
+
+def citation_mapper(old, cur, path):
+    """A function (a, b) -> (new a, new b) or None for lines a..b of the old version of a file, or None when the
+    versions cannot be compared. Lines move when the file is the old one plus comment-only lines (through that
+    alignment), or when the cited lines are unchanged in one run of lines the two versions share (difflib), or
+    when the cited text, with comment-only lines added inside it, is found exactly once."""
+    amap = align(old, cur, path)
+    inv = {o: n for n, o in amap.items()} if amap is not None else None
+    blocks = difflib.SequenceMatcher(None, old, cur, autojunk=False).get_matching_blocks()
+
+    def place(a, b):
+        if not (1 <= a <= b <= len(old)):
+            return None
+        if inv is not None:
+            return (inv[a], inv[b]) if a in inv and b in inv else None
+        for i, j, n in blocks:
+            if i < a and b <= i + n:
+                return a + j - i, b + j - i
+        block = old[a - 1:b]
+        hits = [k for k in range(len(cur)) if cur[k] == block[0] and walk_match(block, cur, k, path) is not None]
+        if len(hits) == 1:
+            return hits[0] + 1, walk_match(block, cur, hits[0], path)
         return None
+    return place
 
-    def sub(m):
-        nonlocal moved
-        p, a = m.group(1), int(m.group(2))
-        b = int(m.group(3) or a)
-        if p not in maps and p not in touched:
-            return m.group(0)
-        new = place(p, a, b)
-        if new is None:
-            bad.append(m.group(0)[2:-2])
-            return m.group(0)
-        if new == (a, b):
-            return m.group(0)
-        moved += 1
-        return f"[[{p}:{new[0]}" + (f"-{new[1]}" if m.group(3) else "") + f"{m.group(4)}]]"
-    return CITE_LINES.sub(sub, text), moved, bad
+
+def move_item_citations(item, path, place):
+    """Move every citation of path in item's text with place; all or none: when one cannot move, nothing in
+    the item moves for that path. Returns (moved, citations that cannot move)."""
+    new, moved, bad = {}, 0, []
+    for f in ("plain", "title"):
+        txt = item.get(f)
+        if not isinstance(txt, str) or "[[" not in txt:
+            continue
+
+        def sub(m):
+            nonlocal moved
+            if m.group(1) != path:
+                return m.group(0)
+            a = int(m.group(2))
+            b = int(m.group(3) or a)
+            to = place(a, b)
+            if to is None:
+                bad.append(m.group(0)[2:-2])
+                return m.group(0)
+            if to == (a, b):
+                return m.group(0)
+            moved += 1
+            return f"[[{path}:{to[0]}" + (f"-{to[1]}" if m.group(3) else "") + f"{m.group(4)}]]"
+        new[f] = CITE_LINES.sub(sub, txt)
+    if bad:
+        return 0, bad
+    item.update(new)
+    return moved, []
+
+
+def move_all_citations(parts, repo, hist, rep, changed):
+    """Each item records, per file its citations cite, the sha256 of that file when the citations were written
+    or last moved (provenance.inputs "file:<path>"). A file unchanged since that hash: nothing to do. Changed:
+    the recorded version (the blob with that hash in the file's history) is compared with the current file and
+    the item's citations of that file move, and the record becomes the current hash; when one cannot move,
+    none of that file's citations in the item move, the record stays, and it is reported. A citation without a
+    record is reported, never moved by guess. No line map is shared between items."""
+    rep["citations_shifted"], rep["citations_not_shifted"] = 0, []
+    cur, mappers = {}, {}
+
+    def current(p):
+        if p not in cur:
+            try:
+                with open(os.path.join(repo, p), "rb") as f:
+                    raw = f.read()
+                cur[p] = (hashlib.sha256(raw).hexdigest(), raw.decode("utf-8", "replace").split("\n"))
+            except OSError:
+                cur[p] = None
+        return cur[p]
+
+    def mapper(p, sha):
+        if (p, sha) not in mappers:
+            old = next((b for _, b in hist.versions(p) if hashlib.sha256(b).hexdigest() == sha), None)
+            mappers[p, sha] = (citation_mapper(old.decode("utf-8", "replace").split("\n"), current(p)[1], p)
+                               if old is not None else None)
+        return mappers[p, sha]
+
+    for rel in sorted(parts):
+        for target, item in _texted(parts[rel], rel):
+            for p in cited_paths(item):
+                inputs = (item.get(K.PROV) or {}).get("inputs") or {}
+                rec, now = inputs.get("file:" + p), current(p)
+
+                def report(why):
+                    for f in ("plain", "title"):
+                        for m in CITE_LINES.finditer(item.get(f) or ""):
+                            if m.group(1) == p:
+                                rep["citations_not_shifted"].append((target, m.group(0)[2:-2], why))
+                if now is None:
+                    report("the cited file is not in the repository")
+                elif rec is None:
+                    report(f"no recorded sha256 of {p} (provenance.inputs file:{p}); lantern stamp records it")
+                elif rec != now[0]:
+                    place = mapper(p, rec)
+                    if place is None:
+                        report(f"the recorded version of {p} is not in its git history")
+                        continue
+                    n, bad = move_item_citations(item, p, place)
+                    if bad:
+                        report(f"the cited lines of {p} changed since the recorded version")
+                        continue
+                    item[K.PROV]["inputs"]["file:" + p] = now[0]
+                    rep["citations_shifted"] += n
+                    changed.add(rel)
+    return rep
 
 
 def _texted(doc, rel):
@@ -445,6 +467,8 @@ def _texted(doc, rel):
             if isinstance(r, dict) and "lines" in r:
                 out.append((K.region_target(path, r), r))
     elif isinstance(doc, dict):
+        if isinstance(doc.get("project"), dict):
+            out.append(("top", doc["project"]))
         for k in ("concepts", "flows", "layers"):
             for x in doc.get(k) or []:
                 if isinstance(x, dict):
@@ -457,7 +481,9 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
     indexed file's sha256, a symbol note the sha256 of its symbol's lines (the definition in that file, else
     the first declaration), a written region the sha256 of its lines. A hash already present is never changed
     (a mismatch means the code moved or changed: reanchor or review the note). Logs each stamp with what it
-    hashed. Returns the number stamped."""
+    hashed. Each item's line citations [[path:a-b]] get the sha256 of every file they cite recorded in
+    provenance.inputs ("file:<path>") when there is none, which lantern reanchor moves them from. Returns the
+    number stamped."""
     import sqlite3
 
     K.require_dir(knowledge_dir, "lantern stamp")
@@ -527,7 +553,28 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
                 r["sha256"] = _h("\n".join(ls[a - 1:b]))
                 log(f"{K.region_target(path, r)}: sha256 of lines {a}-{b}")
                 n, changed[rel] = n + 1, doc
+    # the sha256 of each file an item's [[path:a-b]] citations cite, as it is now: what reanchor moves them from
+    shas, nrec = {}, 0
+    for rel, doc in sorted(parts.items()):
+        for target, item in _texted(doc, rel):
+            for p in cited_paths(item):
+                inputs = item.setdefault(K.PROV, {}).setdefault("inputs", {})
+                if "file:" + p in inputs:
+                    continue
+                if p not in shas:
+                    try:
+                        with open(os.path.join(repo, p), "rb") as f:
+                            shas[p] = hashlib.sha256(f.read()).hexdigest()
+                    except OSError:
+                        shas[p] = None
+                if shas[p] is None:
+                    log(f"{target}: cites {p}, which is not in the repository: no record")
+                    continue
+                inputs["file:" + p] = shas[p]
+                log(f"{target}: recorded the sha256 of {p} for its line citations")
+                nrec, changed[rel] = nrec + 1, doc
     if write and changed:
         K.write_dir(changed, knowledge_dir)
-    log(f"stamp: {n} hashes written" + ("" if write else " (dry run: nothing written)"))
+    log(f"stamp: {n} hashes written, {nrec} cited-file hashes recorded" + ("" if write else " (dry run: nothing written)"))
+    n += nrec
     return n
