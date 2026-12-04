@@ -18,11 +18,13 @@ current extents). Every change is recorded in the item's provenance under "reanc
 import datetime
 import hashlib
 import os
+import re
 import sqlite3
 import subprocess
 from collections import defaultdict
 
 from lantern import knowledge as K
+from lantern.citations import case_of_key, index_case_rows
 
 
 def _h(s):
@@ -147,6 +149,7 @@ def _fix_partitions(regs, cur, path, moved):
 
 
 def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, today=None):
+    K.require_dir(knowledge_dir, "lantern reanchor")
     today = today or datetime.date.today().isoformat()
     head = (_git(repo, "rev-parse", "HEAD") or b"").decode().strip()
     parts = K.read_dir(knowledge_dir)
@@ -168,6 +171,10 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         p["reanchored"] = {"date": today, "commit": head, "from": frm, "method": method}
 
     changed = set()
+    refreshed = {}  # note id -> (item, its hash before this run, knowledge file): undone when a citation cannot move
+    shift_maps = {}  # path -> {old line: new line} of the version its notes were written against
+    region_moves, touched = {}, set()  # path -> [(old a, old b, new a, new b)]; paths whose lines changed
+    rep["citations_shifted"], rep["citations_not_shifted"] = 0, []
     for rel in sorted(k for k in parts if k.startswith("files/")):
         doc = parts[rel]
         path = doc.get("path") or rel[6:-5]
@@ -199,7 +206,7 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         # ---- regions
         regs = doc.get("regions") or []
         orig = [list(r["lines"]) for r in regs]
-        moved = {}
+        moved, failed_here = {}, set()
         for i, r in enumerate(regs):
             rep["regions"] += 1
             a, b = r["lines"]
@@ -234,6 +241,7 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
             if hit is None:
                 why = "the old text is not in the file's history" if old_block is None else "the text changed"
                 rep["failed"].append((path, i, [a, b], why))
+                failed_here.add(i)
                 continue
             r["lines"] = [hit[0], hit[1]]
             moved[i] = hit[2]
@@ -245,9 +253,15 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
             stamp(r, orig[i], method, K.region_target(path, r), r["sha256"])
             changed.add(rel)
 
+        region_moves[path] = [(o[0], o[1], r["lines"][0], r["lines"][1]) for i, (o, r) in enumerate(zip(orig, regs))
+                              if i not in failed_here]
+        if moved or failed_here:
+            touched.add(path)
         # ---- the version the notes were written against, and whether only comments were added since
         note = doc.get("note")
         file_sha = hashlib.sha256(raw).hexdigest()
+        if note and note.get("sha256") and note["sha256"] != file_sha:
+            touched.add(path)
         base = None
         if note and note.get("sha256") and note["sha256"] != file_sha:
             base = next((v for v in old_versions() if hashlib.sha256(v[2]).hexdigest() == note["sha256"]), None)
@@ -256,6 +270,8 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
                 old_sha = note["sha256"]
                 note["sha256"] = file_sha
                 stamp(note, old_sha, "comments", "file:" + path, file_sha)
+                refreshed["file:" + path] = (note, old_sha, rel)
+                shift_maps[path] = {o: n for n, o in amap.items()}  # old line -> new line
                 rep["file_notes_refreshed"] += 1
                 changed.add(rel)
             else:
@@ -281,6 +297,8 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
                         new_sha = line_hashes(cur, s0, s1)[0]
                         old_sha = e["sha256"]
                         e["sha256"] = new_sha
+                        refreshed[K.symbol_target(key, path)] = (e, old_sha, rel)
+                        shift_maps.setdefault(path, {o: n for n, o in amap.items()})
                         stamp(e, old_sha, "comments", K.symbol_target(key, path), new_sha)
                         done = True
                         break
@@ -291,6 +309,29 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
                 changed.add(rel)
             else:
                 rep["symbol_notes_stale"].append(key)
+
+    # ---- [[path:a-b]] citations move with the code they cite, in every knowledge file
+    for rel in sorted(parts):
+        for target, item in _texted(parts[rel], rel):
+            for field in ("plain", "title"):
+                txt = item.get(field)
+                if not isinstance(txt, str) or "[[" not in txt:
+                    continue
+                new, n, bad = shift_citations(txt, shift_maps, region_moves, touched)
+                if n:
+                    item[field] = new
+                    rep["citations_shifted"] += n
+                    changed.add(rel)
+                for c in bad:
+                    rep["citations_not_shifted"].append((target, c))
+                    if target in refreshed:  # the note stays stale: its hash goes back
+                        it, old_sha, frel = refreshed.pop(target)
+                        it["sha256"] = old_sha
+                        (it.get(K.PROV) or {}).pop("reanchored", None)
+                        rep["file_notes_refreshed" if target.startswith("file:") else "symbol_notes_refreshed"] -= 1
+                        rep["file_notes_stale" if target.startswith("file:") else "symbol_notes_stale"].append(
+                            target.split(":", 1)[1])
+                        changed.add(frel)
 
     if write:
         for rel in sorted(changed):
@@ -307,9 +348,74 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         log(f"  file note stale (code changed): {p}")
     for k in rep["symbol_notes_stale"][:30]:
         log(f"  symbol note stale (code changed): {k}")
+    log(f"line citations moved {rep['citations_shifted']}, not moved {len(rep['citations_not_shifted'])}")
+    for t, c in rep["citations_not_shifted"][:30]:
+        log(f"  {t}: [[{c}]] cites lines that changed; the note stays stale")
     if write:
         log(f"wrote {len(changed)} knowledge files")
     return rep
+
+
+CITE_LINES = re.compile(r"\[\[([^\]|:]+):(\d+)(?:-(\d+))?((?:\|[^\]]*)?)\]\]")
+
+
+def shift_citations(text, maps, region_moves=None, touched=()):
+    """(text, moved, not moved) of the [[path:a-b]] citations in text. A citation into a path whose lines
+    changed moves through the alignment of that path ({old line: new line}, when only comment lines were
+    added), else with the region whose old lines hold it (to the region's new lines when it cites the whole
+    region, by the region's shift when the region kept its length). One that neither can move is left as it
+    is and returned. Citations into paths that did not change are left alone."""
+    moved, bad = 0, []
+    region_moves = region_moves or {}
+
+    def place(p, a, b):
+        mp = maps.get(p)
+        if mp is not None:
+            return (mp[a], mp[b]) if a in mp and b in mp else None
+        holders = sorted((ob - oa, oa, ob, na, nb) for oa, ob, na, nb in region_moves.get(p, []) if oa <= a <= b <= ob)
+        for _, oa, ob, na, nb in holders:
+            if (oa, ob) == (a, b):
+                return na, nb
+            if nb - na == ob - oa:
+                return a + na - oa, b + na - oa
+        return None
+
+    def sub(m):
+        nonlocal moved
+        p, a = m.group(1), int(m.group(2))
+        b = int(m.group(3) or a)
+        if p not in maps and p not in touched:
+            return m.group(0)
+        new = place(p, a, b)
+        if new is None:
+            bad.append(m.group(0)[2:-2])
+            return m.group(0)
+        if new == (a, b):
+            return m.group(0)
+        moved += 1
+        return f"[[{p}:{new[0]}" + (f"-{new[1]}" if m.group(3) else "") + f"{m.group(4)}]]"
+    return CITE_LINES.sub(sub, text), moved, bad
+
+
+def _texted(doc, rel):
+    """(note id, item) of every item with text in one knowledge file."""
+    out = []
+    if rel.startswith("files/") and isinstance(doc, dict):
+        path = doc.get("path") or rel[6:-5]
+        if isinstance(doc.get("note"), dict):
+            out.append(("file:" + path, doc["note"]))
+        for key, e in (doc.get("symbols") or {}).items():
+            if isinstance(e, dict):
+                out.append((K.symbol_target(key, path), e))
+        for r in doc.get("regions") or []:
+            if isinstance(r, dict) and "lines" in r:
+                out.append((K.region_target(path, r), r))
+    elif isinstance(doc, dict):
+        for k in ("concepts", "flows", "layers"):
+            for x in doc.get(k) or []:
+                if isinstance(x, dict):
+                    out.append((f"{k[:-1]}:{x.get('id') or x.get('from')}", x))
+    return out
 
 
 def stamp(knowledge_dir, repo, index, write=True, log=print):
@@ -320,6 +426,7 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
     hashed. Returns the number stamped."""
     import sqlite3
 
+    K.require_dir(knowledge_dir, "lantern stamp")
     db = sqlite3.connect(index)
     cid = db.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     file_sha = dict(db.execute("SELECT path, sha256 FROM files WHERE commit_id=?", (cid,)))
@@ -341,6 +448,17 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
 
     parts = K.read_dir(knowledge_dir)
     n, changed = 0, {}
+    cache = {}
+
+    def case_rows():
+        if "rows" not in cache:
+            from lantern.config import resolve_config
+            from lantern.prepare.util import IndexView
+
+            ixv = IndexView(index)
+            cache["rows"] = index_case_rows(ixv, resolve_config(None, repo=repo, knowledge=knowledge_dir))
+            ixv.db.close()
+        return cache["rows"]
     for rel, doc in sorted(parts.items()):
         if not rel.startswith("files/") or not isinstance(doc, dict):
             continue
@@ -356,9 +474,13 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
             q, _, at = key.partition("@")
             p = at or e.get("file") or path
             cands = sorted((r for r in syms.get(q, []) if r[0] == p), key=lambda r: (not r[3], r[1] or 0))
+            if not cands:  # a test case's note: its lines as tests/cases.jsonl gives them
+                c = case_of_key(key, e, case_rows())
+                if c:
+                    cands, p = [(c["path"], c["line"], c["end_line"], True)], c["path"]
             ls = lines(p)
             if not cands or ls is None:
-                log(f"symbol:{key}: not stamped (no symbol {q} in {p})")
+                log(f"symbol:{key}: not stamped (no symbol or test case {q} in {p})")
                 continue
             _, a, b, _ = cands[0]
             e["sha256"] = _h("\n".join(ls[a - 1:b]))

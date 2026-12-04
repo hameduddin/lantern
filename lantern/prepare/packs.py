@@ -33,8 +33,9 @@ def load_knowledge(root):
     """The knowledge directory as one content object, with folders.json added (None when root is None)."""
     if not root:
         return None
-    from lantern.knowledge import load
+    from lantern.knowledge import load, require_dir
 
+    require_dir(root, "lantern")
     c = load(root)
     p = os.path.join(root, "folders.json")
     if os.path.exists(p):
@@ -151,7 +152,8 @@ def _sym_line(d):
     rng = f"{d['line']}-{d['end_line']}" if d.get("end_line") and d["end_line"] != d["line"] else f"{d['line']}"
     doc = f": {' '.join(d['doc'].split())[:300]}" if d.get("doc") else ""
     c = d.get("comment") or {}
-    ev = f" (comment {c['kind']}, lines {c['lines'][0]}-{c['lines'][1]})" if c.get("lines") else " (no comment)"
+    at = f"{c['file']}:" if c.get("file") and c["file"] != d.get("path") else "lines "
+    ev = f" (comment {c['kind']}, {at}{c['lines'][0]}-{c['lines'][1]})" if c.get("lines") else " (no comment)"
     return f"- {d['kind']} {d['name']}{sig} [{rng}]{ev}{doc}"
 
 

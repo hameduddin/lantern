@@ -5,6 +5,7 @@ build tree is never configured or changed here."""
 import glob
 import json
 import os
+import shlex
 import re
 
 from lantern.prepare.util import write_json
@@ -152,8 +153,6 @@ def build(repo, out_dir, cfg, s, ix, tracked, log):
         return {"status": info["status"], "targets_of": {}, "ctest": []}
     api = file_api(repo, bdir)
     if api is None:
-        import shlex
-
         q = os.path.join(bdir, ".cmake", "api", "v1", "query")
         cmd = (f"mkdir -p {shlex.quote(q)} && touch {shlex.quote(os.path.join(q, 'codemodel-v2'))} && "
                f"cmake -S {shlex.quote(os.path.abspath(repo))} -B {shlex.quote(bdir)}")
@@ -186,7 +185,10 @@ def build(repo, out_dir, cfg, s, ix, tracked, log):
                 rel = _rel(repo, src)
                 if rel:
                     tus.add(rel)
-                args = e.get("arguments") or e.get("command", "").split()
+                try:  # shell quoting as the compile command writes it (paths with spaces)
+                    args = e.get("arguments") or shlex.split(e.get("command", ""))
+                except ValueError:
+                    args = e.get("command", "").split()
                 for k, a in enumerate(args):
                     inc = a[2:] if a.startswith("-I") and len(a) > 2 else (args[k + 1] if a in ("-I", "-isystem")
                                                                            and k + 1 < len(args) else None)
@@ -227,5 +229,5 @@ def build(repo, out_dir, cfg, s, ix, tracked, log):
     log(f"build: {len(info['targets'])} targets, {len(tests)} CTest tests, {len(generated)} generated headers"
         + ("" if api else " (no File API reply)"))
     return {"status": info["status"], "targets_of": {k: sorted(v) for k, v in targets_of.items()}, "ctest": tests,
-            "targets": info["targets"]}
+            "targets": info["targets"], "without_command": info["compile_commands"]["indexed_sources_without_command"]}
 

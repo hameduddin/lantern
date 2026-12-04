@@ -199,6 +199,18 @@ def join(parts):
     return c
 
 
+def require_dir(root, command):
+    """Stops command unless root is an existing knowledge directory: a directory holding project.json,
+    concepts.json, layers.json or files/. A wrong path must never read as empty knowledge (a false pass) or
+    get a new tree written into it."""
+    marks = ("project.json", "concepts.json", "layers.json", "files")
+    if not root or not os.path.isdir(root):
+        raise SystemExit(f"{command}: --knowledge {root!r} is not a directory")
+    if not any(os.path.exists(os.path.join(root, m)) for m in marks):
+        raise SystemExit(f"{command}: --knowledge {root!r} holds no knowledge files (none of {', '.join(marks)})")
+    return root
+
+
 def load(root):
     return join(read_dir(root))
 

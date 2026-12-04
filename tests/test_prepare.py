@@ -141,6 +141,32 @@ class CommentsAndCitations(unittest.TestCase):
         self.assertFalse(r.resolve("db/impl.cc:40-60").ok)
         self.assertEqual(r.resolve("db").kind, "folder")
         self.assertTrue(r.resolve("g_db").ok)
+        # one overload set of a class member, declared in a header and defined in a source file
+        r = Resolver([(1, "ns::A::f", "f", "a.h", 0, "method"), (2, "ns::A::f", "f", "a.cc", 1, "method"),
+                      (3, "ns::A::f", "f", "a2.cc", 1, "method"), (4, "ns::g", "g", "x.cc", 1, "function"),
+                      (5, "ns::g", "g", "y.cc", 1, "function")], {})
+        self.assertTrue(r.resolve("ns::A::f").ok)
+        self.assertFalse(r.resolve("ns::g").ok)  # free functions of one name in two files stay ambiguous
+
+    def test_reanchor_shifts_citations(self):
+        from lantern.reanchor import shift_citations
+
+        text = "[[a.cc:3-4]] [[a.cc:9]] [[b.cc:1-3|x]] [[b.cc:2]] [[c.cc:5]] [[d.cc:7]]"
+        new, n, bad = shift_citations(text, {"a.cc": {3: 4, 4: 5, 9: 11}},
+                                      {"b.cc": [(1, 3, 6, 8)], "c.cc": [(1, 3, 1, 3)]}, {"b.cc", "c.cc"})
+        self.assertEqual(new, "[[a.cc:4-5]] [[a.cc:11]] [[b.cc:6-8|x]] [[b.cc:7]] [[c.cc:5]] [[d.cc:7]]")
+        self.assertEqual((n, bad), (4, ["c.cc:5"]))  # c.cc changed and no region holds line 5; d.cc did not change
+
+    def test_knowledge_dir_required(self):
+        from lantern.knowledge import require_dir
+
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                require_dir(os.path.join(d, "nope"), "t")
+            with self.assertRaises(SystemExit):
+                require_dir(d, "t")  # a directory without knowledge files
+            os.mkdir(os.path.join(d, "files"))
+            require_dir(d, "t")
 
 
 if __name__ == "__main__":

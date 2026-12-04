@@ -20,9 +20,10 @@ import random
 import re
 
 from lantern import comments
-from lantern.citations import lines_outside
+from lantern.citations import case_of_key, lines_outside
 from lantern.prepare.packs import HEADER_EXTS, Context, concept_tree
-from lantern.prepare.util import FUNCTION_KINDS, IndexView, dumps, folder_of, is_function, write_json
+from lantern.prepare.util import (FUNCTION_KINDS, IndexView, dumps, folder_of, is_function, symbol_comment,
+                                  write_json)
 
 THRESHOLDS = {
     "finding_cap": 0.02,  # section 6.2: findings at most 2 percent of the items a gate checks
@@ -446,8 +447,12 @@ def _roundtrip_evidence(ctx):
     return out
 
 
-def roundtrip_sample(package, knowledge, seed, out):
-    """Writes <out>/goldfish.json (the groups and the anonymous files) and <out>/key.json (the answers)."""
+ROUNDTRIP_BATCH = 50  # files per goldfish (the groups are repeated in each batch)
+
+
+def roundtrip_sample(package, knowledge, seed, out, batch=None):
+    """Writes <out>/goldfish-NNN.json (the groups and up to batch anonymous files each, one goldfish per batch) and
+    <out>/key.json (the answers)."""
     ctx = _ctx(package, knowledge)
     t = Tree(ctx)
     assign = {}
@@ -500,21 +505,32 @@ def roundtrip_sample(package, knowledge, seed, out):
     groups = [{"id": g, "title": t.cons[g].get("title"), "plain": t.cons[g].get("plain"),
                "under": [t.cons[x].get("title") for x in t.chain(g)[:-1]]} for g in t.leaves]
     os.makedirs(out, exist_ok=True)
-    write_json(os.path.join(out, "goldfish.json"), {
-        "task": "Assign each file to the one group whose description fits it best. Answer with JSON "
-                "{file id: group id} for every file.", "groups": groups, "files": files})
+    for old in os.listdir(out):  # the batches of an earlier sample
+        if re.fullmatch(r"goldfish(-\d+)?\.json", old):
+            os.remove(os.path.join(out, old))
+    size = max(1, int(batch or ROUNDTRIP_BATCH))
+    gold = []
+    for bi in range(0, len(files), size):  # one goldfish per batch; every batch repeats the groups
+        g = os.path.join(out, f"goldfish-{bi // size + 1:03d}.json")
+        write_json(g, {"task": "Assign each file to the one group whose description fits it best. Answer with JSON "
+                               "{file id: group id} for every file.", "groups": groups, "files": files[bi:bi + size]})
+        gold.append(g)
     write_json(os.path.join(out, "key.json"), {"seed": seed, "scrub_rule": SCRUB_RULE, "files": key,
                                                 "left_out_no_evidence": no_evidence})
     return _result("roundtrip-sample", numbers={"files": n, "groups": len(groups), "seed": seed, "off_folder": sum(
         1 for v in key.values() if not v["folder_matches_group"]), "left_out_no_evidence": len(no_evidence)}, extra={
-        "pass": True, "goldfish": os.path.join(out, "goldfish.json"), "key": os.path.join(out, "key.json"),
-        "left_out_no_evidence": no_evidence})
+        "pass": True, "goldfish": gold, "key": os.path.join(out, "key.json"), "left_out_no_evidence": no_evidence,
+        "how": f"one fresh goldfish per file of goldfish ({len(gold)} runs); merge their answers into one JSON "
+               "object (file ids are unique across the batches) or give the answer files to roundtrip-score "
+               "--answers separated by commas"})
 
 
 def roundtrip_score(key, answers):
     with open(key, encoding="utf-8") as f:
         k = json.load(f)["files"]
-    a = _read_any(answers)
+    a = {}
+    for p in str(answers).split(","):  # one answer file per goldfish batch, merged
+        a.update(_read_any(p.strip()))
     R = THRESHOLDS["roundtrip"]
     ok = {fid for fid, v in k.items() if a.get(fid) == v["group"]}
     off = [fid for fid, v in k.items() if not v["folder_matches_group"]]
@@ -581,7 +597,7 @@ class Names:
                 commits = sorted(json.loads(x)["hash"] for x in f if x.strip())
         cons = concept_tree(ctx.content)[0]
         layers = [lay.get("id") for lay in (ctx.content or {}).get("layers") or []]
-        self.res = Resolver([(sid, s["qualified_name"], s["name"], ix.sym_path(sid), s["is_defined"])
+        self.res = Resolver([(sid, s["qualified_name"], s["name"], ix.sym_path(sid), s["is_defined"], s["kind"])
                              for sid, s in ix.symbols.items()], {p: r["lines"] for p, r in ctx.inv.items()},
                             self.labels, cons, layers, [(c["name"], c["path"]) for c in ctx.case_rows], docs, records,
                             lambda h: any(c.startswith(h) for c in commits))
@@ -661,6 +677,9 @@ def crosscheck(package, knowledge, sections=None, added_edges=None, findings=Non
             if isinstance(r, dict):
                 r["_path"] = p
     texts = _texts(ctx.content)
+    if not texts:
+        raise SystemExit(f"lantern checks crosscheck: the knowledge in {knowledge} has no written text (0 notes, "
+                         "concepts or regions): nothing to check is a failure, not a pass")
     calls, names.sites = {}, {}
     for r in ix.rels:
         if r["kind"] == "calls" and r["src"] is not None:
@@ -793,7 +812,7 @@ def public_symbols(ctx):
     if os.path.exists(p):
         with open(p, encoding="utf-8") as f:
             eps = {(e["name"], e["path"]) for e in json.load(f)}
-    out, plain = set(), []
+    out, plain, sets = set(), [], {}
     for sid, s in ix.symbols.items():
         path = ix.sym_path(sid)
         inv = ctx.inv.get(path) or {}
@@ -816,36 +835,57 @@ def public_symbols(ctx):
             if (used_in.get(sid) or set()) - {path}:
                 out.add((name, path, kind))
         elif any(f.rsplit(".", 1)[-1].lower() in HEADER_EXTS for f in (decl_files.get(sid) or set()) | {path}):
-            if kind in FUNCTION_KINDS or kind in TYPE_NOTE_KINDS \
+            if kind in FUNCTION_KINDS:  # one overload set per qualified name, wherever its members sit
+                sets.setdefault(name, []).append((_deleted(ix, sid), not s["is_defined"], path, kind, s["start_line"]))
+            elif kind in TYPE_NOTE_KINDS \
                     or (kind == "variable" and (parent is None or parent["kind"] == "namespace")) \
                     or (kind in ("field", "enumerator") and s["documentation"] and _doc_form(ix, sid, path)):
                 out.add((name, path, kind))
             elif kind in ("field", "enumerator") and s["documentation"]:
                 ev = _evidence(ix, sid, path)
                 plain.append({"name": name, "kind": kind, "at": f"{path}:{s['name_line'] or s['start_line']}",
-                              "comment": f"{path}:{ev['lines'][0]}-{ev['lines'][1]}" if ev["lines"] else None,
+                              "comment": f"{ev['file']}:{ev['lines'][0]}-{ev['lines'][1]}" if ev["lines"] else None,
                               "comment_text": ev["text"], "why": "plain comment, not counted"})
     ctx.plain_not_counted = sorted(plain, key=lambda r: r["at"])
+    ctx.overload_sets, ctx.deleted_left_out = {}, []
+    for name, ms in sets.items():
+        live = sorted(m for m in ms if not m[0])
+        ctx.deleted_left_out += [f"{name} at {m[2]}:{m[4]}" for m in ms if m[0]]
+        if not live:
+            continue  # only = delete declarations: nothing to describe
+        out.add((name, live[0][2], live[0][3]))  # the non-deleted definition first
+        if len({m[2] for m in ms}) > 1:
+            ctx.overload_sets[name] = sorted({m[2] for m in ms})
+    ctx.deleted_left_out = sorted(set(ctx.deleted_left_out))
     return sorted(out)
+
+
+DELETED = re.compile(r"=\s*delete\s*(?:;|$)")
+
+
+def _deleted(ix, sid):
+    """A function declared = delete (its text, from its first to its last line, ends so)."""
+    s = ix.symbols[sid]
+    f = ix.files.get(s["file_id"]) or {}
+    if "_lines" not in f:
+        f["_lines"] = (f.get("text") or "").split("\n")
+    a, b = s["start_line"] or 0, s["end_line"] or 0
+    return bool(a and DELETED.search(" ".join(f["_lines"][a - 1:b]).rstrip()[-200:]))
 
 
 PUBLIC_RULE = ("C and C++: functions, classes, structs, unions, enums and namespace variables declared or defined "
                "in a header, macros used in another file; Python: module-level functions and classes and methods of "
                "public classes without a leading underscore; entry points always; test files only their test cases")
+OVERLOAD_RULE = ("functions are grouped by qualified name across files: one note (name or name@path, in any of "
+                 "the set's files) serves the set; the set is listed under its non-deleted definition; functions "
+                 "declared = delete need no note (deleted_left_out lists them)")
 DOC_RULE = ("a field or enumerator needs a note only when a documentation comment form of its file type "
             "(/// or /** */ in C and C++) documents it; a plain comment does not count")
 
 
 def _evidence(ix, sid, path):
-    """The comment evidence of a symbol (lantern.comments.evidence)."""
-    f = ix.file_by_path.get(path)
-    if f is None:
-        return {"kind": "none", "lines": None, "text": None}
-    if "_lines" not in f:
-        f["_lines"] = (f.get("text") or "").split("\n")
-    s = ix.symbols[sid]
-    first = min([x for x in (s["start_line"], s["name_line"]) if x] or [0])  # the declaration's first line
-    return comments.evidence(f["_lines"], first, path)
+    """The comment evidence of a symbol with its file (lantern.prepare.util.symbol_comment)."""
+    return symbol_comment(ix, sid)
 
 
 def _doc_form(ix, sid, path):
@@ -871,24 +911,83 @@ def coverage(package, knowledge, only=None, findings=None):
     pub = [x for x in public_symbols(ctx) if x[1] in fset]
     sid_of = {(s["qualified_name"] or s["name"], ctx.ix.sym_path(i)): i for i, s in ctx.ix.symbols.items()}
     smiss = []
+    have_names = {n for n, _ in have}
     for n, p, k in pub:
-        if (n, p) not in have:
+        if (n, p) not in have and not (k in FUNCTION_KINDS and n in have_names):  # one note serves an overload set
             i = sid_of.get((n, p))
             ev = _evidence(ctx.ix, i, p) if i is not None else {"kind": "none", "lines": None, "text": None}
             line = (ctx.ix.symbols[i]["name_line"] or ctx.ix.symbols[i]["start_line"]) if i is not None else None
             smiss.append({"id": f"symbol:{n}@{p}", "name": n, "path": p, "kind": k, "at": f"{p}:{line}",
-                          "comment": dict(ev, lines=f"{p}:{ev['lines'][0]}-{ev['lines'][1]}" if ev["lines"] else None)})
+                          "comment": dict(ev, lines=f"{ev['file']}:{ev['lines'][0]}-{ev['lines'][1]}" if ev["lines"] else None)})
     plain = [r for r in getattr(ctx, "plain_not_counted", []) if r["at"].split(":")[0] in fset]
     cases = [c for c in _cases(ctx) if c.get("macro") and c["path"] in fset]
     cmiss = [{"id": f"test:{c['name']}@{c['path']}", "name": c["name"], "path": c["path"]} for c in cases
              if (c["name"], c["path"]) not in have]
+    rmiss, rnum = _region_misses(ctx, files)
     gates = [_gate("file notes", len(files), fmiss, fnd, {"files": len(files), "with_note": len(files) - len(fmiss)}),
+             _gate("regions", rnum["functions_checked"], rmiss, fnd, rnum),
              _gate("public symbol notes", len(pub), smiss, fnd, {"symbols": len(pub), "with_note": len(pub) - len(smiss),
                                                                   "by_kind": _count(k for _, _, k in pub),
                                                                   "rule": PUBLIC_RULE, "rule_fields": DOC_RULE,
+                                                                  "rule_overloads": OVERLOAD_RULE,
+                                                                  "overload_sets_across_files": getattr(ctx, "overload_sets", {}),
+                                                                  "deleted_left_out": getattr(ctx, "deleted_left_out", []),
                                                                   "plain_comment_not_counted": plain}),
              _gate("test case notes", len(cases), cmiss, fnd, {"cases": len(cases), "with_note": len(cases) - len(cmiss)})]
     return _result("coverage", gates, inputs={"knowledge": os.path.abspath(knowledge), "only": only, "findings": findings})
+
+
+REGION_RULE = ("step 11: a function of more than 15 code lines (blank, comment-only and lone-brace lines not counted) "
+               "needs a written function region (title and plain, not generated by fill-regions) covering it, with "
+               "written sections under it; in C and Python every function needs a function region (generated ones "
+               "count); generated regions never count as written")
+
+
+def _region_misses(ctx, files):
+    """Step 11's done-when as a gate: (misses with file:line, numbers)."""
+    from lantern.check import FUNCTION_SECTIONS_OVER, code_lines
+
+    ix = ctx.ix
+    regs_of = (ctx.content.get("regions") or {})
+    misses, checked = [], 0
+    by_file = {}
+    for s, x in ix.symbols.items():
+        by_file.setdefault(x["file_id"], []).append(s)
+    for path in files:
+        inv = ctx.inv.get(path) or {}
+        f = ix.file_by_path.get(path)
+        if f is None or inv.get("class") != "code":
+            continue
+        lines = (f.get("text") or "").split("\n")
+        regs = [r for r in regs_of.get(path) or [] if isinstance(r, dict) and r.get("lines")]
+        lang = inv.get("language")
+        for sid in sorted(by_file.get(f["id"], [])):
+            s = ix.symbols[sid]
+            if not (is_function(s) and s["is_defined"] and s["start_line"] and s["end_line"]):
+                continue
+            first, last = s["start_line"], s["end_line"]
+            n = code_lines(lines, first, last, path)
+            fr = [(i, r) for i, r in enumerate(regs) if r.get("kind") in ("function", "auto")
+                  and r["lines"][0] <= (s["name_line"] or first) and r["lines"][1] >= last]
+            written = [(i, r) for i, r in fr if r.get("kind") == "function" and not generated_text("region", r)
+                       and (r.get("plain") or "").strip() and (r.get("title") or "").strip()]
+            at = f"{path}:{first}"
+            if lang in ("c", "python"):
+                checked += 1
+                if not fr:
+                    misses.append({"id": f"region:function:{s['qualified_name']}@{path}", "at": at,
+                                   "code_lines": n, "why": "no function region"})
+                    continue
+            if n > FUNCTION_SECTIONS_OVER:
+                checked += lang not in ("c", "python")
+                if not written:
+                    misses.append({"id": f"region:written:{s['qualified_name']}@{path}", "at": at, "code_lines": n,
+                                   "why": f"over {FUNCTION_SECTIONS_OVER} code lines, no written function region"})
+                elif not any(r.get("parent") == i and r.get("kind") != "line" and (r.get("plain") or "").strip()
+                             and not generated_text("region", r) for i, _ in written for r in regs):
+                    misses.append({"id": f"region:sections:{s['qualified_name']}@{path}", "at": at, "code_lines": n,
+                                   "why": f"over {FUNCTION_SECTIONS_OVER} code lines, no written sections"})
+    return misses, {"functions_checked": checked, "missing": len(misses), "rule": REGION_RULE}
 
 
 def _count(it):
@@ -909,6 +1008,7 @@ def _written_notes(ctx, verified=None):
     by_q_path = {}
     for s, sym in ix.symbols.items():
         by_q_path.setdefault((sym["qualified_name"], ix.sym_path(s)), []).append(s)
+    cases = _cases(ctx)
     rows = []
     for kind, target, x in items(ctx.content):
         if kind not in ("file", "symbol", "region") or not isinstance(x, dict) or not (x.get("plain") or "").strip() \
@@ -922,6 +1022,10 @@ def _written_notes(ctx, verified=None):
             path = p or x.get("file")
             sids = by_q_path.get((n, path), [])
             lines = [ix.symbols[sids[0]]["start_line"], ix.symbols[sids[0]]["end_line"]] if sids else None
+            if not sids:  # a test case's note: its lines from tests/cases.jsonl
+                c = case_of_key(target[7:], x, cases)
+                if c:
+                    path, lines = c["path"], [c["line"], c["end_line"]]
         else:
             path = target[7:].rsplit(":", 1)[0] if target.startswith("region:") else None
             lines = list(x["lines"])[:2]
@@ -960,6 +1064,8 @@ def audit_sample(package, knowledge, seed, verified=None):
         given = [str(r.get("key") if isinstance(r, dict) else r) for r in v]
         ver = {_note_id(ctx, k) for k in given}
     notes = _written_notes(ctx, ver)
+    if not notes:
+        raise SystemExit(f"lantern checks audit-sample: the knowledge in {knowledge} has no written notes to audit")
     if verified:
         known = {r["id"] for r in notes}
         bad = sorted(k for k in given if _note_id(ctx, k) not in known)
@@ -1157,7 +1263,7 @@ COMMANDS = {
     "concepts": ("6", "gates 1 to 4 and the description rule of gate 5",
                  "lantern checks <package> concepts --knowledge <dir> [--added-edges <file>] [--findings <file>]"),
     "roundtrip-sample": ("6", "gate 5: the goldfish's input and the answer key",
-                         "lantern checks <package> roundtrip-sample --knowledge <dir> --seed <n> --dir <out>"),
+                         "lantern checks <package> roundtrip-sample --knowledge <dir> --seed <n> --dir <out> [--goldfish-files 50]"),
     "roundtrip-score": ("6", "gate 5: agreement of the goldfish's assignment with the key",
                         "lantern checks <package> roundtrip-score --key <key.json> --answers <file>"),
     "coverage": ("10", "file, public symbol and test case notes",
@@ -1168,7 +1274,7 @@ COMMANDS = {
     "audit-sample": ("14", "the audit sample and the files of the two-sided check",
                      "lantern checks <package> audit-sample --knowledge <dir> --seed <n> [--verified <file>]"),
     "audit-score": ("14", "audit error rate and omission rate",
-                    "lantern checks <package> audit-score --verdicts <file> --claims <file>"),
+                    "lantern checks <package> audit-score --sample <audit-sample result> --verdicts <file> --claims <file>"),
     "questions": ("15", "the newcomer test's questions with their answers",
                   "lantern checks <package> questions --seed <n> [--inputs <file>]"),
     "questions-score": ("15", "the newcomer test's score",
@@ -1200,7 +1306,7 @@ def main(package, name, a):
         warn = "the package has no checks/checks.json (prepared by an older lantern)"
     run = {
         "concepts": lambda: concepts(pk, a.knowledge, a.added_edges, a.findings),
-        "roundtrip-sample": lambda: roundtrip_sample(pk, a.knowledge, a.seed, a.dir),
+        "roundtrip-sample": lambda: roundtrip_sample(pk, a.knowledge, a.seed, a.dir, getattr(a, "goldfish_files", None)),
         "roundtrip-score": lambda: roundtrip_score(a.key, a.answers),
         "coverage": lambda: coverage(pk, a.knowledge, a.only, a.findings),
         "crosscheck": lambda: crosscheck(pk, a.knowledge, a.sections, a.added_edges, a.findings),

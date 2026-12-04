@@ -244,7 +244,9 @@ class Resolver:
         for q in self.qnames:
             for m in re.finditer(r"::|\.", q):
                 self.tails.setdefault(q[m.end():], []).append(q)
-        self.scopes = {q.split("::")[0] for q in self.qnames if "::" in q} | {q for q in self.qnames if "::" not in q}
+        # every part of every qualified name, at any depth: a Class::member whose first part is a project class
+        # nested in a namespace (DB in leveldb::DB) is the project's, not another library's
+        self.scopes = {part for q in self.qnames for part in q.split("::") if part}
         self.external = list(s.get("external_prefixes", []))
         self.labels = set()  # labels of the LaTeX notes and label tables: a name that is a label is not code
 
@@ -300,7 +302,7 @@ class Resolver:
             return "name", sorted({h["qualified_name"] for h in hits})
         first = re.split(r"::|->", norm)[0]
         if "::" in norm and first and first not in self.scopes:
-            return "external", []  # a scope the index does not know: another library
+            return "external", []  # a first part that is no indexed name at any depth: another library
         last = re.split(r"::|\.|->", norm)[-1]
         if last != cand and self.by_name.get(last):
             return "last part", sorted({h["qualified_name"] for h in self.by_name[last]})

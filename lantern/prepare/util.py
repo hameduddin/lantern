@@ -31,7 +31,8 @@ DEFAULTS = {
     "mass_commit_files": 50,
     "mass_commit_fraction": 0.2,
     # tests
-    "tests": ["test/**", "tests/**", "testing/**", "*_test.*", "*_tests.*", "test_*.*", "*_unittest.*"],
+    "tests": ["test/**", "tests/**", "testing/**", "**/testing/**", "*_test.*", "*_tests.*", "test_*.*", "*_unittest.*",
+              "*testutil*", "*test_util*", "*testhelper*", "*test_helper*"],  # helpers of the tests count as tests
     "test_macros": ["TEST_CASE", "TEST_CASE_METHOD", "TEMPLATE_TEST_CASE", "SCENARIO", "TEST", "TEST_F",
                     "TEST_P", "TYPED_TEST", "TYPED_TEST_P", "BOOST_AUTO_TEST_CASE", "BOOST_FIXTURE_TEST_CASE"],
     # skeleton
@@ -185,8 +186,53 @@ def read_text(repo, path):
         return None
 
 
+def declaration_sites(ix):
+    """{symbol id: [(file id, line)]} of each symbol's declarations other than its own extent (a prototype in a
+    header, a forward declaration), from the index's occurrences; cached on ix."""
+    if getattr(ix, "_decl_sites", None) is None:
+        out = {}
+        for sid, fid, line in ix.db.execute("SELECT symbol_id, file_id, start_line FROM occurrences WHERE "
+                                            "role='declaration' AND commit_id=? ORDER BY file_id, start_line", (ix.cid,)):
+            s = ix.symbols.get(sid)
+            if s is not None and not (fid == s["file_id"] and (s["start_line"] or 0) <= line <= (s["end_line"] or 0)):
+                out.setdefault(sid, []).append((fid, line))
+        ix._decl_sites = out
+    return ix._decl_sites
+
+
+def symbol_comment(ix, sid):
+    """The comment evidence of a symbol (lantern.comments.evidence) with the file it is in: looked up at the
+    symbol's own first line, then at each other declaration (a header prototype that holds the doc comment).
+    A doc-form comment wins over a plain one. {"kind", "lines", "text", "file"}."""
+    from lantern import comments
+
+    s = ix.symbols[sid]
+    own = (s["file_id"], min([x for x in (s["start_line"], s["name_line"]) if x] or [0]), True)
+    found = []
+    for fid, line, is_own in [own] + [(f, ln, False) for f, ln in declaration_sites(ix).get(sid, [])]:
+        f = ix.files.get(fid)
+        if f is None or not line:
+            continue
+        if "_lines" not in f:
+            f["_lines"] = (f.get("text") or "").split("\n")
+        first = line if is_own else comments.declaration_start(f["_lines"], line, f["path"])
+        ev = comments.evidence(f["_lines"], first, f["path"])
+        if ev["kind"] != "none":
+            found.append(dict(ev, file=f["path"]))
+            if ev["kind"] == "doc-form":
+                return found[-1]
+    return found[0] if found else {"kind": "none", "lines": None, "text": None, "file": None}
+
+
 def is_test_path(path, s):
     return match_any(path, s["tests"])
+
+
+def test_pattern(path, s):
+    """The first [prepare] tests pattern that matches path, or None."""
+    from lantern.globs import compile_glob
+
+    return next((p for p in s["tests"] if compile_glob(p).match(path)), None)
 
 
 # A generated-file marker: a line of the first ten that starts (after comment markers) with a tool banner

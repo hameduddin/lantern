@@ -650,6 +650,7 @@ def order_regions(regs):
 
 
 def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
+    K.require_dir(knowledge, "lantern fill-regions")
     date = date or datetime.date.today().isoformat()
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]

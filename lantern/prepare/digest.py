@@ -200,12 +200,21 @@ def digest(ix, sk, ev, docs, hist, cases, binfo, st, cap, outdir):
         e["calls"].update(c["calls"])
         e["helpers"].update(c.get("calls_in_tests") or [])
         e["reach"].update(c["reaches_files"])
+    nocmd = set((binfo or {}).get("without_command") or [])
+
+    def why0(p, e):
+        if e["reach"] or e["calls"] or e["helpers"]:
+            return ""
+        if p in nocmd:
+            return (" (no compile command, so libclang did not parse it: build/build.json "
+                    "compile_commands.indexed_sources_without_command)")
+        return " (its cases call nothing the index resolves)"
     S.append(_sec("Tests (calls: functions outside test files called directly; through helpers: functions of the "
                   "test files, such as fixture methods; reach: files reached through both, virtual calls included)",
                   "tests/cases.jsonl, build/build.json",
                   [f"- {p}: {e['n']} cases; tags {', '.join(sorted(e['tags'])[:8]) or 'none'}; calls "
                    f"{len(e['calls'])} functions directly, {len(e['helpers'])} through helpers; reaches "
-                   f"{len(e['reach'])} files" for p, e in sorted(tf.items())]))
+                   f"{len(e['reach'])} files{why0(p, e)}" for p, e in sorted(tf.items())]))
     S.append(_sec("Change coupling (no mass commits) and test co-coverage", "evidence/coupling.jsonl, evidence/cocoverage.jsonl",
                   [f"- {e['a']} + {e['b']}: {e['commits']} commits, confidence {e['confidence']:.2f}"
                    for e in ev["coupling"][:40]]

@@ -2674,7 +2674,7 @@ def citation_resolver(C, sym_out, files_out, eqs, cases=(), docs=None, records=N
     """The shared resolver of lantern/citations.py over the page data (symbol ids are the page's)."""
     from lantern.citations import Resolver
 
-    syms = [(sid, s["q"], s["q"].replace(".", "::").split("::")[-1], files_out[s["f"]]["path"], s["d"])
+    syms = [(sid, s["q"], s["q"].replace(".", "::").split("::")[-1], files_out[s["f"]]["path"], s["d"], s.get("k"))
             for sid, s in sym_out.items()]
     documented = {sid for sid, s in sym_out.items() if s.get("p") or s.get("o")}
     labels = {k for k, v in eqs.items() if not v.get("missing")}

@@ -22,7 +22,7 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
-from lantern.citations import CIT, body_of, index_resolver, lines_outside
+from lantern.citations import CIT, body_of, case_of_key, index_case_rows, index_resolver, lines_outside
 from lantern.build import read_anchors
 from lantern import readability as R
 from lantern.config import resolve_config
@@ -36,6 +36,15 @@ LV2 = {"group", "loop", "check", "math"}
 
 def _h(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def code_lines(lines, a, b, path):
+    """Code lines of lines a..b (1-based) as the region rules count them: blank lines, comment-only lines (such as
+    equation tags), lone closing braces and namespace openers do not count."""
+    return sum(1 for x in lines[a - 1:b]
+               if x.strip() and not comment_only(x, path)
+               and not re.match(r"\s*(inline\s+)?namespace\b.*\{\s*$", x)
+               and not re.match(r"\s*[})\]]+[\s;,)]*$", x))
 
 
 FUNCTION_SECTIONS_OVER = 15  # step 11: functions over this many code lines need written sections
@@ -55,6 +64,7 @@ def _tex_labels(math_dir):
 
 
 def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
+    K.require_dir(knowledge_dir, "lantern check")
     cfg = resolve_config(config, repo=repo, knowledge=knowledge_dir)
     R.configure(cfg)  # [conventions], [math] and the comment types
     data = K.load(knowledge_dir)
@@ -172,6 +182,16 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
             err(f"file note {f} incomplete: missing {', '.join(miss)}" + STAMP_HINT * ("sha256" in miss))
         math_ok("file " + f, v.get("math"))
     gaps += ["indexed file without a note: " + f for f in sorted(set(indexed) - set(data.get("files", {})))]
+    cache = {}
+
+    def case_rows():
+        if "rows" not in cache:
+            from lantern.prepare.util import IndexView
+
+            ixv = IndexView(index)
+            cache["rows"] = index_case_rows(ixv, cfg)
+            ixv.db.close()
+        return cache["rows"]
     by_q = {}
     for r in symrows:
         by_q.setdefault(r[0], []).append(r)
@@ -182,8 +202,16 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
             cpath = at or (sorted(cites.cases[q])[0] if len(cites.cases[q]) == 1 else None)
             if cpath not in cites.cases[q]:
                 err(f"test case note {key}: name@path needed, the name is a case of several files")
-            elif not v.get("plain"):
+                continue
+            if not v.get("plain"):
                 err(f"test case note {key} incomplete: missing plain")
+            c = case_of_key(key, v, case_rows())  # its lines as tests/cases.jsonl gives them
+            ls = lines_of(cpath) or []
+            if c and v.get("sha256") and v["sha256"] not in {_h("\n".join(ls[c["line"] - 1:c["end_line"]])),
+                                                              _h("\n".join(ls[c["line"] - 1:c["end_line"]]) + "\n")}:
+                err(f"test case note {key}: sha256 does not match the case's lines ({cpath}:{c['line']}-{c['end_line']})")
+            elif c and not v.get("sha256"):
+                err(f"test case note {key} incomplete: missing sha256" + STAMP_HINT)
             continue
         if q not in names:
             err("symbol note matches no indexed symbol: " + key)
@@ -284,10 +312,7 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
             # section long enough to need groups
             # blank lines, lone closing braces and namespace openers (which fill-regions folds into the
             # neighbouring region) do not count either
-            code = sum(1 for x in flines[a - 1:b]
-                       if x.strip() and not comment_only(x, f)
-                       and not re.match(r"\s*(inline\s+)?namespace\b.*\{\s*$", x)
-                       and not re.match(r"\s*[})\]]+[\s;,)]*$", x))
+            code = code_lines(flines, a, b, f)
             # step 11: no level with a single child; a function over 15 code lines has sections; a shorter
             # function's region may stand alone; groups only in sections over about 8 code lines
             if k == "function" and not ks and code > FUNCTION_SECTIONS_OVER:

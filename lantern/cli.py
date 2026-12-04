@@ -42,9 +42,11 @@ def main(argv=None):
     p.add_argument("--added-edges", help="JSON rows {from, to} (paths or qualified names): the added edges of step 3")
     p.add_argument("--sections", help="JSON rows {doc, anchor, kind, no_code}: the section table of step 4b")
     p.add_argument("--seed", type=int, default=1, help="random seed of a sample (default 1)")
-    p.add_argument("--dir", help="roundtrip-sample: directory for goldfish.json and key.json")
+    p.add_argument("--dir", help="roundtrip-sample: directory for the goldfish-NNN.json batches and key.json")
+    p.add_argument("--goldfish-files", type=int, default=50, help="roundtrip-sample: files per goldfish batch (default 50)")
     p.add_argument("--key", help="roundtrip-score: key.json")
-    p.add_argument("--answers", help="the goldfish's answers, JSON {id: answer}")
+    p.add_argument("--answers", help="the goldfish's answers, JSON {id: answer}; roundtrip-score takes one file per "
+                   "goldfish batch, separated by commas")
     p.add_argument("--only", help="coverage: the files to check (JSON list or one path per line)")
     p.add_argument("--verified", help="audit-sample: verified notes (work/14-verify.json: rows with key)")
     p.add_argument("--verdicts", help="audit-score: JSON {note id: correct | error}")

@@ -167,7 +167,9 @@ Consequences, applied in the steps:
 
 Keys: knowledge refers to symbols by key or qualified name (`name@path` when the same name is defined in
 several files), never by line number alone. Overloads share one qualified name and one note, which
-describes the overload set. Never write a sha256 by hand: after writing notes, `lantern stamp --knowledge
+describes the overload set, also when its members sit in a header and a source file (key it by the name,
+in the file of the non-deleted definition; a method set needs no @path); functions declared `= delete`
+need no note. Never write a sha256 by hand: after writing notes, `lantern stamp --knowledge
 <dir> --repo <repo> --index <db>` writes the hash of every note that has none (and logs what it hashed);
 `lantern check` names the note and the missing field. When the code moves on: re-index, `lantern
 reanchor`, `lantern check`, and regenerate only what is stale (`prepare --since` lists steps 1 to 6 only
@@ -453,7 +455,11 @@ Reads: `concepts.json`, the signals, the inventory, the reference set of step 0.
    comments with paths, folders, modules and targets removed; it assigns each file to a group. Agreement
    with the elephant's assignment is at least 90 percent overall, and at least 75 percent for files
    whose folder does not match their group (both provisional). A description names no folder or
-   namespace, and at most three files or symbols.
+   namespace, and at most three files or symbols. `roundtrip-sample` writes the input in batches of
+   `--goldfish-files` (50) files, `goldfish-001.json` and on, each with all the groups: run one fresh
+   goldfish per batch (as many runs as batch files), then give all their answer files to
+   `roundtrip-score --answers a1.json,a2.json,...` (or merge them into one JSON object; file ids are unique
+   across batches).
 
 Reports (numbers recorded, departures explained, not gates):
 6. **Order.** Stages ordered consistently with signal A (a stage's code is reached in a run before the
@@ -514,13 +520,14 @@ check reports no file and no public symbol without a note, within the budget (se
 
 **Step 11. Code regions** (workers, parallel batches).
 Reads: the batch's pack, the file's notes, its statements from the index, for kernels (the functions
-`02-docs-map.md` and the equation tags tie to equations) the math notes' operation order. Does: the abstraction ladder (the function; sections that partition its body; groups
+`02-docs-map.md` and the equation tags tie to equations) the math notes' operation order. Does: the abstraction ladder (the function; sections that partition the whole function, starting at its first
+line, the signature included, as `lantern check` requires; groups
 only in sections over about 8 code lines; standard-form single lines; no level with a single child; a
 function of 15 code lines or fewer may be one region alone, a longer one needs sections; `lantern check`
 applies these rules); kernels
 follow the math's operation order and cite equations; then `lantern fill-regions` (a second run changes
 nothing). Comments extend the region they describe. Functions over 250 lines are listed in
-`11-regions.md`. Done when: every C++ line is in a region; every C and Python function has a function region; every function over 15 code lines has written notes on its function region and its sections.
+`11-regions.md`. Done when: every C++ line is in a region; every C and Python function has a function region; every function over 15 code lines has written notes on its function region and its sections. `lantern checks <package> coverage` checks this in its `regions` gate and lists each function that fails with file:line, its code lines and why.
 Regions that `fill-regions` generates for preambles, using-declarations, declaration groups and
 preprocessor lines need no written note; they are never counted by the checks, the coverage or the audit.
 

@@ -30,17 +30,22 @@ def body_of(text):
     return text.split("|")[0].strip()
 
 
+MEMBER_KINDS = ("method", "constructor", "destructor", "conversion", "method_template")  # one overload set per name
+
+
 class Resolver:
     def __init__(self, symbols, files, labels=(), concepts=(), layers=(), cases=(), docs=None, records=None,
                  commits=None, documented=None):
-        """symbols: [(id, qualified name, name, path, defined)]; files: {path: line count or None};
+        """symbols: [(id, qualified name, name, path, defined[, kind])]; files: {path: line count or None};
         cases: [(name, path)]; docs: {document path: set of anchors}, or None when unknown (then doc
         citations are not checked), likewise records (a set) and commits (a function hash -> bool);
         documented: the symbol ids a plain name may resolve to (None: all)."""
         self.sym = {}
         self.by_q, self.by_name, self.tails = {}, {}, {}
-        for sid, q, name, path, defined in symbols:
+        self.kind = {}
+        for sid, q, name, path, defined, *kind in symbols:
             self.sym[sid] = (q, name, path, bool(defined))
+            self.kind[sid] = kind[0] if kind else None
             self.by_q.setdefault(q, []).append(sid)
             if documented is None or sid in documented:
                 self.by_name.setdefault(name, []).append(sid)
@@ -66,9 +71,14 @@ class Resolver:
         return self.sym[sid][0]
 
     def _one_file(self, sids):
-        """The definitions among sids if they all sit in one file, else None."""
+        """The definitions among sids if they all sit in one file, or if they are one overload set of class
+        members (one qualified name, member kinds) spread over a header and a source file; else None."""
         defined = [s for s in sids if self.sym[s][3]] or list(sids)
-        return defined if len({self.sym[s][2] for s in defined}) == 1 else None
+        if len({self.sym[s][2] for s in defined}) == 1:
+            return defined
+        if len({self.sym[s][0] for s in sids}) == 1 and all(self.kind.get(s) in MEMBER_KINDS for s in sids):
+            return sorted(defined, key=lambda s: (self.sym[s][2], s))
+        return None
 
     def symbols(self, name):
         """Symbol ids a name names: qualified, name@path, or the end of exactly one qualified name."""
@@ -196,9 +206,9 @@ def repo_sources(repo, cfg):
     return docs, records, commits
 
 
-def index_cases(ix, cfg):
-    """[(name, path)] of the test cases in an index (lantern.prepare.util.IndexView), read the way lantern
-    prepare writes tests/cases.jsonl."""
+def index_case_rows(ix, cfg):
+    """The test cases of an index (lantern.prepare.util.IndexView) with their lines, read the way lantern
+    prepare writes tests/cases.jsonl: [{name, path, line, end_line, ...}]."""
     from lantern.prepare.testcases import cases_cpp, cases_python
     from lantern.prepare.util import is_test_path, settings
 
@@ -207,9 +217,22 @@ def index_cases(ix, cfg):
     for f in ix.files.values():
         if not is_test_path(f["path"], s):
             continue
-        cs = cases_python(ix, f) if f["language"] == "python" else cases_cpp(f, s["test_macros"])
-        out += [(c["name"], c["path"]) for c in cs]
-    return sorted(out)
+        out += cases_python(ix, f) if f["language"] == "python" else cases_cpp(f, s["test_macros"])
+    return sorted(out, key=lambda c: (c["name"], c["path"], c["line"]))
+
+
+def index_cases(ix, cfg):
+    """[(name, path)] of the test cases in an index, as in tests/cases.jsonl."""
+    return sorted((c["name"], c["path"]) for c in index_case_rows(ix, cfg))
+
+
+def case_of_key(key, entry, rows):
+    """The test case a symbol-note key names (name or name@path; entry's file breaks a tie), as its row of
+    tests/cases.jsonl (path, line, end_line), or None when it names no case or several."""
+    name, _, at = key.partition("@")
+    path = at or (entry or {}).get("file")
+    hits = [c for c in rows if c["name"] == name and (not path or c["path"] == path)]
+    return hits[0] if len(hits) == 1 else None
 
 
 def index_resolver(index_path, cfg, repo=None, labels=(), content=None):
@@ -217,7 +240,8 @@ def index_resolver(index_path, cfg, repo=None, labels=(), content=None):
     from lantern.prepare.util import IndexView
 
     ix = IndexView(index_path)
-    syms = [(sid, s["qualified_name"], s["name"], ix.sym_path(sid), s["is_defined"]) for sid, s in ix.symbols.items()]
+    syms = [(sid, s["qualified_name"], s["name"], ix.sym_path(sid), s["is_defined"], s["kind"])
+            for sid, s in ix.symbols.items()]
     files = {f["path"]: f["line_count"] for f in ix.files.values()}
     docs, records, commits = repo_sources(repo, cfg)
     content = content or {}

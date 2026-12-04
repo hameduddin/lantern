@@ -59,6 +59,9 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
 
     if os.path.abspath(index_path) == os.path.abspath(out_path):
         raise SystemExit("--out must differ from --index")
+    from lantern.knowledge import require_dir
+
+    require_dir(knowledge_dir, "lantern build-db")
     tmp = out_path + ".tmp"
     if os.path.exists(tmp):
         os.remove(tmp)
@@ -149,6 +152,19 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     by_q = defaultdict(list)
     for s in syms:
         by_q[s["qualified_name"]].append(s)
+    cache = {}
+
+    def case_rows():
+        if "rows" not in cache:
+            from lantern.citations import index_case_rows
+            from lantern.prepare.util import IndexView
+
+            ixv = IndexView(index_path)
+            cache["rows"] = index_case_rows(ixv, cfg)
+            ixv.db.close()
+        return cache["rows"]
+    from lantern.citations import case_of_key
+
     for key, e in (content.get("symbols") or {}).items():
         q, _, at = key.partition("@")
         cands = by_q.get(q, [])
@@ -162,6 +178,17 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
                 hashes.add(s["code_hash"])
             if s["start_line"] and s["end_line"]:
                 hashes |= set(line_hashes(lines_of[s["path"]], s["start_line"], s["end_line"]))
+        if not cands and e.get("sha256"):  # a test case's note: its lines as tests/cases.jsonl gives them
+            c = case_of_key(key, e, case_rows())
+            if c:
+                cl = lines_of.get(c["path"])
+                hashes = set(line_hashes(cl, c["line"], c["end_line"])) if cl else set()
+                stale = 1 if hashes and e["sha256"] not in hashes else 0
+                path = c["path"]
+                db.execute("INSERT INTO symbol_notes VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           (K.symbol_target(key, path), key, q, path, None, e.get("plain"),
+                            _j(e.get("math") or []), e.get("sha256"), stale, _item(e)))
+                continue
         stale = 1 if e.get("sha256") and cands and e["sha256"] not in hashes else 0
         path = at or e.get("file") or (cands[0]["path"] if cands else None)
         db.execute("INSERT INTO symbol_notes VALUES (?,?,?,?,?,?,?,?,?,?)",

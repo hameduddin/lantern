@@ -420,7 +420,14 @@ through that alignment; otherwise the exact text near the old place (inside the 
 range), then the same text with added comment-only lines (such as `[IM]` tags). Comment lines that
 end up between partition children go to the following child, so sections still tile their
 function. File and symbol notes (symbols need `--index`) get their hash refreshed when only comment
-lines were added. What cannot be re-attached is listed and left unchanged.
+lines were added. Line citations `[[path:a-b]]` in every knowledge file move with that alignment; a
+citation whose first or last line changed cannot move, is reported, and the note that holds it keeps its
+old hash (it stays stale). What cannot be re-attached is listed and left unchanged.
+
+Every command that takes `--knowledge` (`checks`, `packs`, `fill-regions`, `stamp`, `check`,
+`reanchor`, `build-db`) stops unless it is an existing directory holding knowledge files (`project.json`,
+`concepts.json`, `layers.json` or `files/`); `crosscheck` stops on knowledge without written text and
+`audit-sample` on knowledge without written notes, so a wrong path never reads as a pass.
 
 ## Input package (lantern prepare)
 
@@ -460,7 +467,10 @@ history is not followed. A build tree is only read, never configured.
 
 Scripts give evidence, the agent verifies: every choice `prepare`, `packs` and `checks` make for the agent
 names its rule and the file:line or ids it rests on. Declarations carry their comment evidence (`comment`:
-kind `doc-form`, `plain` or `none`, the comment's lines, its first line); the inventory gives the lines of
+kind `doc-form`, `plain` or `none`, the file and lines of the comment, its first line, taken from the
+declaration's first line or from the declaration elsewhere, such as a header prototype, that holds the
+doc comment); the inventory gives why each file got its class (`class_why`: the test pattern that matched,
+the generated marker, or neither) and the lines of
 each file's leading comment and the comments passed over (`comments_skipped`: licence notices,
 directives); mass commits carry `mass_why`; hubs list `used_by` and `uses`; document names and paths list
 where they are mentioned (`at`, doc:line); groups exempt from gate 3 carry the rule and their files; the
@@ -510,7 +520,7 @@ copied with the module's hash into `checks/checks.json` by `lantern prepare`. Ea
 | Check | Step | Inputs |
 | --- | --- | --- |
 | `concepts` | 6, gates 1 to 4 and the description rule of gate 5 | `--knowledge`, `--added-edges` (JSON rows {from, to}: paths or qualified names) |
-| `roundtrip-sample`, `roundtrip-score` | 6, gate 5 | `--knowledge --seed --dir`; then `--key <dir>/key.json --answers` (JSON {file id: group id}) |
+| `roundtrip-sample`, `roundtrip-score` | 6, gate 5 | `--knowledge --seed --dir [--goldfish-files 50]` (one `goldfish-NNN.json` per batch, the groups repeated in each; one goldfish per batch); then `--key <dir>/key.json --answers a1.json,a2.json,...` (JSON {file id: group id}, merged) |
 | `coverage` | 10 | `--knowledge`, `--only` (the files processed within the budget) |
 | `crosscheck` | 13 | `--knowledge`, `--sections` (JSON rows {doc, anchor, kind, no_code} of step 4b), `--added-edges` |
 | `audit-sample`, `audit-score` | 14 | `--knowledge --seed [--verified]` (a key that names no written note is an error); then `--sample <audit-sample result> --verdicts` (JSON {note id: correct or error}) and `--claims` (JSON {path: [{claim, stated}]}): it fails when a sampled id has no verdict, a verdict names an id outside the sample, fewer than the minimum are judged, or a two-sided file has no claims |
@@ -579,7 +589,13 @@ Where the instructions leave a formula open, the checks read it as follows:
   count, and each such field is listed as `plain_comment_not_counted` with its file:line and the comment's
   lines), macros used in another file; in Python module-level functions and classes and methods of
   public classes, without a leading underscore; entry points always; test files only their test cases,
-  keyed by the case name (`name` or `name@path`).
+  keyed by the case name (`name` or `name@path`). Functions are grouped by qualified name across files:
+  one note serves the overload set (listed under its non-deleted definition; `overload_sets_across_files`),
+  and functions declared `= delete` need none (`deleted_left_out`); a citation of a method set resolves
+  without `@path`. The `regions` gate applies step 11: a function of more than 15 code lines needs a
+  written function region with written sections; in C and Python every function needs a function region;
+  each miss is listed with file:line, its code lines and why. Test case notes take their lines from
+  tests/cases.jsonl (for `stamp`, staleness and the audit).
 - **Audit.** Written notes are file, symbol and region notes with text, generated regions left out; when
   any carries `provenance.verified` (or is in `--verified`), only those. `--verified` takes ids
   (`file:<path>`, `symbol:<qualified name>@<path>`, `region:<path>:<a>-<b>`) or the keys as written in
@@ -666,7 +682,7 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     section_dates = true                    # date sections by git blame
     mass_commit_files = 50                  # a mass commit touches more than min(this, max(20, the fraction
     mass_commit_fraction = 0.2              #   below x the tracked files)) files; summary.json states the limit
-    tests = ["test/**", "tests/**", "*_test.*", "test_*.*", ...]     # test files
+    tests = ["test/**", "tests/**", "**/testing/**", "*_test.*", "test_*.*", "*testutil*", "*test_helper*", ...]  # test files and their helpers
     test_macros = ["TEST_CASE", "TEST", "TEST_F", "BOOST_AUTO_TEST_CASE", ...]  # where a C/C++ case starts
     entry_points = []                       # qualified names of extra entry points (framework callbacks)
     runpath_depth = 4                       # call tree depth from each entry point

@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from lantern.prepare.util import (GENERATED_RULE, TYPE_KINDS, folder_of, is_function, is_generated, is_test_path,
+from lantern.prepare.util import (GENERATED_RULE, TYPE_KINDS, symbol_comment, test_pattern, folder_of, is_function, is_generated, is_test_path,
                                   tarjan, write_json, write_jsonl, write_text)
 
 
@@ -23,6 +23,16 @@ def leading_comment(text, path):
     from lantern.comments import leading_comment as lead
 
     return lead(text, path)
+
+
+def _class_why(f, g, s):
+    """Why the file got its class: the test pattern that matched, the generated marker, or neither."""
+    c = g.cls[f["id"]]
+    if c == "test":
+        return f"test: matches the [prepare] tests pattern {test_pattern(f['path'], s)!r}"
+    if c == "generated":
+        return "generated: " + g.generated_at.get(f["id"], "a generated-file marker")
+    return "code: no [prepare] tests pattern and no generated-file marker"
 
 
 def classify(path, text, s):
@@ -214,7 +224,7 @@ def build(out_dir, ix, g, s, build_info, log):
                     "folder": folder_of(f["path"]), "class": g.cls[f["id"]], "sha256": f["sha256"],
                     "symbols": len(ss), "functions": sum(1 for x in ss if is_function(x) and x["is_defined"]),
                     "types": sum(1 for x in ss if x["kind"] in TYPE_KINDS), "entry_point": f["path"] in ep_files,
-                    "targets": targets_of.get(f["path"], []), **_leading(f),
+                    "class_why": _class_why(f, g, s), "targets": targets_of.get(f["path"], []), **_leading(f),
                     **({"generated_marker": g.generated_at[f["id"]], "generated_rule": GENERATED_RULE}
                        if f["id"] in g.generated_at else {})})
     write_json(os.path.join(d, "inventory.json"), inv)
@@ -234,8 +244,8 @@ def build(out_dir, ix, g, s, build_info, log):
             if f["id"] not in flines:
                 flines[f["id"]] = (f["text"] or "").split("\n")
             # the comment is looked up at the declaration's first line (template and return-type lines included)
-            first = min([x for x in (sym["start_line"], sym["name_line"]) if x] or [0])
-            ev = comments.evidence(flines[f["id"]], first, f["path"])
+            # at the declaration's first line, or at the declaration elsewhere that holds the doc comment
+            ev = symbol_comment(ix, sid)
             decl.append({"path": f["path"], "line": sym["start_line"], "end_line": sym["end_line"], "comment": ev,
                          "kind": sym["kind"], "name": sym["qualified_name"], "key": sym["key"],
                          "defined": bool(sym["is_defined"]), "signature": sym["signature"], "doc": doc,
