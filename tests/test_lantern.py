@@ -295,6 +295,62 @@ class SampleIndex(unittest.TestCase):
                 self.assertEqual(a.read(), b.read())
         finally:
             shutil.rmtree(dest, ignore_errors=True)
+        self.exports_are_safe()
+
+    def exports_are_safe(self):
+        # a crafted page cannot make lantern extract write through a symbolic link or write an entry
+        # its manifest does not name; a name with quotes and markup is escaped in the page
+        import io
+        import zipfile
+        from lantern.export import ExportError, export_tags, extract, make_exports, read_exports
+
+        def page(entries, man_files):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("manifest-files.json", json.dumps({"files": man_files}))
+                for name, mode, data in entries:
+                    zi = zipfile.ZipInfo(name)
+                    zi.create_system = 3
+                    zi.external_attr = mode << 16
+                    z.writestr(zi, data)
+            p = os.path.join(self.tmp, "crafted.html")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(export_tags([{"kind": "files", "name": "x.zip", "data": buf.getvalue()}]))
+            return p
+
+        def sha(b):
+            return hashlib.sha256(b).hexdigest()
+
+        outside = tempfile.mkdtemp(prefix="lantern-outside-")
+        dest = tempfile.mkdtemp(prefix="lantern-extract-")
+        try:
+            link, evil = outside.encode(), b"pwned"
+            crafted = page([("files/a", 0o120777, link), ("files/a/x", 0o100644, evil)],
+                           [{"path": "a", "sha256": sha(link)}, {"path": "a/x", "sha256": sha(evil)}])
+            with self.assertRaises(ExportError) as cm:
+                extract(crafted, dest, log=lambda m: None)
+            self.assertIn("symbolic link", str(cm.exception))
+            self.assertEqual(os.listdir(outside), [])
+            # an entry the manifest does not name, and one whose hash differs, are not written
+            for man in ([], [{"path": "b", "sha256": sha(b"other")}]):
+                with self.assertRaises(ExportError):
+                    extract(page([("files/b", 0o100644, evil)], man), os.path.join(dest, "two"), log=lambda m: None)
+                self.assertFalse(os.path.exists(os.path.join(dest, "two", "files", "b")))
+            # quotes and markup in a name stay inside the attribute and come back unchanged
+            name = 'x"><' + '/script><script>alert(1)<' + '/script>.zip'
+            tags = export_tags([{"kind": "files", "name": name, "data": b"zz"}])
+            self.assertEqual(tags.count("<script"), 1)
+            p = os.path.join(self.tmp, "named.html")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(tags)
+            self.assertEqual(read_exports(p)[0]["name"], name)
+            # --snapshot takes the files only from the commit: without it, an error, not the working tree
+            with self.assertRaises(ExportError) as cm:
+                make_exports(self.kdb_path, ["files"], repo=outside, log=lambda m: None)
+            self.assertIn("--snapshot-worktree", str(cm.exception))
+        finally:
+            shutil.rmtree(outside, ignore_errors=True)
+            shutil.rmtree(dest, ignore_errors=True)
 
     def test_build_is_deterministic(self):
         # the same database gives a byte-identical page, with and without the exports

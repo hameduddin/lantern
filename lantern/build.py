@@ -2023,17 +2023,20 @@ class Builder:
 
 
 def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print,
-          exports=(), repo=None, max_mb=50):
+          exports=(), repo=None, max_mb=50, worktree=False):
     """Write the page for a knowledge database to out_path and return the data embedded in it.
     dot=False skips the diagrams (lists instead); render_math=False shows every equation as its
     LaTeX source. exports names what the page's Export menu offers (files, history, database;
     see export.py); repo is where the files and history come from (default: the root recorded
-    in the database). The page data itself reads only the database."""
+    in the database); worktree takes the files from the working tree instead of the commit. The
+    page data itself reads only the database."""
     from lantern.export import make_exports
 
-    xs = make_exports(db_path, exports, repo=repo, max_mb=max_mb, log=log)  # first: a cap stops the build early
     if cache_dir is None:
         cache_dir = os.path.join(os.path.dirname(os.path.abspath(out_path)), ".lantern-cache", "math")
+    # first, so that a missing commit or the size cap stops the build before any work
+    skip = [out_path, cache_dir, os.path.join(os.path.dirname(os.path.abspath(out_path)), ".lantern-cache")]
+    xs = make_exports(db_path, exports, repo=repo, max_mb=max_mb, worktree=worktree, skip=skip, log=log)
     data = page_data(db_path, cache_dir=cache_dir, dot=dot, texbin=texbin, render_math=render_math, log=log)
     page = render_page(data, xs)
     with open(out_path, "w", encoding="utf-8") as f:
