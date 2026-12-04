@@ -401,11 +401,24 @@ class SampleIndex(unittest.TestCase):
         _, html, _, _ = self.build_page("none.html", dot=False, render_math=False)
         self.assertNotIn('<script type="application/x-lantern-export"', html)
 
+    def test_code_tag_and_root_left_out(self):
+        from lantern.build import _drop_root, code_tag_re
+        self.assertEqual(code_tag_re().findall("x // [IM a.b:c-d] [EQ e]"), ["a.b:c-d"])
+        self.assertEqual(code_tag_re("EQ").findall("x // [IM a] [EQ e.f]"), ["e.f"])
+        d = {"text": "/r/x/a.cpp", "n": ["(lambda at /r/x/a.cpp:3)"], "k": {"v": "/r/x/b"}}
+        self.assertEqual(_drop_root(d, "/r/x/"), {"text": "/r/x/a.cpp", "n": ["(lambda at a.cpp:3)"], "k": {"v": "b"}})
+
     def test_build_page_without_tools(self):
         data, html, out, log = self.build_page("plain.html", dot=False, render_math=False)
         self.assertEqual(page_data(html)["project"]["commit"], self.head)
         self.assertNotIn("http://", html.replace("http://www.w3.org", ""))
         self.assertNotIn("https://", html)
+        # the absolute path of the checkout stays out of the page unless --keep-root asks for it
+        root = os.path.realpath(self.repo)
+        self.assertNotIn(root, html)
+        self.assertNotIn("root", page_data(html)["project"])
+        _, kept, _, _ = self.build_page("kept.html", dot=False, render_math=False, keep_root=True)
+        self.assertEqual(os.path.realpath(page_data(kept)["project"]["root"]), root)
         # the concept tree: three roots, files only in leaf concepts
         self.assertEqual(data["roots"], ["inputs", "system", "outputs"])
         self.assertEqual(data["concepts"]["system"]["children"], ["app", "geometry"])

@@ -209,9 +209,11 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
             pdf = cand if os.path.exists(cand) else None
     meta["pdf_url"] = "file://" + os.path.abspath(pdf) if pdf and os.path.exists(pdf) else ""
     tags = []
+    meta["code_tag"] = R.MATH["code_tag"]  # the page links the same comments
+    tag_re = B.code_tag_re(R.MATH["code_tag"])
     for path, text in [(p, r["text"]) for p, r in files.items()] + list(extra.items()):
         for n, line in enumerate((text or "").split("\n"), 1):
-            for lab in B.IM_TAG.findall(line):
+            for lab in tag_re.findall(line):
                 tags.append((lab, path, n))
     db.executemany("INSERT INTO im_tags VALUES (?,?,?)", tags)
 

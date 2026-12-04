@@ -2,7 +2,7 @@
 
 Input: a knowledge database (lantern build-db), which holds the index, the conceptual layers and
 plain explanations (the knowledge files), and the LaTeX notes whose equation labels the code cites
-as [IM label]. Nothing else is read. Output: one HTML file with inline CSS, JS and SVG.
+in a comment tag ([math] code_tag; [IM label] by default). Nothing else is read. Output: one HTML file with inline CSS, JS and SVG.
 
 Diagrams are laid out here with Graphviz 'dot'; equations are rendered here with latex and
 dvisvgm. Either tool may be missing: the page then lists nodes and links instead of drawing them,
@@ -29,7 +29,9 @@ LINK_KINDS = ("calls", "uses", "inherits", "overrides")
 UNPLACED = "_unplaced"
 UNLAYERED = "_unlayered"
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
-IM_TAG = re.compile(r"\[IM ([A-Za-z0-9_.:\-]+)\]")
+def code_tag_re(tag="IM"):
+    """The code comment that names the equation a line implements, [<tag> <label>] ([math] code_tag)."""
+    return re.compile(r"\[" + re.escape(tag) + r" ([A-Za-z0-9_.:\-]+)\]")
 BS = chr(92)
 
 
@@ -789,6 +791,9 @@ def wrap(text, width=24):
     if cur:
         lines.append(cur)
     return lines or [""]
+
+
+DOT_MAX_NODES = 600  # a view with more boxes is shown as a list: Graphviz would take minutes
 
 
 def run_dot(dot, src, engine=None, extra=()):
@@ -2192,14 +2197,40 @@ class Builder:
 # ---------------------------------------------------------------------------------------------
 
 
+def _drop_root(x, prefix, key=None):
+    """x with prefix removed from every string, except file texts (key "text")."""
+    if isinstance(x, str):
+        return x if key == "text" or prefix not in x else x.replace(prefix, "")
+    if isinstance(x, dict):
+        return {k: _drop_root(v, prefix, k) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_drop_root(v, prefix, key) for v in x]
+    return x
+
+
+def _math_count(math):
+    """The build log's line on equations: how many of those that should render did; sections and
+    labels missing from the notes are counted apart, not as failed renders."""
+    eqs = [e for e in math.values() if e.get("kind") == "equation" and not e.get("missing")]
+    secs = sum(1 for e in math.values() if e.get("kind") == "section")
+    missing = sum(1 for e in math.values() if e.get("missing"))
+    out = f"{sum(1 for e in eqs if e.get('img'))} of {len(eqs)} equations rendered"
+    if secs:
+        out += f", {secs} section labels"
+    if missing:
+        out += f", {missing} labels not in the notes"
+    return out
+
+
 def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print,
-          exports=(), repo=None, max_mb=50, worktree=False):
+          exports=(), repo=None, max_mb=50, worktree=False, keep_root=False):
     """Write the page for a knowledge database to out_path and return the data embedded in it.
     dot=False skips the diagrams (lists instead); render_math=False shows every equation as its
     LaTeX source. exports names what the page's Export menu offers (files, history, database;
     see export.py); repo is where the files and history come from (default: the root recorded
-    in the database); worktree takes the files from the working tree instead of the commit. The
-    page data itself reads only the database."""
+    in the database); worktree takes the files from the working tree instead of the commit;
+    keep_root keeps the absolute path of the indexed checkout in the page (left out by default).
+    The page data itself reads only the database."""
     from lantern.export import make_exports
 
     if cache_dir is None:
@@ -2208,12 +2239,18 @@ def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texb
     skip = [out_path, cache_dir, os.path.join(os.path.dirname(os.path.abspath(out_path)), ".lantern-cache")]
     xs = make_exports(db_path, exports, repo=repo, max_mb=max_mb, worktree=worktree, skip=skip, log=log)
     data = page_data(db_path, cache_dir=cache_dir, dot=dot, texbin=texbin, render_math=render_math, log=log)
+    if not keep_root:
+        # the builder's own folders: the root itself, and the root inside the indexer's names (a
+        # lambda's type is "(lambda at <root>/file:line)"); file texts stay exactly as indexed
+        root = data["project"].pop("root", None)
+        if root:
+            data = _drop_root(data, root.rstrip("/") + "/")
     page = render_page(data, xs)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(page)
     log(f"wrote {out_path} ({len(page) / 1e6:.1f} MB): {len(data['concepts'])} concepts, {len(data['layers'])} layers, "
         f"{len(data['layer_breaks'])} layer breaks, {len(data['files'])} files, {len(data['views'])} views, "
-        f"{sum(1 for e in data['math'].values() if e.get('img'))} of {len(data['math'])} equations rendered")
+        + _math_count(data["math"]))
     return data
 
 
@@ -2233,6 +2270,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     except sqlite3.OperationalError:
         raise SystemExit(f"{db_path} is not a knowledge database: run lantern build-db first")
     M = kdb.read_math(st.db())
+    code_tag = kdb.meta(st.db()).get("code_tag") or "IM"
     stored = kdb.read_extra(st.db())
     root = st.commit["root"]
     paths = {r["path"] for r in st.q("SELECT path FROM files WHERE commit_id=?", st.cid)}
@@ -2273,9 +2311,29 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     dot = None if dot is False else dot or shutil.which("dot") or next((p for p in ("/opt/homebrew/bin/dot", "/usr/local/bin/dot")
                                               if os.path.exists(p)), None)
     if dot:
-        log(f"laying out {len(views)} diagrams with {dot}")
+        # no layout for a view the page never draws: a leaf concept that is the only top concept
+        # (the page shows its files as a grid, e.g. "Other files" of a project without knowledge);
+        # and none for a view with more boxes than DOT_MAX_NODES, which the page shows as a list
+        # rather than wait minutes for Graphviz
+        def undrawn(k, v):
+            if k.startswith("c/") and k[2:] in C.concepts:
+                c = C.concepts[k[2:]]
+                if not c["children"] and c["parent"] is None and len(C.roots) == 1:
+                    return "grid"
+            return "big" if len(v.get("nodes") or []) > DOT_MAX_NODES else None
+        skipped = {k: undrawn(k, v) for k, v in views.items()}
+        skipped = {k: why for k, why in skipped.items() if why}
+        for k, why in skipped.items():
+            views[k].pop("packs", None)
+            if why == "big":
+                views[k]["big"] = len(views[k]["nodes"])
+        big = sorted(k for k, why in skipped.items() if why == "big")
+        if big:
+            warn(f"{len(big)} views have more than {DOT_MAX_NODES} boxes and are shown as lists, e.g. {big[0] or '(top)'}")
+        todo = {k: v for k, v in views.items() if k not in skipped}
+        log(f"laying out {len(todo)} diagrams with {dot}")
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-            res = dict(zip(views, ex.map(lambda v: run_dot_view(dot, v), views.values())))
+            res = dict(zip(todo, ex.map(lambda v: run_dot_view(dot, v), todo.values())))
         bad = 0
         for k, (svg, err) in res.items():
             if svg and views[k].get("packs"):
@@ -2306,10 +2364,11 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
             anchor_by_sym[(a["file"] if a["file"] not in ("", "-") else None, s)].append(a["label"])
     for e in C.symbols.values():
         labels.update(e.get("math") or [])
+    tag_re = code_tag_re(code_tag)
     for f in B.files:
-        labels.update(IM_TAG.findall(f["text"]))
+        labels.update(tag_re.findall(f["text"]))
     for t in extra.values():
-        labels.update(IM_TAG.findall(t or ""))
+        labels.update(tag_re.findall(t or ""))
 
     # ---- symbols
     sym_out = {}
@@ -2480,7 +2539,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
                     "root": root, "commit": m["commit"], "branch": m["branch"], "dirty": m["dirty"],
                     "indexed_at": m["indexed_at"], "indexer": m["indexer"]},
         "concepts": C.concepts, "roots": C.roots, "flows": C.flows, "files": files_out, "symbols": sym_out,
-        "views": views, "math": eqs, "pdf": pdf_url, "warnings": warnings,
+        "views": views, "math": eqs, "pdf": pdf_url, "warnings": warnings, "code_tag": code_tag,
         "layers": C.layers, "layer_order": getattr(C, "layer_order", []),
         "layer_breaks": getattr(B, "breaks", []),
         "ext_use": {p: u for p, u in getattr(B, "ext_use", {}).items()},

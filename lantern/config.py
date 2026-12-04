@@ -55,7 +55,7 @@ class Config:
     comments: dict = field(default_factory=dict)  # comment types added or overridden (lantern/comments.py)
     comment_labels: dict = field(default_factory=dict)  # comment labels added: label -> meaning
     # [math]: the LaTeX conventions of the project's math notes
-    math: dict = field(default_factory=dict)  # file_macro, map_macro, code_macro, skip_files, prefer_paths
+    math: dict = field(default_factory=dict)  # file_macro, map_macro, code_macro, code_tag, skip_files, prefer_paths
     # [prepare]: settings of lantern prepare (defaults in lantern/prepare/util.py DEFAULTS)
     prepare: dict = field(default_factory=dict)
     source: str = ""  # file the config came from

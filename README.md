@@ -14,7 +14,7 @@ the stages, what comes out), "Architecture" stacks the code in layers from the p
 down to the outside libraries, with the dependency arrows that go the wrong way drawn in red. The concepts, the
 plain-language explanations and the flows between parts come from the knowledge files, kept in the
 project's own repository (`docs/lantern`, below), which are Lantern's format for conceptual layers. The math comes from LaTeX
-notes whose equation labels the code cites as `[IM label]`.
+notes whose equation labels the code cites in a comment tag, `[IM label]` by default (`[math] code_tag`).
 
 It is meant as an audit tool as much as a guide. The deepest level is always the actual file, every
 line in order, as it was at the indexed commit (the hash is shown). Everything Lantern adds (notes,
@@ -45,6 +45,7 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
                      --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
     lantern build    --db <name.lantern.sqlite> --out <page.html> [--cache <dir>] [--dot <path>] [--texbin <dir>]
                      [--snapshot | --snapshot-worktree] [--snapshot-git] [--embed-db] [--snapshot-max-mb N] [--repo <repo>]
+                     [--keep-root]
     lantern extract  <page.html> <outdir>                       # writes out what the page embeds
     lantern check    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--math <repo>/docs/math]
     lantern reanchor --knowledge <repo>/docs/lantern --repo <repo> [--index <name.index.sqlite>] [--rev <git rev>] [--dry-run]
@@ -134,7 +135,11 @@ node is installed, run the page script against a minimal fake DOM over every rou
 ## The page
 
 One self-contained HTML file (no network, no CDN). The diagrams are laid out by Graphviz at build
-time; the script draws text, cards and the code on top.
+time; the script draws text, cards and the code on top. Views the page never draws get no layout
+(a leaf concept that is the only top concept is shown as a grid of its files), and a view with more
+than 600 boxes is shown as a list instead of a drawing, since Graphviz would take minutes on it.
+The build log counts the equations that should render and how many did; section labels and labels
+missing from the notes are counted apart.
 
 * **Two layouts of the same page.** "Panes | Canvas" in the top bar (key `V`) switches between
   them; the choice is kept in the browser and the hash routes are the same in both.
@@ -163,7 +168,9 @@ time; the script draws text, cards and the code on top.
 * **Data.** The page's content comes only from the knowledge database given with `--db` (a unit
   test builds the page with the knowledge directory and the index database moved away). Besides
   it, `build` reads and writes the equation cache, and reads the repository only for the
-  exports above (`--snapshot`, `--snapshot-worktree`, `--snapshot-git`).
+  exports above (`--snapshot`, `--snapshot-worktree`, `--snapshot-git`). The absolute path of the
+  indexed checkout is left out of the page, since it names the builder's folders; `--keep-root`
+  keeps it for local use, and only then does a file offer "Open the working copy".
 * **Settings** (the gear in the top bar, kept in the browser). Colours: light, dark or follow the
   system; dark mode has its own value for every colour token, the diagrams included, and printing
   is always light. Text size: smaller, default, larger or largest, a share of the browser's own
@@ -608,6 +615,7 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     anchors_file = "anchors.tsv"            # label, symbols, file, note per line
     skip_files = ["macros.tex"]             # .tex files that hold no notes
     prefer_paths = []                       # when a file section's path matches several files, these first
+    code_tag = "IM"                         # [IM label] in a code comment names the equation the line implements
 
     [prepare]                               # lantern prepare (defaults in lantern/prepare/util.py DEFAULTS)
     documents = ["*.md", "*.rst", "*.tex", "README", "README.txt", ...]  # files read as documents (no other *.txt)

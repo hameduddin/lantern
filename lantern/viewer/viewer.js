@@ -15,6 +15,13 @@
     if (SYMS_BY_FILE[s.f]) SYMS_BY_FILE[s.f].push(s);
   });
   var SINGLE_ROOT = D.roots.length === 1 ? D.roots[0] : null;
+  // the code comment that names the equation a line implements: [<tag> <label>] ([math] code_tag)
+  var CODE_TAG = String(D.code_tag || "IM");
+  function tagOf(label) { return "[" + CODE_TAG + " " + label + "]"; }
+  function tagRe(escaped) {
+    var t = (escaped ? esc(CODE_TAG) : CODE_TAG).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp("\\[" + t + " ([A-Za-z0-9_.:\\-]+)\\]", "g");
+  }
   D.layers = D.layers || {};
   D.layer_order = D.layer_order || [];
   D.layer_breaks = D.layer_breaks || [];
@@ -362,7 +369,7 @@
     Object.keys(D.math || {}).forEach(function (l) {
       var e = D.math[l];
       if (!e || e.missing || e.kind !== "equation") return;
-      add({ n: eqName(l), kind: "eq", kl: "Equation", loc: "[IM " + l + "]", txt: "In the notes: " + (e.section || e.tex_file || l) + ".", key: "eq:" + l, stage: "", layer: "", folder: "", path: "~" + l });
+      add({ n: eqName(l), kind: "eq", kl: "Equation", loc: tagOf(l), txt: "In the notes: " + (e.section || e.tex_file || l) + ".", key: "eq:" + l, stage: "", layer: "", folder: "", path: "~" + l });
     });
     Object.keys(D.glossary || {}).forEach(function (id) {
       var gx = D.glossary[id];
@@ -1137,7 +1144,7 @@
   function cssq(s) { return String(s).replace(/["\\]/g, "\\$&"); }
 
   // ------------------------------------------------------------------ math
-  // an equation as a card; its [IM label] shows on hover, or always with "show labels"
+  // an equation as a card; its code tag ([IM label]) shows on hover, or always with "show labels"
   function pdfLink(e) {
     if (!D.pdf) return "";
     var frag = e.dest ? "#nameddest=" + e.dest : (e.page ? "#page=" + e.page : "");
@@ -1146,8 +1153,8 @@
   }
   function eqBlock(label, focus) {
     var e = D.math[label];
-    var iml = '<span class="iml">[IM ' + esc(label) + "]</span>";
-    if (!e || e.missing) return '<div class="eq" title="[IM ' + esc(label) + ']"><div class="eqh"><b>[IM ' + esc(label) + ']</b></div><p class="muted small">' +
+    var iml = '<span class="iml">' + esc(tagOf(label)) + "</span>";
+    if (!e || e.missing) return '<div class="eq" title="' + esc(tagOf(label)) + '"><div class="eqh"><b>' + esc(tagOf(label)) + '</b></div><p class="muted small">' +
       (e ? "This label is not in the notes." : "No notes were given to this build.") + "</p></div>";
     var head = '<div class="eqh"><span>' + (e.number && e.kind === "equation" ? "<b>(" + esc(e.number) + ")</b> " : "") +
       esc(eqName(e.target || label)) + "</span>" + (D.pdf ? "<span>" + pdfLink(e) + "</span>" : "") + "</div>";
@@ -1271,7 +1278,7 @@
     if (secs.length) {
       h += '<p class="small secs">In the notes: ' + secs.map(function (l) {
         var e = D.math[l], name = (e.number ? e.number + " " : "") + (e.section || l), p = pdfLink(e);
-        var t = '<span class="secn" title="[IM ' + esc(l) + ']">' + esc(name) + '<span class="iml"> [IM ' + esc(l) + "]</span></span>";
+        var t = '<span class="secn" title="' + esc(tagOf(l)) + '">' + esc(name) + '<span class="iml"> ' + esc(tagOf(l)) + "</span></span>";
         return p ? p.replace(/>PDF[^<]*</, ">" + t + "<") : t;
       }).join("; ") + "</p>";
     }
@@ -1333,7 +1340,8 @@
       ", indexed " + when(p.indexed_at) + ".</p>";
   }
   // a local link to the working copy only when the indexed checkout is a lasting place (never a
-  // temporary or scratch folder)
+  // temporary or scratch folder). The page carries the checkout's path only when built with
+  // --keep-root (the path names the builder's folders, so a published page leaves it out).
   function workingCopy(f) {
     var root = String(D.project.root || "");
     if (!root || /(^|\/)(tmp|private\/tmp|var\/folders|scratchpad)(\/|$)/.test(root)) return null;
@@ -1438,8 +1446,9 @@
   }
   function rawLinks(f) {
     var wc = workingCopy(f);
-    if (!wc && !f.modified) return "";
-    return '<h3>The file itself</h3><p class="small">' + (wc ? '<a href="' + esc(wc) + '" target="_blank">Open the working copy</a> ' : "") +
+    var noRoot = !D.project.root ? '<span class="muted">A link to the working copy needs a page built with <code>--keep-root</code>.</span> ' : "";
+    if (!wc && !f.modified && !noRoot) return "";
+    return '<h3>The file itself</h3><p class="small">' + (wc ? '<a href="' + esc(wc) + '" target="_blank">Open the working copy</a> ' : noRoot) +
       (f.modified ? '<span class="stale">the indexed text differed from the commit</span>' : "") + "</p>";
   }
   function symbolPanel(s) {
@@ -1761,8 +1770,10 @@
         '<button type="button" class="ib" data-zoom="1.25" aria-label="Zoom in" title="Zoom in (+). Zooming into a box opens it.">+</button></div>';
       h += '<div class="diagram' + (showCode ? "" : " hidecode") + '"><div class="zoomer">' + vsvg(view) + '<div class="labels" aria-hidden="true"></div></div></div>';
     } else {
-      h += '<div class="nolay">Graphviz was not available when this page was built, so this level is a list. ' +
-        "Install it (<code>brew install graphviz</code>) and build again to get the diagram.</div>";
+      h += view.big
+        ? '<div class="nolay">This level has ' + view.big + " boxes, too many to draw, so it is a list.</div>"
+        : '<div class="nolay">Graphviz was not available when this page was built, so this level is a list. ' +
+          "Install it (<code>brew install graphviz</code>) and build again to get the diagram.</div>";
       h += '<div class="cards">' + nodes.map(function (n) {
         return '<a class="card" href="' + esc(n.href) + '"><b>' + esc(n.label) + '</b><span class="small muted">' + esc(n.sub || "") +
           '</span><span class="small">' + esc(n.tip || "") + "</span></a>";
@@ -2204,11 +2215,11 @@
     return "plain";
   }
   function imLinks(escaped) {
-    return escaped.replace(/\[IM ([A-Za-z0-9_.:\-]+)\]/g, function (m, l) {
+    return escaped.replace(tagRe(true), function (m, l) {
       return '<a class="im" data-eq="' + l + '">' + m + "</a>";
     });
   }
-  // one line to HTML: syntax colours, links on symbol occurrences, [IM label] links in comments
+  // one line to HTML: syntax colours, links on symbol occurrences, code tags ([IM label]) linked in comments
   // the math symbol of an identifier at text[i:] (symbol_math of the file), as its index, or -1: the
   // whole identifier as written (opt.tol needs the "opt." before tol), or the last part of a qualified one
   function smAt(f, w, text, i) {
@@ -2481,7 +2492,7 @@
     var s = x.p ? richSplit(x.p, x.gl) : { first: "", rest: "" };
     return (x.t ? '<a class="mt" href="' + esc(x.href || "#") + '" data-lk="' + esc(x.k || "") + '">' + esc(flat(x.t)) + "</a>" : "") +
       (s.first ? " " + s.first : "") + (s.rest ? '<span class="nrest"> ' + s.rest + "</span>" : "") + staleTag(x) +
-      (x.m && x.m.length ? '<span class="nim"> ' + x.m.map(function (l) { return '<a class="im" data-eq="' + esc(l) + '">[IM ' + esc(l) + "]</a>"; }).join(" ") + "</span>" : "");
+      (x.m && x.m.length ? '<span class="nim"> ' + x.m.map(function (l) { return '<a class="im" data-eq="' + esc(l) + '">' + esc(tagOf(l)) + "</a>"; }).join(" ") + "</span>" : "");
   }
   function noteHtml(x, i) {
     return '<div class="mn' + (x.auto ? " auto" : "") + '" data-i="' + i + '">' + noteInner(x) + "</div>";
@@ -2583,7 +2594,7 @@
     });
     return best;
   }
-  // the [IM label] of each equation: on hover only, or always
+  // the code tag of each equation: on hover only, or always
   function setLabels(on) {
     SET.imlabels = on;
     savePrefs();
@@ -2676,7 +2687,7 @@
       "The links that leave a level are listed under its diagram (Used by, Uses).</p>" +
       "<h3>Code</h3><p>The margin holds the explanation of each definition and the written notes on line ranges, each at the height of its first line. Hover a note or a line to mark the lines it covers. " +
       "Long notes show three lines; hover one to read it all. A note with no room beside its lines appears when you hover those lines. " +
-      "<kbd>A</kbd> or the Annotations switch shows or hides all notes. A comment like [IM label] links to the equation it implements.</p>" +
+      "<kbd>A</kbd> or the Annotations switch shows or hides all notes. A comment like " + esc(tagOf("label")) + " links to the equation it implements.</p>" +
       "<h3>Layouts</h3><p><b>Panes</b> shows the outline, the view and this explanation side by side. <b>Canvas</b> gives the diagram the whole window; <b>Details</b> or <kbd>i</kbd> slides this explanation in from the right. <kbd>V</kbd> switches between them.</p>" +
       "<h3>Keys</h3><p><kbd>Esc</kbd> goes up one level, <kbd>/</kbd> jumps to search, <kbd>O</kbd> shows or hides the outline, <kbd>]</kbd> shows or hides this pane, <kbd>A</kbd> shows or hides the notes. The browser's Back and Forward work.</p>" +
       "<h3>Math</h3><p>Equations come from the notes that state the math the code implements; <i>open in the PDF</i> jumps to an equation in the notes.</p>" +
@@ -3826,7 +3837,7 @@
     if (r.t === "symbol") return "s:" + r.id;
     return "top";
   }
-  // where the lines carrying a [IM label] comment are, by label (built once)
+  // where the lines carrying a code tag comment are, by label (built once)
   var IMLINES = null;
   function imLines(label) {
     if (!IMLINES) {
@@ -3834,7 +3845,7 @@
       D.files.forEach(function (f) {
         if (f.text == null) return;
         f.text.split("\n").forEach(function (t, i) {
-          var re = /\[IM ([A-Za-z0-9_.:\-]+)\]/g, m;
+          var re = tagRe(false), m;
           while ((m = re.exec(t))) (IMLINES[m[1]] = IMLINES[m[1]] || []).push([f.path, i + 1]);
         });
       });
