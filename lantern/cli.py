@@ -37,6 +37,7 @@ def main(argv=None):
     p.add_argument("--pdf", help="the notes PDF to link to (default: <math>/implemented_math.pdf when present)")
     p.add_argument("--out", required=True, help="knowledge database to write")
     p.add_argument("--commit", help="commit hash prefix to take from the index (default: the latest indexed)")
+    p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
 
     p = sub.add_parser("build", help="write one self-contained HTML file from a knowledge database")
     p.add_argument("--db", required=True, help="knowledge database (lantern build-db)")
@@ -44,7 +45,11 @@ def main(argv=None):
     p.add_argument("--cache", help="cache directory for rendered equations (default: .lantern-cache/math next to --out)")
     p.add_argument("--dot", help="Graphviz dot binary (default: dot on PATH, then /opt/homebrew/bin/dot)")
     p.add_argument("--texbin", default="/Library/TeX/texbin", help="directory searched first for latex and dvisvgm")
-    p.add_argument("--snapshot", action="store_true", help="embed the source files at the commit (Export files)")
+    p.add_argument("--snapshot", action="store_true", help="embed the source files at the commit (Export files); "
+                   "the repository must hold the commit")
+    p.add_argument("--snapshot-worktree", action="store_true",
+                   help="embed the working tree instead (the files git does not ignore, or every file without git; "
+                   "never the page, the databases or the cache)")
     p.add_argument("--snapshot-git", action="store_true", help="embed a git bundle of the commit and its history (Export with history)")
     p.add_argument("--embed-db", action="store_true", help="embed the knowledge database (Export knowledge database)")
     p.add_argument("--snapshot-max-mb", type=float, default=50, help="largest the embedded exports may be together (default 50)")
@@ -67,12 +72,14 @@ def main(argv=None):
     p.add_argument("--index", required=True)
     p.add_argument("--repo", required=True)
     p.add_argument("--math", help="directory with anchors.tsv")
+    p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
 
     p = sub.add_parser("fill-regions", help="give every uncovered line of every indexed C++ file an auto region")
     p.add_argument("--knowledge", required=True)
     p.add_argument("--index", required=True)
     p.add_argument("--repo", required=True)
     p.add_argument("--dry-run", action="store_true", help="measure only; write nothing")
+    p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
 
     p = sub.add_parser("info", help="print counts for an index")
     p.add_argument("--db", required=True)
@@ -108,7 +115,7 @@ def main(argv=None):
             if d and not os.path.isdir(d):
                 sys.exit(f"no such directory: {d}")
         build_db(a.index, a.knowledge, a.out, math_dir=a.math, pdf=a.pdf, commit=a.commit,
-                 log=lambda m: print(m, flush=True))
+                 log=lambda m: print(m, flush=True), config=a.config)
         return 0
     if a.cmd == "build":
         from lantern.build import build
@@ -117,10 +124,13 @@ def main(argv=None):
             sys.exit(f"no such database: {a.db}")
         from lantern.export import ExportError
 
-        kinds = [k for k, on in (("files", a.snapshot), ("history", a.snapshot_git), ("database", a.embed_db)) if on]
+        if a.snapshot and a.snapshot_worktree:
+            sys.exit("lantern build: --snapshot and --snapshot-worktree both ask for the files; give one")
+        kinds = [k for k, on in (("files", a.snapshot or a.snapshot_worktree), ("history", a.snapshot_git),
+                                 ("database", a.embed_db)) if on]
         try:
             build(a.db, a.out, cache_dir=a.cache, dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True),
-                  exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb)
+                  exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb, worktree=a.snapshot_worktree)
         except ExportError as e:
             sys.exit(f"lantern build: {e}")
         return 0
@@ -141,12 +151,12 @@ def main(argv=None):
     if a.cmd == "check":
         from lantern.check import check
 
-        errors = check(a.knowledge, a.index, a.repo, a.math, log=lambda m: print(m, flush=True))
+        errors = check(a.knowledge, a.index, a.repo, a.math, log=lambda m: print(m, flush=True), config=a.config)
         return 1 if errors else 0
     if a.cmd == "fill-regions":
         from lantern.fill import run as fill_run
 
-        fill_run(a.knowledge, a.index, a.repo, write=not a.dry_run, log=lambda m: print(m, flush=True))
+        fill_run(a.knowledge, a.index, a.repo, write=not a.dry_run, log=lambda m: print(m, flush=True), config=a.config)
         return 0
     if a.cmd == "info":
         from lantern.index import connect

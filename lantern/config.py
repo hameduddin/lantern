@@ -108,6 +108,22 @@ def config_near(path):
     return Config()
 
 
+def resolve_config(config=None, repo=None, knowledge=None):
+    """The one lookup every command uses: --config when given, else the repository's lantern.toml
+    (<repo>/lantern.toml, <repo>/docs/lantern/lantern.toml), else the knowledge directory's, else the
+    defaults."""
+    if config:
+        if not os.path.exists(config):
+            raise SystemExit(f"config file not found: {config}")
+        return load_config(repo or os.path.dirname(os.path.abspath(config)), config)
+    for d in (repo, knowledge):
+        if d and os.path.isdir(d):
+            for p in (os.path.join(d, "lantern.toml"), os.path.join(d, "docs", "lantern", "lantern.toml")):
+                if os.path.exists(p):
+                    return load_config(repo or d, p)
+    return Config()
+
+
 def load_config(repo, config_path=None, compdb=None):
     cfg = Config(name=os.path.basename(os.path.abspath(repo)))
     path = config_path or next((p for p in (os.path.join(repo, "lantern.toml"),

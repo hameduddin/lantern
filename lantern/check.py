@@ -23,6 +23,8 @@ import sqlite3
 
 from lantern import knowledge as K
 from lantern.build import read_anchors
+from lantern import readability as R
+from lantern.config import resolve_config
 from lantern.readability import check_folders, check_glossary, load_folders, load_glossary
 from lantern.reanchor import comment_only
 
@@ -35,7 +37,8 @@ def _h(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
 
-def check(knowledge_dir, index, repo, math_dir=None, log=print):
+def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
+    R.configure(resolve_config(config, repo=repo, knowledge=knowledge_dir))  # [conventions] and [math]
     data = K.load(knowledge_dir)
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
@@ -43,7 +46,7 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print):
     symrows = con.execute("SELECT s.qualified_name, f.path, s.start_line, s.end_line, s.code_hash FROM symbols s "
                           "JOIN files f ON f.id=s.file_id WHERE s.commit_id=?", (cid,)).fetchall()
     names = {r[0] for r in symrows}
-    anchors = read_anchors(os.path.join(math_dir, "anchors.tsv")) if math_dir else []
+    anchors = read_anchors(os.path.join(math_dir, R.MATH["anchors_file"])) if math_dir else []
     labels = {a["label"] for a in anchors}
     errors, gaps = [], []
     err = errors.append

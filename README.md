@@ -380,7 +380,9 @@ history is not followed. A build tree is only read, never configured.
 
 ## Configuration: lantern.toml
 
-Read from `--config`, else `<repo>/lantern.toml`, else `<repo>/docs/lantern/lantern.toml`, else defaults. Every key is optional.
+Read from `--config`, else `<repo>/lantern.toml`, else `<repo>/docs/lantern/lantern.toml`, else the knowledge
+directory's `lantern.toml`, else defaults. Every command that reads it (`index`, `prepare`, `build-db`, `check`,
+`fill-regions`) takes `--config` and uses this one lookup. Every key is optional.
 
     [project]
     name = "vesuvius"                       # default: the directory name

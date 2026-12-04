@@ -30,7 +30,7 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
-from lantern.config import config_near
+from lantern.config import resolve_config
 
 VERSION = "1"
 GEN = "lantern fill-regions"
@@ -215,21 +215,23 @@ def project_namespace(con, cid):
     total = con.execute("SELECT COUNT(*) FROM symbols WHERE commit_id=? AND kind!='namespace'", (cid,)).fetchone()[0]
     best, n = "", 0
     for ns in tops:
-        c = con.execute("SELECT COUNT(*) FROM symbols WHERE commit_id=? AND kind!='namespace' AND qualified_name LIKE ?",
-                        (cid, ns + "::%")).fetchone()[0]
+        pre = ns + "::"  # exact, case-sensitive prefix (LIKE would treat _ as a wildcard and ignore case)
+        c = con.execute("SELECT COUNT(*) FROM symbols WHERE commit_id=? AND kind!='namespace' "
+                        "AND substr(qualified_name, 1, ?) = ?", (cid, len(pre), pre)).fetchone()[0]
         if c > n:
             best, n = ns, c
     return best + "::" if total and n * 2 >= total else ""
 
 
 def project_header_test(paths):
-    """A test for <include> paths that name one of the project's own files (by path suffix)."""
+    """A test for <include> paths that name one of the project's own files: a path suffix of at least two
+    parts (dir/file.h), so a bare <config.h> of some library is not taken for the project's own."""
     suffixes = set()
     for p in paths:
         parts = p.split("/")
-        for i in range(len(parts)):
+        for i in range(len(parts) - 1):
             suffixes.add("/".join(parts[i:]))
-    return lambda h: h in suffixes and h not in C_HEADERS
+    return lambda h: "/" in h and h in suffixes
 
 
 def runs_for(ctx, unc, cov):
@@ -349,10 +351,10 @@ def preamble_note(ctx, a, b):
                 else:
                     project += 1
                 continue
-            if ctx.is_project_header(h):
+            lib = next((n for pat, n in ctx.libs if re.match(pat, h)), None)  # named libraries first
+            if not lib and ctx.is_project_header(h):
                 project += 1
                 continue
-            lib = next((n for pat, n in ctx.libs if re.match(pat, h)), None)
             if lib:
                 if lib not in libs:
                     libs.append(lib)
@@ -667,12 +669,12 @@ def order_regions(regs):
     return out
 
 
-def run(knowledge, index, repo, write=True, date=None, log=print):
+def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     date = date or datetime.date.today().isoformat()
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     paths = [r[0] for r in con.execute("SELECT path FROM files WHERE commit_id=? AND language='cpp' ORDER BY path", (cid,))]
-    cfg = config_near(repo)
+    cfg = resolve_config(config, repo=repo, knowledge=knowledge)
     libs = [(pat, name) for name, pat in cfg.libraries.items()] + LIBS
     ns_prefix = project_namespace(con, cid)
     all_paths = [r[0] for r in con.execute("SELECT path FROM files WHERE commit_id=?", (cid,))]

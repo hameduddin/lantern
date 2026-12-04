@@ -15,7 +15,7 @@ from collections import defaultdict
 
 from lantern import knowledge as K
 from lantern import readability as R
-from lantern.config import config_near
+from lantern.config import resolve_config
 
 SCHEMA = os.path.join(os.path.dirname(__file__), "knowledge_schema.sql")
 FUNCTION_KINDS = ("function", "method", "constructor", "destructor")
@@ -53,13 +53,12 @@ def _keep_one_commit(db, commit):
     return row[0]
 
 
-def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commit=None, log=print):
+def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commit=None, log=print, config=None):
     """Write the knowledge database to out_path. Returns counts per table."""
     from lantern import build as B  # the math readers and the link resolver live with the renderer
 
     if os.path.abspath(index_path) == os.path.abspath(out_path):
         raise SystemExit("--out must differ from --index")
-    R.configure(config_near(knowledge_dir))  # the project's [conventions] and [math], else the defaults
     tmp = out_path + ".tmp"
     if os.path.exists(tmp):
         os.remove(tmp)
@@ -75,6 +74,7 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     content = K.load(knowledge_dir)
     root = db.execute("SELECT p.root FROM commits c JOIN projects p ON p.id=c.project_id WHERE c.id=?",
                       (cid,)).fetchone()[0]
+    R.configure(resolve_config(config, repo=root, knowledge=knowledge_dir))  # [conventions] and [math]
     files = {r["path"]: r for r in db.execute("SELECT id, path, sha256, text FROM files WHERE commit_id=?", (cid,))}
     lines_of = {p: r["text"].split("\n") for p, r in files.items()}
     meta = {"format": str(K.FORMAT), "built_at": _now(), "knowledge_dir": os.path.abspath(knowledge_dir),
