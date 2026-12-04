@@ -14,7 +14,8 @@ Order of work (owner, 2026-12-03): finish Lantern's page first; then build `lant
 then run these instructions end to end on a few small public repositories (a few thousand to
 about 20,000 lines, well documented; small to keep the cost low), before Sofia Flow. For one or two
 of them, hand-label the groups first and score the agent's concept tree against them with MoJoFM,
-a2a and the adjusted Rand index together, and against the folder and cluster baselines
+a2a and the adjusted Rand index together, and against the folder and cluster baselines; then drop
+one input at a time (documents, folders, run order) and see how the scores move
 (docs/research.md).
 
 ## 0. Assumption for this version
@@ -157,7 +158,7 @@ It reads the repository and the configuration, and writes one input package: a d
 | --- | --- |
 | `index.sqlite` | the index database (files, symbols, calls, includes, uses, statements) |
 | `skeleton/` | inventory, declarations per file, run paths from every entry point, dependency matrices and cycles, types crossing modules, where inputs are read, outlines of long functions |
-| `build/` | targets and their sources, generated files and their generators |
+| `build/` | targets and their sources, tests and their targets (from the CMake File API and CTest metadata where available), generated files and their generators |
 | `docs/` | document sections, equation labels with their text, symbol tables, tags per line, the written record's ids and what each names |
 | `tests/` | test cases with names and tags, what each calls, reference files used |
 | `evidence/` | graph clusters, change coupling, test co-coverage, centrality ranking, duplicate and near-duplicate code |
@@ -167,7 +168,8 @@ It reads the repository and the configuration, and writes one input package: a d
 | `estimate.json` | items, tokens and cost per step |
 | `checks/` | the validators the later steps run (concept tests, claim checks against the index) |
 
-With `--since`, only what changed since the earlier package is recomputed, and `MANIFEST.json`
+With `--since`, only what changed since the earlier package is recomputed (changes propagated
+through the dependency graph to the items that depend on them), and `MANIFEST.json`
 lists the stale items and the steps to rerun. Work is sharded by module and runs in parallel, so a
 project of several hundred thousand lines is prepared in minutes, not hours. Until Lantern has the
 command, the agent writes the missing parts as scripts in `work/scripts/` behind one entry point
@@ -312,6 +314,11 @@ numbers.
    yours. Compare the two (adjusted Rand index over the file assignment, and matching of stage
    lists). Differences are resolved by the evidence and the decisions are recorded.
 
+
+**Revising the concepts after step 6.** Changes to the tree are proposed by the failing checks
+(a file the round trip put elsewhere, a group below the cohesion floor, a flow without traffic),
+and each is made only with evidence from the index or the documents, recorded in `05-concepts.md`;
+never a free rewrite of the tree.
 
 **Step 7. Layers and folders.**
 Reads: `02-deps.md`, `00-facts.md` (stated dependency rules), `concepts.json`. Does: collapse
