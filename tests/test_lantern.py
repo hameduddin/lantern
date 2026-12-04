@@ -892,6 +892,9 @@ class MathBreaks(unittest.TestCase):
         def texs(tex):
             return [x[2] for x in split_pieces("equation", tex)]
 
+        def texs_env(env, tex):
+            return [x[2] for x in split_pieces(env, tex)]
+
         # the three strengths: relation, binary plus or minus, comma and quad
         self.assertEqual(kinds(r"\alpha_{ab}+\beta_{cd}=x_{1}\le y_{2}"), ["first", "bin", "rel", "rel"])
         self.assertEqual(kinds(r"g_{ij}(x)=u_{1},u_{2},\dots,u_{n}"), ["first", "rel", "comma", "comma", "comma"])
@@ -924,9 +927,25 @@ class MathBreaks(unittest.TestCase):
         self.assertEqual(texs(r"\begin{cases}a=b,&x>0\\c+d,&\text{else}\end{cases}+y_{1}"),
                          [r"\begin{cases}a=b,&x>0\\c+d,&\text{else}\end{cases}", "+y_{1}"])
         self.assertIsNone(split_pieces("equation", r"\begin{pmatrix}a&b\\c&d\end{pmatrix}"))
+        # only a bare | opens or closes an absolute value; a sized delimiter (\right|, \Big|) takes
+        # its bar, and norms, \lvert...\rvert and \langle...\rangle are pairs never broken inside
+        self.assertEqual(texs(r"\left| u_{long} \right| + |a - b| = c"), [r"\left| u_{long} \right|", "+ |a - b|", "= c"])
+        self.assertEqual(texs(r"G_{long}(x) = f \Big|_{0}^{1} + |a - b| + c"),
+                         [r"G_{long}(x)", r"= f \Big|_{0}^{1}", "+ |a - b|", "+ c"])
+        self.assertEqual(texs(r"F_{longer} = \Big[ g + h \Big] + c"), ["F_{longer}", r"= \Big[ g + h \Big]", "+ c"])
+        for t in (r"\|u - v\|", r"\lvert u - v \rvert", r"\lVert u - v \rVert", r"\langle u + v, w \rangle"):
+            self.assertEqual(texs(t + r" \le \epsilon_{long}")[0], t)
+        # an unmatched bar (an evaluation bar) keeps the line whole
+        self.assertIsNone(split_pieces("equation", r"F_{long}(x) = f|_{0}^{1} + g"))
+        # := and ::= are one relation
+        self.assertEqual(texs(r"\mathcal{L}(u, v) := \int u + v"), [r"\mathcal{L}(u, v)", r":= \int u", "+ v"])
+        self.assertEqual(texs(r"\mathcal{L}(u, v) ::= w")[1], "::= w")
         # a sign before a number stays, and so does the relation after a short left side
         self.assertEqual(texs(r"x_{longname}+n-1=q"), ["x_{longname}", "+n-1", "=q"])
         self.assertIsNone(split_pieces("equation", r"i=lo"))
+        # a line break's star and spacing belong to the break
+        self.assertEqual(texs_env("gather", r"a_{long} = b + c \\[1ex] d_{long} = e - f \\* g_{long} = h"),
+                         ["a_{long} = b", "+ c", "d_{long} = e", "- f", "g_{long} = h"])
         # a gathered block line by line, cases inside it whole
         self.assertEqual(kinds(r"\begin{gathered}\text{side}=\begin{cases}a,&b\\c,&d\end{cases},\\ e_{long}+f\end{gathered}"),
                          ["first", "rel", "line", "bin"])

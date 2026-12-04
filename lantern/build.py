@@ -382,15 +382,21 @@ REL_CMDS = {"le", "ge", "leq", "geq", "leqslant", "geqslant", "ne", "neq", "appr
             "preceq", "succeq", "perp", "parallel", "coloneqq", "eqqcolon", "lesssim", "gtrsim", "triangleq"}
 RELATION = re.compile(r"(?<![\\a-zA-Z])(=|<|>)|\\(" + "|".join(sorted(REL_CMDS, key=len, reverse=True)) + r")(?![a-zA-Z])")
 BIN_CMDS = {"pm", "mp"}
-OPEN_CMDS = {"left", "begin", "bigl", "Bigl", "biggl", "Biggl"}
-CLOSE_CMDS = {"right", "end", "bigr", "Bigr", "biggr", "Biggr"}
+OPEN_CMDS = {"left", "begin", "bigl", "Bigl", "biggl", "Biggl", "lvert", "lVert", "langle", "lceil", "lfloor"}
+CLOSE_CMDS = {"right", "end", "bigr", "Bigr", "biggr", "Biggr", "rvert", "rVert", "rangle", "rceil", "rfloor"}
+# sizing commands take the delimiter after them (\right| closes, it does not open an absolute value)
+SIZE_CMDS = {"left", "right", "middle", "big", "Big", "bigg", "Bigg", "bigl", "Bigl", "biggl", "Biggl",
+             "bigr", "Bigr", "biggr", "Biggr", "bigm", "Bigm", "biggm", "Biggm"}
+DELIM = re.compile(r"\s*(\\[a-zA-Z]+|\\.|[^\s\\])")
 SEP_EM = {"quad": 1.0, "qquad": 2.0}
 
 
 def split_pieces(env, body):
     r"""Where a display equation may break: the body cut into pieces at its top level, never inside
     braces (so never inside a fraction, a sub- or superscript or a \text), brackets, \left...\right
-    pairs, absolute values or environments (cases, matrix, ...). Three strengths of break, in the order
+    and \bigl...\bigr pairs, absolute values (only a bare | opens or closes one; \right| and \Big|
+    take their bar), norms (\| or \Vert), \lvert...\rvert, \langle...\rangle or environments (cases,
+    matrix, ...). A line with an unmatched bar (an evaluation bar) stays whole; := is one relation. Three strengths of break, in the order
     the page uses them: before each relation (=, \le, \to, ...; kind rel), before each binary plus or
     minus (bin; a sign before a number, as in n-1, stays), and after each comma or at a \quad or \qquad
     (comma, or sep with the gap before it). A sep separates equations: every quad, and a comma or
@@ -459,7 +465,9 @@ def _top_lines(body):
         if body.startswith("\\\\", i) and depth == 0:
             lines.append("".join(cur))
             cur = []
-            i += 2
+            # a starred break and the spacing after it (\\*, \\[2pt]) belong to the break
+            m = re.match(r"\*?\s*(\[[^\]]*\])?", body[i + 2:])
+            i += 2 + m.end()
             continue
         m = re.match(r"\\(begin|end)\b", body[i:])
         if m:
@@ -478,7 +486,7 @@ def _top_lines(body):
 def _line_pieces(body):
     """One line of a display equation cut at its break points (see split_pieces); None when unbalanced."""
     pieces, cur, kind, gap = [], [], "first", 0.0
-    depth, bars, i, n = 0, False, 0, len(body)
+    depth, bars, norms, i, n = 0, False, False, 0, len(body)
     clause = []  # the text since the last comma, semicolon or quad: is the clause an equation?
 
     def cut(next_kind, next_gap=0.0):
@@ -508,11 +516,19 @@ def _line_pieces(body):
 
     while i < n:
         c = body[i]
-        top = depth == 0 and not bars
+        top = depth == 0 and not bars and not norms
         if c == "\\":
             m = re.match(r"\\([a-zA-Z]+)", body[i:])
             word = m.group(1) if m else body[i + 1:i + 2]
             tok = body[i:i + (len(word) + 1 if m else 2)]
+            if m and word in SIZE_CMDS:
+                d = DELIM.match(body, i + len(tok))
+                if d:
+                    tok = body[i:d.end()]
+                    # \big, \Big, ... are neither opening nor closing: their bracket says which
+                    if word not in OPEN_CMDS and word not in CLOSE_CMDS:
+                        depth += 1 if d.group(1) in ("(", "[", "\\{", "\\langle", "\\lvert", "\\lVert", "\\lceil", "\\lfloor") else \
+                            -1 if d.group(1) in (")", "]", "\\}", "\\rangle", "\\rvert", "\\rVert", "\\rceil", "\\rfloor") else 0
             if m and word in OPEN_CMDS:
                 depth += 1
             elif m and word in CLOSE_CMDS:
@@ -521,6 +537,10 @@ def _line_pieces(body):
                 depth += 1
             elif not m and word == "}":
                 depth -= 1
+            elif (not m and word == "|") or (m and word == "Vert"):
+                norms = not norms  # a norm, \| ... \|, is never broken inside
+            elif m and word == "vert" and depth == 0:
+                bars = not bars
             elif m and top and word in SEP_EM:
                 # after a label ending in a colon (lambda = 0:) the quad keeps the label with its
                 # equation (lab, the weakest break); otherwise it separates equations
@@ -543,7 +563,14 @@ def _line_pieces(body):
         elif c == "|" and depth == 0:
             bars = not bars
         elif top and c in "=<>" and operand_before() and not short_lhs():
-            cut("rel")
+            # := and ::= are one relation: the colons go with the sign
+            t = "".join(cur)
+            col = re.search(r":+\s*$", t) if c == "=" else None
+            cur = list(t[:col.start()]) if col else cur
+            if not col or operand_before():
+                cut("rel")
+            if col:
+                cur.append(t[col.start():])
         elif top and c in "+-" and operand_before() and not re.match(r"[->]|\s*\d", body[i + 1:i + 4]):
             # (a sign before a number, as in n-1, stays with what precedes it)
             cut("bin")
@@ -564,8 +591,8 @@ def _line_pieces(body):
         i += 1
     cut("end")
     pieces = [p for p in pieces if p[2] not in (",", ".", ";")]
-    if not pieces or depth != 0:
-        return None
+    if not pieces or depth != 0 or bars or norms:
+        return None  # unbalanced, or an unmatched | (an evaluation bar): kept whole
     pieces[0][0] = "first"
     pieces[0][1] = 0.0
     return [tuple(p) for p in pieces]
