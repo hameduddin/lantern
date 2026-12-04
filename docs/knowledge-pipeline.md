@@ -151,6 +151,29 @@ The owner means quick probes of one function, not regression suites. Determinist
 - In the viewer: "Try it" on a function opens the generated snippet in the sheet; run through the
   local helper; the output is logged as an event so the assistant sees it too.
 
+## Math hook: LaTeX and SymPy (owner, 2026-12-03; plan)
+
+vesuvius already has the pieces: docs/math/*.tex with labels, docs/math/sympy/*.py whose checks
+name the [IM label]s they cover, and run_all.py. To hook them in:
+1. Results per label: each check records (label, pass/fail, what was checked, residual, time,
+   sha256 of the .tex equation, the sympy script and the tagged code lines) in a JSON file
+   written by run_all.py. Lantern imports it into the knowledge database.
+2. Status badge on every equation in the viewer: checked by SymPy, numerically checked against
+   the code, not checked, failed, or stale (the equation, script or code changed since the run).
+   A coverage list of unchecked labels ranks what to check next.
+3. Notes against check: parse the equation as written in the .tex (sympy's LaTeX parser with the
+   lark backend, macros from macros.tex expanded first) and compare it with the expression the
+   script derives, so a transcription error between notes and check is caught. Only where the
+   notation parses; elsewhere the script states the expression by hand, as now.
+4. Code against math: lambdify the checked expression and compare with the code's operator at
+   seeded random points (the equation tests in the Tests section).
+5. Derivation steps: a multi-step derivation in the notes gets step labels; each step is one
+   sympy assertion (the difference of consecutive forms simplifies to zero), so a failure points
+   at the step.
+6. In the viewer: "Check this" on an equation opens its script in the sheet and runs it through
+   the local helper; the live assistant may draft a new sympy check, but only sympy's result is
+   trusted, never the LLM's algebra.
+
 ## Appendix: the prompts used for vesuvius (first drafts of the skills)
 
 These were run as one-off agents on 2026-12-03. Paths refer to that session's scratch folders.
