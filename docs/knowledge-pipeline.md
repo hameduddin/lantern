@@ -178,12 +178,31 @@ name the [IM label]s they cover, and run_all.py. To hook them in:
    notation parses; elsewhere the script states the expression by hand, as now.
 4. Code against math: lambdify the checked expression and compare with the code's operator at
    seeded random points (the equation tests in the Tests section).
+   Tried 2026-12-03 with sympy 1.14 and lark 1.3.1: `-i \omega + i k_x U` parses but i is a
+   plain symbol; `\frac{1-\beta}{Wi}` reads Wi as W*i; `\frac{d^2}{dy^2} u` fails (no
+   derivative operators). So a preprocessing map built from macros.tex comes first: \Wi, \Rey and
+   similar to single symbols, \ii to the imaginary unit, \D and d^k/dy^k to sympy derivatives.
 5. Derivation steps: a multi-step derivation in the notes gets step labels; each step is one
    sympy assertion (the difference of consecutive forms simplifies to zero), so a failure points
    at the step.
 6. In the viewer: "Check this" on an equation opens its script in the sheet and runs it through
    the local helper; the live assistant may draft a new sympy check, but only sympy's result is
    trusted, never the LLM's algebra.
+
+## What must exist now (hooks), so all of the above stays an extension, not a rewrite
+
+Owner decision (2026-12-03): do not build the items above yet; make sure the structure allows them.
+1. Stable ids for every target (symbol key, file path, folder, concept, layer, region, statement,
+   IM label, test case), used everywhere: knowledge files, both databases, the HTML, the log.
+2. A generic facts table in the knowledge database: (target id, kind, payload JSON, source,
+   produced at, sha256 of inputs). SymPy results, coverage, micro test outputs, review findings
+   and future kinds go here without schema changes.
+3. A per-project plugin (module_of, facts, and later recipes for micro tests and the LaTeX macro
+   map).
+4. In the page: a registry for sheet tabs, for actions on a target ("Try it", "Check this",
+   "Test this" shown disabled until the helper exists) and for badges computed from facts.
+5. The interaction log with stable ids and the LANTERN_LOG_ENDPOINT hook.
+6. The renderer reads only the knowledge database and is independent of the window shell.
 
 ## Appendix: the prompts used for vesuvius (first drafts of the skills)
 
