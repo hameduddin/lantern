@@ -125,8 +125,9 @@ try {
     if (!html2(els.view) || !els.crumbs.innerHTML || !els.panel.innerHTML) cvEmpty.push(r);
   }
   visit("#c/" + Object.keys(D.concepts)[0]);
-  key("i"); const opened = body.classList.contains("sheet");
-  key("Escape"); checks.canvasSheet = opened && !body.classList.contains("sheet");
+  // Details (i) opens the lookup pane on the current place; Esc closes it
+  key("i"); const opened = body.classList.contains("lkopen") && !els.lookup.hidden;
+  key("Escape"); checks.canvasDetails = opened && !body.classList.contains("lkopen") && els.lookup.hidden;
   key("v"); checks.panesBack = !body.classList.contains("canvas");
 } catch (e) { errors.push("canvas: " + (e.stack || e).toString().split("\n").slice(0, 4).join(" | ")); }
 empty.push(...cvEmpty.map((r) => "canvas " + r));

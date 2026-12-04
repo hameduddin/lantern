@@ -242,11 +242,17 @@ def read_tex(math_dir):
     return out
 
 
-def _tex_doc(macros, bodies):
-    pages = "\n\\newpage\n".join(f"\\begin{{{env}*}}\n{body}\n\\end{{{env}*}}" for env, body in bodies)
-    return ("\\documentclass[11pt]{article}\n"
+# Equations are set at 10 pt, so that the page can size them in em of the text around them (10 pt of
+# TeX is one em, times EQ_SCALE in the viewer). Inline math ("$" as the environment) goes through the
+# preview package, which puts the baseline at y = 0 of the SVG, so its depth is known.
+def _tex_doc(macros, bodies, inline=False):
+    def page(env, body):
+        return f"${body}$" if env == "$" else f"\\begin{{{env}*}}\n{body}\n\\end{{{env}*}}"
+    pages = "\n\\newpage\n".join(page(env, body) for env, body in bodies)
+    return ("\\documentclass[10pt]{article}\n"
             "\\usepackage[paperwidth=60cm,paperheight=80cm,margin=1cm]{geometry}\n"
             "\\usepackage[T1]{fontenc}\n\\usepackage{amsmath,amssymb,bm,booktabs,array}\n"
+            + ("\\usepackage[active,tightpage,textmath]{preview}\n" if inline else "")
             + macros + "\n\\pagestyle{empty}\n\\begin{document}\n" + pages + "\n\\end{document}\n")
 
 
@@ -266,21 +272,22 @@ class MathRenderer:
             os.makedirs(cache_dir, exist_ok=True)
 
     def key(self, env, body):
-        return sha256_text("v2\n" + self.macros + "\n" + env + "\n" + body)
+        return sha256_text("v3\n" + self.macros + "\n" + env + "\n" + body)
 
     def _run(self, bodies, workdir):
         """Render a batch in one latex run; a list of svg text (or None for all on failure)."""
         for n in os.listdir(workdir):
             os.remove(os.path.join(workdir, n))
+        inline = any(env == "$" for env, _ in bodies)
         with open(os.path.join(workdir, "eq.tex"), "w", encoding="utf-8") as f:
-            f.write(_tex_doc(self.macros, bodies))
+            f.write(_tex_doc(self.macros, bodies, inline))
         try:
             r = subprocess.run([self.latex, "-interaction=nonstopmode", "-halt-on-error", "eq.tex"], cwd=workdir,
                                env=self.env, capture_output=True, timeout=300)
             if r.returncode != 0 or not os.path.exists(os.path.join(workdir, "eq.dvi")):
                 return [None] * len(bodies)
-            r = subprocess.run([self.dvisvgm, "--no-fonts", "--optimize", "--precision=2", "--exact-bbox", "--page=1-", "-o", "eq-%4p.svg",
-                                "eq.dvi"], cwd=workdir, env=self.env, capture_output=True, timeout=300)
+            r = subprocess.run([self.dvisvgm, "--no-fonts", "--optimize", "--precision=2", "--exact-bbox"] + (["-b", "preview"] if inline else [])
+                               + ["--page=1-", "-o", "eq-%4p.svg", "eq.dvi"], cwd=workdir, env=self.env, capture_output=True, timeout=300)
         except (OSError, subprocess.SubprocessError):
             return [None] * len(bodies)
         svgs = sorted(n for n in os.listdir(workdir) if n.startswith("eq-") and n.endswith(".svg"))
@@ -305,7 +312,17 @@ class MathRenderer:
                 out[lab] = None
             else:
                 todo[lab] = (env, body, k)
+        # labels with the same source share one rendering, so the page does not depend on which of
+        # them was rendered in which batch
+        same = {}
+        for lab in sorted(todo):
+            same.setdefault(todo[lab][2], []).append(lab)
+        dup = {lab: labs[0] for labs in same.values() for lab in labs[1:]}
+        for lab in dup:
+            del todo[lab]
         if not todo:
+            for lab, first in dup.items():
+                out[lab] = out.get(first)
             return out
         if not (self.latex and self.dvisvgm):
             self.log("latex or dvisvgm not found: equations are shown as LaTeX source")
@@ -330,6 +347,8 @@ class MathRenderer:
                         f.write(svg)
         if failed:
             self.log(f"{failed} equations did not render; the page shows their LaTeX source")
+        for lab, first in dup.items():
+            out[lab] = out.get(first)
         return out
 
 
@@ -337,6 +356,65 @@ def _svg_size(svg):
     w = re.search(r"<svg[^>]*?\swidth=['\"]([\d.]+)pt['\"]", svg)
     h = re.search(r"<svg[^>]*?\sheight=['\"]([\d.]+)pt['\"]", svg)
     return (float(w.group(1)) if w else None), (float(h.group(1)) if h else None)
+
+
+def _svg_viewbox(svg):
+    m = re.search(r"<svg[^>]*?\sviewBox=['\"]([-\d.\s]+)['\"]", svg)
+    return [float(x) for x in m.group(1).split()] if m else None
+
+
+def _svg_uri(svg):
+    svg = re.sub(r"<g id='page\d+'>", "<g>", svg)
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode()
+
+
+RELATION = re.compile(r"(?<![\\a-zA-Z])(=|<|>)|\\(le|ge|leq|geq|ne|neq|approx|sim|simeq|equiv|to|in|propto)(?![a-zA-Z])")
+
+
+def split_display(env, body):
+    """The body of a display equation broken into stacked lines at its top-level separators (\\qquad,
+    \\quad, a comma between two relations), as a gathered block; None when there is nothing to break.
+    Environments that already have several lines are left alone."""
+    if env not in ("equation", "displaymath") or "\\\\" in body:
+        return None
+    pieces, cur, depth, i, n = [], [], 0, 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "\\":
+            m = re.match(r"\\([a-zA-Z]+)", body[i:])
+            word = m.group(1) if m else body[i:i + 2]
+            if m and word in ("left", "begin"):
+                depth += 1
+            elif m and word in ("right", "end"):
+                depth -= 1
+            if depth == 0 and m and word in ("quad", "qquad"):
+                pieces.append("".join(cur))
+                cur = []
+                i += len(word) + 1
+                continue
+            tok = body[i:i + (len(word) + 1 if m else 2)]
+            cur.append(tok)
+            i += len(tok)
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            left, right = "".join(cur), body[i + 1:]
+            nxt = re.split(r",|\\q?quad(?![a-zA-Z])", right, maxsplit=1)[0]
+            if RELATION.search(left) and RELATION.search(nxt):
+                pieces.append(left + ",")
+                cur = []
+                i += 1
+                continue
+        cur.append(c)
+        i += 1
+    pieces.append("".join(cur))
+    pieces = [p.strip() for p in pieces if p.strip() and p.strip() not in (",", ".")]
+    if len(pieces) < 2:
+        return None
+    return "\\begin{gathered}\n" + " \\\\\n".join(pieces) + "\n\\end{gathered}"
 
 
 def _subst_refs(body, aux):
@@ -374,14 +452,38 @@ def build_math(math, labels, cache_dir, texbin, log, render=True):
             if t["kind"] == "equation":
                 rec["tex"] = _subst_refs(t["body"], aux)
                 todo[lab] = (t["env"], rec["tex"])
+                stacked = split_display(t["env"], rec["tex"])
+                if stacked:
+                    todo[lab + "\n2"] = (t["env"], stacked)
         eqs[lab] = rec
     rendered = MathRenderer(macros, cache_dir, texbin, log).render(todo) if todo and render else {}
-    for lab, svg in rendered.items():
+    for key, svg in rendered.items():
         if svg:
+            lab, alt = key.split("\n")[0], key.endswith("\n2")
             w, h = _svg_size(svg)
-            eqs[lab]["img"] = "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode()
-            eqs[lab]["w"], eqs[lab]["h"] = w, h
+            eqs[lab]["img2" if alt else "img"] = _svg_uri(svg)
+            eqs[lab]["w2" if alt else "w"] = w
+            if not alt:
+                eqs[lab]["h"] = h
+    for rec in eqs.values():
+        if "img2" in rec and "img" not in rec:
+            del rec["img2"], rec["w2"]
     return eqs
+
+
+def build_inline_math(texs, macros, cache_dir, texbin, log, render=True):
+    """Inline math (a LaTeX string each) as SVG data URIs with their size in pt: {tex: {img, w, h, d}},
+    d the depth below the baseline. Strings that do not render are left out (the page shows the source)."""
+    texs = sorted({t for t in texs if t and t.strip()})
+    if not texs or not render:
+        return {}
+    rendered = MathRenderer(macros, cache_dir, texbin, log).render({t: ("$", t) for t in texs})
+    out = {}
+    for t, svg in rendered.items():
+        vb = _svg_viewbox(svg) if svg else None
+        if vb:
+            out[t] = {"img": _svg_uri(svg), "w": round(vb[2], 3), "h": round(vb[3], 3), "d": round(max(0.0, vb[1] + vb[3]), 3)}
+    return out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1429,6 +1531,10 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
             rec["stale"] = 1
         files_out.append(rec)
 
+    rd = read_readability(st.db())
+    for g in rd["glossary"].values():
+        if g.get("m"):
+            labels.add(g["m"])
     eqs = build_math(M, labels, cache_dir, texbin, log, render_math) if M["present"] else {}
     pdf_url = M["pdf_url"]
     missing = [k for k, e in eqs.items() if e.get("missing")]
@@ -1461,6 +1567,12 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
             sym_out[sid]["nest"] = d
 
     xref, mentions = resolve_refs(C, B, sym_out, files_out, eqs, warn)
+    attach_readability(rd, C, sym_out, files_out, ref_resolver(C, B, sym_out, files_out, eqs))
+    # inline math: the math symbols of code identifiers and $...$ spans of the written text
+    inline = [m["tex"] for ms in rd["symmath"].values() for m in ms]
+    for _, t in texts_of(C, files_out, sym_out):
+        inline += INLINE_MATH.findall(t or "")
+    imath = build_inline_math(inline, M["macros"], cache_dir, texbin, log, render_math) if M["present"] else {}
 
     m = st.meta()
     data = {
@@ -1473,9 +1585,78 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         "layer_breaks": getattr(B, "breaks", []),
         "ext_use": {p: u for p, u in getattr(B, "ext_use", {}).items()},
         "xref": xref, "mentions": mentions, "facts": dict(C.facts),
+        "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
     }
     st.close()
     return data
+
+
+def read_readability(db):
+    """The readability data of build-db: glossary terms, where they occur in the written text, the math
+    symbol of code identifiers and the boilerplate spans. Empty when the database predates them."""
+    out = {"glossary": {}, "gm": defaultdict(dict), "symmath": defaultdict(list), "boiler": defaultdict(list)}
+
+    def rows(sql):
+        try:
+            return db.execute(sql).fetchall()
+        except sqlite3.OperationalError:
+            return []
+    for tid, term, aliases, plain, label, symbol in rows("SELECT id, term, aliases, plain, math_label, symbol FROM glossary ORDER BY seq"):
+        g = {"t": term, "p": plain}
+        al = [a[0] for a in json.loads(aliases or "[]") if a and a[0] != term]
+        if al:
+            g["a"] = al
+        if label:
+            g["m"] = label
+        if symbol:
+            g["s"] = symbol
+        out["glossary"][tid] = g
+    for target, field, off, ln, tid in rows("SELECT target, field, offset_utf16, length_utf16, term_id FROM glossary_matches "
+                                            "ORDER BY target, field, offset_utf16"):
+        out["gm"][target].setdefault(field, []).append([off, ln, tid])
+    for path, ident, short, math, meaning, label, role, found in rows(
+            "SELECT path, identifier, short, math, meaning, label, role, found FROM symbol_math_by_identifier "
+            "WHERE found IN ('exact', 'member', 'companion') ORDER BY path, identifier"):
+        out["symmath"][path].append({"i": ident, "s": short, "tex": math, "mean": meaning or "", "m": label or "", "role": role})
+    for path, a, b, kind, count in rows("SELECT path, start_line, end_line, kind, count FROM boilerplate ORDER BY path, start_line"):
+        out["boiler"][path].append([a, b, kind, count])
+    return out
+
+
+def attach_readability(rd, C, sym_out, files_out, resolve):
+    """Glossary occurrences onto the items whose text holds them (field -> [[offset, length, term id]]),
+    boilerplate spans and code symbols onto the files, and a page link onto each glossary term."""
+    gm = rd["gm"]
+    for cid, c in C.concepts.items():
+        if gm.get("concept:" + cid):
+            c["gl"] = gm["concept:" + cid]
+    for lid, l in C.layers.items():
+        if gm.get("layer:" + lid):
+            l["gl"] = gm["layer:" + lid]
+    for fl in C.flows:
+        g = gm.get(f"flow:{fl.get('from')}>{fl.get('to')}")
+        if g:
+            fl["gl"] = g
+    for f in files_out:
+        p = f["path"]
+        if gm.get("file:" + p):
+            f["gl"] = gm["file:" + p]
+        for r in f.get("regions") or []:
+            g = gm.get(f"region:{p}:{r['a']}-{r['b']}")
+            if g:
+                r["gl"] = g
+        if rd["boiler"].get(p):
+            f["bp"] = rd["boiler"][p]
+        if rd["symmath"].get(p):
+            f["sm"] = rd["symmath"][p]
+    for s in sym_out.values():
+        g = gm.get(f"symbol:{s['q']}@{files_out[s['f']]['path']}")
+        if g:
+            s["gl"] = g
+    for g in rd["glossary"].values():
+        h = resolve(g["s"]) if g.get("s") else None
+        if h:
+            g["h"] = h
 
 
 REF = re.compile(r"\[\[([^\]]+)\]\]|`([^`\n]+)`")
@@ -1525,10 +1706,11 @@ def ref_resolver(C, B, sym_out, files_out, eqs):
     return resolve
 
 
-def resolve_refs(C, B, sym_out, files_out, eqs, warn):
-    """Links for the references in the written text: [[name]] always, `name` when it resolves. Returns
-    {name: link} and, for each target, the places whose text mentions it ("Mentioned in")."""
-    resolve = ref_resolver(C, B, sym_out, files_out, eqs)
+INLINE_MATH = re.compile(r"(?<!\\)\$([^$\n]+)\$")
+
+
+def texts_of(C, files_out, sym_out):
+    """Every written text the page shows, with the page it belongs to: [(href, text)]."""
     texts = [("#", C.project.get("plain", ""))]
     for cid, c in C.concepts.items():
         texts.append(("#c/" + cid, (c["plain"] or "") + " " + (c.get("analogy") or "")))
@@ -1536,13 +1718,21 @@ def resolve_refs(C, B, sym_out, files_out, eqs, warn):
         texts.append(("#c/" + fl["from"], fl["label"]))
     for lid, l in C.layers.items():
         texts.append(("#l/" + lid, (l["plain"] or "") + " " + (l.get("analogy") or "")))
-    for i, f in enumerate(files_out):
+    for f in files_out:
         texts.append(("#f/" + f["path"], f.get("plain") or ""))
         for g in f.get("regions") or []:
             texts.append(("#f/" + f["path"], (g.get("t") or "") + " " + (g.get("p") or "")))
     for sid, s in sym_out.items():
         if s.get("p"):
             texts.append((f"#s/{sid}", s["p"]))
+    return texts
+
+
+def resolve_refs(C, B, sym_out, files_out, eqs, warn):
+    """Links for the references in the written text: [[name]] always, `name` when it resolves. Returns
+    {name: link} and, for each target, the places whose text mentions it ("Mentioned in")."""
+    resolve = ref_resolver(C, B, sym_out, files_out, eqs)
+    texts = texts_of(C, files_out, sym_out)
     xref, mentions, missing = {}, defaultdict(list), set()
     for src, t in texts:
         for m in REF.finditer(t or ""):

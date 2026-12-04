@@ -48,12 +48,11 @@
     });
   }
   function base(p) { return p.split("/").pop(); }
-  function firstSentence(t, n) {
+  // the first sentence of t, whole (the page never cuts text with an ellipsis)
+  function firstSentence(t) {
     t = String(t || "").replace(/\s+/g, " ").trim();
     var m = /^(.+?[.!?])(\s|$)/.exec(t);
-    var s = m ? m[1] : t;
-    n = n || 1000;
-    return s.length > n ? s.slice(0, n - 3) + "..." : s;
+    return m ? m[1] : t;
   }
   function staleTag(x) {
     return x && x.stale ? ' <span class="stale" title="The code changed after this explanation was written">may be out of date</span>' : "";
@@ -72,18 +71,68 @@
     var h = XREF[name];
     var inner = code ? "<code>" + esc(label) + "</code>" : esc(label);
     if (!h || h.indexOf("#d/") === 0) return inner;
-    if (h.indexOf("#eq/") === 0) return '<a class="xr" href="#" data-eq="' + esc(h.slice(4)) + '" title="Show this equation">' + inner + "</a>";
-    return '<a class="xr" href="' + esc(h) + '" title="' + esc(name) + '">' + inner + "</a>";
+    if (h.indexOf("#eq/") === 0) return '<a class="xr" href="#" data-eq="' + esc(h.slice(4)) + '">' + inner + "</a>";
+    return '<a class="xr" href="' + esc(h) + '">' + inner + "</a>";
   }
-  function rich(t) {
-    var out = "", re = /\[\[([^\]]+)\]\]|`([^`\n]+)`/g, i = 0, m;
+  // gl: where glossary terms occur in t ([[offset, length, term id]], the first occurrence of each,
+  // from the build); they get a faint dotted underline and explain themselves on hover
+  function rich(t, gl) {
+    var out = "", re = /\[\[([^\]]+)\]\]|`([^`\n]+)`|(?:^|[^\\])\$([^$\n]+)\$/g, i = 0, m;
     t = String(t || "");
+    gl = (gl || []).filter(function (g) {
+      var s = t.slice(g[0], g[0] + g[1]);
+      return g[1] > 0 && s.length === g[1] && /^\w/.test(s) && !/\w/.test(t.charAt(g[0] - 1) || " ") && glossTerm(g[2]);
+    });
+    function plain(a, b) {
+      var s = "", j = a;
+      gl.forEach(function (g) {
+        if (g[0] >= j && g[0] + g[1] <= b) {
+          s += esc(t.slice(j, g[0])) + '<span class="gl" data-lk="g:' + esc(g[2]) + '">' + esc(t.slice(g[0], g[0] + g[1])) + "</span>";
+          j = g[0] + g[1];
+        }
+      });
+      return s + esc(t.slice(j, b));
+    }
     while ((m = re.exec(t))) {
-      out += esc(t.slice(i, m.index));
-      out += m[1] ? xlink(m[1].split("|")[0], m[1].split("|").pop(), false) : xlink(m[2], m[2], true);
+      var at = m.index + (m[3] != null && m[0].charAt(0) !== "$" ? 1 : 0);
+      out += plain(i, at);
+      if (m[1]) out += xlink(m[1].split("|")[0], m[1].split("|").pop(), false);
+      else if (m[2]) out += xlink(m[2], m[2], true);
+      else out += mathHtml(m[3]);
       i = m.index + m[0].length;
     }
-    return out + esc(t.slice(i));
+    return out + plain(i, t.length);
+  }
+  // whitespace runs to one space, trimmed, with the glossary offsets moved to match
+  function squash(t, gl) {
+    t = String(t || "");
+    var out = "", map = [], sp = false;
+    for (var i = 0; i < t.length; i++) {
+      map.push(out.length);
+      if (/\s/.test(t[i])) { if (out.length && !sp) out += " "; sp = true; } else { out += t[i]; sp = false; }
+    }
+    map.push(out.length);
+    if (out.charAt(out.length - 1) === " ") out = out.slice(0, -1);
+    return { t: out, gl: (gl || []).map(function (g) { return [map[g[0]], map[Math.min(t.length, g[0] + g[1])] - map[g[0]], g[2]]; }) };
+  }
+  // where the first sentence of t ends (outside links and code), or -1
+  function sentenceCut(t) {
+    var depth = 0, tick = false;
+    for (var i = 0; i < t.length - 1; i++) {
+      var ch = t[i];
+      if (ch === "`") tick = !tick;
+      else if (!tick && t.substr(i, 2) === "[[") depth++;
+      else if (!tick && t.substr(i, 2) === "]]" && depth) depth--;
+      else if (!tick && !depth && /[.!?]/.test(ch) && t[i + 1] === " " && /[A-Z0-9(\[`"]/.test(t[i + 2] || "")) return i + 1;
+    }
+    return -1;
+  }
+  // t split after its first sentence, each part as HTML (rest is "" when there is one sentence)
+  function richSplit(t, gl) {
+    var q = squash(t, gl), cut = sentenceCut(q.t);
+    if (cut < 0) return { first: rich(q.t, q.gl), rest: "" };
+    return { first: rich(q.t.slice(0, cut), q.gl.filter(function (g) { return g[0] + g[1] <= cut; })),
+      rest: rich(q.t.slice(cut + 1), q.gl.filter(function (g) { return g[0] > cut; }).map(function (g) { return [g[0] - cut - 1, g[1], g[2]]; })) };
   }
   function flat(t) { return String(t || "").replace(/\[\[([^\]]+)\]\]/g, function (m, x) { return x.split("|").pop(); }).replace(/`/g, ""); }
   function firstLine(t, n) { return firstSentence(flat(t), n); }
@@ -231,8 +280,8 @@
     html += '<div class="ladder" title="The levels of this view; the current one is marked">' + steps.map(function (n) {
       return '<span class="' + (n === here ? "on" : "") + '">' + esc(n) + "</span>";
     }).join("<i>&rsaquo;</i>") + "</div>";
-    if (isCanvas()) html += '<button type="button" id="sheet-btn" data-sheet="1" aria-controls="side" aria-pressed="' + (SHEET ? "true" : "false") +
-      '" title="' + (SHEET ? "Hide" : "Show") + ' the details (i)">' + SHEET_ICON + "<span>Details</span></button>";
+    if (isCanvas()) html += '<button type="button" id="sheet-btn" data-sheet="1" aria-controls="lookup" aria-pressed="' + (LK.open && lkCur() === routeKey() ? "true" : "false") +
+      '" title="The details of this place in the lookup pane (i)">' + SHEET_ICON + "<span>Details</span></button>";
     $("crumbs").innerHTML = html;
     fitCrumbs();
   }
@@ -389,11 +438,45 @@
     var head = '<div class="eqh"><span>' + (e.number && e.kind === "equation" ? "<b>(" + esc(e.number) + ")</b> " : "") +
       esc(eqName(e.target || label)) + "</span>" + (D.pdf ? "<span>" + pdfLink(e) + "</span>" : "") + "</div>";
     var body;
-    if (e.img) {
-      var w = e.w ? ' style="width:' + (e.w * 1.3).toFixed(1) + 'pt"' : "";
-      body = '<div class="eqimg"><img alt="' + esc(e.tex || label) + '" src="' + e.img + '"' + w + "></div>";
-    } else body = '<pre title="This equation did not render; its LaTeX source is shown">' + esc(e.tex || "") + "</pre>";
+    if (e.img) body = eqImg(e, label);
+    else body = '<pre title="This equation did not render; its LaTeX source is shown">' + esc(e.tex || "") + "</pre>";
     return '<div class="eq' + (focus ? " focus" : "") + '" data-eq="' + esc(label) + '" title="' + esc(e.section || "") + '">' + head + body + iml + "</div>";
+  }
+  // Math sizes follow the text around them: the equations are set in TeX at 10 pt, and 10 pt of TeX
+  // is EQ_SCALE em here, so an equation is as large as the text it sits in, in the right pane, the
+  // notes, the lookup pane and the cards alike. An equation is never shrunk to fit: when it is wider
+  // than its place, the build's stacked version (broken at its top-level separators) takes its
+  // place, and when even that is too wide it scrolls sideways inside its card.
+  var EQ_SCALE = 1.05, EQ_EM = EQ_SCALE / 10;
+  function emw(pt) { return (pt * EQ_EM).toFixed(3) + "em"; }
+  function eqImg(e, label) {
+    var one = '<img class="eq1" alt="' + esc(e.tex || label) + '" src="' + e.img + '"' + (e.w ? ' style="width:' + emw(e.w) + '"' : "") + ">";
+    var two = e.img2 ? '<img class="eq2" alt="' + esc(e.tex || label) + '" src="' + e.img2 + '" style="width:' + emw(e.w2) + '" hidden>' : "";
+    return '<div class="eqimg">' + one + two + "</div>";
+  }
+  // inline math: the same em rule, on the baseline of the text (the depth comes from the build)
+  function mathHtml(tex) {
+    var m = (D.imath || {})[tex];
+    if (!m || !m.img) return '<span class="texsrc">' + esc(tex) + "</span>";
+    return '<img class="imath" alt="' + esc(tex) + '" src="' + m.img + '" style="width:' + emw(m.w) + ";vertical-align:-" + emw(m.d) + '">';
+  }
+  // choose, for each equation under root, the one-line or the stacked version, or a sideways scroll
+  function eqFit(root) {
+    if (!root || !root.querySelectorAll) return;
+    Array.prototype.forEach.call(root.querySelectorAll(".eqimg"), function (box) {
+      var one = box.querySelector(".eq1"), two = box.querySelector(".eq2");
+      if (!one) return;
+      var room = box.clientWidth;
+      if (!room) return;
+      one.hidden = false;
+      if (two) two.hidden = true;
+      box.classList.remove("scroll", "atend");
+      if (one.offsetWidth <= room + 1) return;
+      if (two) { one.hidden = true; two.hidden = false; if (two.offsetWidth <= room + 1) return; }
+      box.classList.add("scroll");
+      box.scrollLeft = 0;
+      if (!box._sc) { box._sc = 1; box.addEventListener("scroll", function () { box.classList.toggle("atend", box.scrollLeft + box.clientWidth >= box.scrollWidth - 2); }); }
+    });
   }
   // the name of an equation: the short title its label gives (solvers.slepc_eps:shift_invert is
   // "Shift invert")
@@ -419,17 +502,7 @@
     }
     return h + eqs.map(function (l) { return eqBlock(l); }).join("");
   }
-  function showEquation(label) {
-    var p = $("panel");
-    var old = p.querySelector(".eqfocus");
-    if (old) old.parentNode.removeChild(old);
-    var div = document.createElement("div");
-    div.className = "eqfocus";
-    div.innerHTML = '<h3>Equation cited in the code <a href="#" class="small" data-close="1">close</a></h3>' + eqBlock(label, true);
-    p.insertBefore(div, p.firstChild);
-    p.scrollTop = 0;
-    if (isCanvas() && !SHEET) toggleSheet(true);
-  }
+  function showEquation(label) { lkOpen("eq:" + label, false); }
 
   // ------------------------------------------------------------------ panel
   function conceptPanel(id) {
@@ -742,23 +815,15 @@
     return '<div class="vh">' + (level ? tag(level, cls) : "") + "<h1>" + esc(title) + "</h1>" + (extra || "") + "</div>";
   }
   // the title, analogy and description of a place, shown once, here in the middle
-  function lede(plain, analogy) {
-    return (analogy ? '<p class="lede"><i>Think of it as: ' + esc(analogy) + "</i></p>" : "") +
-      (plain ? '<p class="lede">' + rich(plain) + "</p>" : "");
+  function lede(plain, analogy, gl) {
+    return (analogy ? '<p class="lede"><i>Think of it as: ' + rich(analogy, gl && gl.analogy) + "</i></p>" : "") +
+      (plain ? '<p class="lede">' + rich(plain, gl && gl.plain) + "</p>" : "");
   }
   // a description shown by its first sentence, with "more" to show the rest in place
-  function ledeMore(t) {
-    t = String(t || "").replace(/\s+/g, " ").trim();
-    var depth = 0, tick = false, cut = -1;
-    for (var i = 0; i < t.length - 1 && cut < 0; i++) {
-      var ch = t[i];
-      if (ch === "`") tick = !tick;
-      else if (!tick && t.substr(i, 2) === "[[") depth++;
-      else if (!tick && t.substr(i, 2) === "]]" && depth) depth--;
-      else if (!tick && !depth && /[.!?]/.test(ch) && t[i + 1] === " " && /[A-Z0-9(\[`"]/.test(t[i + 2] || "")) cut = i + 1;
-    }
-    if (cut < 0) return '<p class="lede">' + rich(t) + "</p>";
-    return '<p class="lede">' + rich(t.slice(0, cut)) + '<span class="lrest" hidden> ' + rich(t.slice(cut + 1)) + "</span> " +
+  function ledeMore(t, gl) {
+    var s = richSplit(t, gl);
+    if (!s.rest) return '<p class="lede">' + s.first + "</p>";
+    return '<p class="lede">' + s.first + '<span class="lrest" hidden> ' + s.rest + "</span> " +
       '<a href="#" class="more" data-more="1" aria-expanded="false">more</a></p>';
   }
   function renderLayers() {
@@ -772,7 +837,7 @@
   }
   function renderLayer(id) {
     var l = D.layers[id];
-    var h = head("Layer", l.title, "layer") + lede(l.plain, l.analogy);
+    var h = head("Layer", l.title, "layer") + lede(l.plain, l.analogy, l.gl);
     var v = D.views["l/" + id];
     var nfiles = v ? v.nodes.filter(function (n) { return n.style !== "stub" && n.href; }).length : 0;
     showView(h + (nfiles ? fileGrid(v, id) : emptyLine(null)), null);
@@ -780,8 +845,8 @@
   }
   function renderTop() {
     var v = D.views[""];
-    var h = head("Overview", D.project.title) + lede(D.project.plain);
-    if (isCanvas() && v && v.svg) cvShow("Overview", "", D.project.title, ledeMore(D.project.plain), v);
+    var h = head("Overview", D.project.title) + lede(D.project.plain, null, D.project_gl);
+    if (isCanvas() && v && v.svg) cvShow("Overview", "", D.project.title, ledeMore(D.project.plain, D.project_gl && D.project_gl.plain), v);
     else showView(h + diagram(v, HINT), v);
     setPanel("#", topPanel());
   }
@@ -795,10 +860,11 @@
     var c = D.concepts[id];
     var v = D.views["c/" + id];
     var leaf = !c.children.length;
-    var h = head(conceptLevel(id), c.title) + lede(id === SINGLE_ROOT && D.project.plain ? D.project.plain : c.plain, c.analogy);
+    var top = id === SINGLE_ROOT && D.project.plain, cgl = top ? D.project_gl : c.gl;
+    var h = head(conceptLevel(id), c.title) + lede(top ? D.project.plain : c.plain, c.analogy, cgl);
     if (leaf && c.members.length) showView(h + fileGrid(v, null), null);
     else if (leaf) showView(h + emptyLine(c), null);
-    else if (isCanvas() && v && v.svg) cvShow(conceptLevel(id), "", c.title, ledeMore(id === SINGLE_ROOT && D.project.plain ? D.project.plain : c.plain), v);
+    else if (isCanvas() && v && v.svg) cvShow(conceptLevel(id), "", c.title, ledeMore(top ? D.project.plain : c.plain, cgl && cgl.plain), v);
     else showView(h + diagram(v, HINT), v);
     setPanel("#c/" + id, conceptPanel(id));
   }
@@ -832,11 +898,28 @@
   }
   function imLinks(escaped) {
     return escaped.replace(/\[IM ([A-Za-z0-9_.:\-]+)\]/g, function (m, l) {
-      return '<a class="im" data-eq="' + l + '" title="Show this equation">' + m + "</a>";
+      return '<a class="im" data-eq="' + l + '">' + m + "</a>";
     });
   }
   // one line to HTML: syntax colours, links on symbol occurrences, [IM label] links in comments
-  function lineHtml(text, lang, occs, state) {
+  // the math symbol of an identifier at text[i:] (symbol_math of the file), as its index, or -1: the
+  // whole identifier as written (opt.tol needs the "opt." before tol), or the last part of a qualified one
+  function smAt(f, w, text, i) {
+    if (!f || !f.sm) return -1;
+    if (!f._sm) { f._sm = {}; f.sm.forEach(function (m, j) { (f._sm[m.s] = f._sm[m.s] || []).push(j); }); }
+    var c = f._sm[w];
+    if (!c) return -1;
+    var best = -1;
+    c.forEach(function (j) {
+      var id = f.sm[j].i, pre = id.slice(0, id.length - w.length);
+      if (best >= 0) return;
+      if (id === w && !/[.>]$/.test(text.slice(0, i).replace(/\s+$/, ""))) best = j;
+      else if (pre && text.slice(i - pre.length, i) === pre) best = j;
+    });
+    if (best < 0) c.forEach(function (j) { if (best < 0 && f.sm[j].i.indexOf("::") >= 0) best = j; });
+    return best;
+  }
+  function lineHtml(text, lang, occs, state, f) {
     var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : CPP_KW;
     var at = {};
     (occs || []).forEach(function (o) { at[o[1] - 1] = o; });
@@ -870,12 +953,11 @@
       }
       var id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest);
       if (id) {
-        var w = id[0], o = at[i], piece;
+        var w = id[0], o = at[i], piece, sm = kw[w] ? -1 : smAt(f, w, text, i);
         if (o && D.symbols[o[3]]) {
-          var s = D.symbols[o[3]];
-          var tip = s.q + (s.p ? ": " + firstLine(s.p) : "");
-          piece = '<a class="ref' + (o[4] === "d" ? " def" : "") + '" href="#s/' + o[3] + '" title="' + esc(tip) + '">' + esc(w) + "</a>";
-        } else piece = kw[w] ? span("k", w) : esc(w);
+          piece = '<a class="ref' + (o[4] === "d" ? " def" : "") + (sm >= 0 ? " smv" : "") + '" href="#s/' + o[3] + '"' + (sm >= 0 ? ' data-sm="' + sm + '"' : "") + ">" + esc(w) + "</a>";
+        } else if (sm >= 0) piece = '<span class="smv" data-lk="m:' + esc(f.path) + "#" + sm + '">' + esc(w) + "</span>";
+        else piece = kw[w] ? span("k", w) : esc(w);
         out += piece;
         i += w.length;
         continue;
@@ -918,10 +1000,10 @@
     if (sym) {
       h = head(kindName(sym), sname(sym), "code", staleTag(sym));
       h += '<pre class="sig">' + esc(signature(sym, lines)) + "</pre>";
-      if (sym.p) h += ledeMore(sym.p);
+      if (sym.p) h += ledeMore(sym.p, sym.gl && sym.gl.plain);
     } else {
       h = head("File", f.path, "file", staleTag(f));
-      if (f.plain) h += ledeMore(f.plain);
+      if (f.plain) h += ledeMore(f.plain, f.gl && f.gl.plain);
     }
     h += bar;
     var v = $("view");
@@ -948,7 +1030,7 @@
       var ln = k + 1;
       var cls = ln === line && !sym ? "target" : (lo && ln >= lo && ln <= hi ? "hl" : "");
       rows.push('<tr id="L' + ln + '" data-n="' + ln + '"' + (cls ? ' class="' + cls + '"' : "") + '><td class="n"><a href="#code/' + esc(f.path) + ":" + ln +
-        '" tabindex="-1">' + ln + "</a></td><td>" + lineHtml(lines[k], lang, occByLine[ln], state) + "</td></tr>");
+        '" tabindex="-1">' + ln + "</a></td><td>" + lineHtml(lines[k], lang, occByLine[ln], state, f) + "</td></tr>");
     }
     var notes = codeNotes(f, lines.length);
     v.innerHTML = h + '<div class="codewrap' + (SET.notes && notes.length ? "" : " nomargin") + '"><div class="codescroll"><div class="codecol"><div class="regs" aria-hidden="true"></div><div class="rng" hidden></div><div class="lrngs" aria-hidden="true"></div>' +
@@ -993,21 +1075,25 @@
   function codeNotes(f, n) {
     var out = [];
     (SYMS_BY_FILE[f.i] || []).forEach(function (s) {
-      if (s.p && s.l >= 1 && s.l <= n) out.push({ a: s.l, b: Math.min(Math.max(s.e, s.l), n), t: sname(s), href: "#s/" + s.id, p: s.p, m: s.m, stale: s.stale });
+      if (s.p && s.l >= 1 && s.l <= n) out.push({ a: s.l, b: Math.min(Math.max(s.e, s.l), n), t: sname(s), href: "#s/" + s.id, k: "s:" + s.id, p: s.p, m: s.m, stale: s.stale, gl: s.gl && s.gl.plain });
     });
-    (f.regions || []).forEach(function (g) {
+    (f.regions || []).forEach(function (g, ri) {
       if (g.k === "skip" || !(g.t || g.p) || g.a < 1 || g.b > n) return;
-      out.push({ a: g.a, b: g.b, t: g.t, p: g.p, m: g.m, stale: g.stale, auto: g.k === "auto" || g.src === "auto" || !!g.auto });
+      out.push({ a: g.a, b: g.b, t: g.t, p: g.p, m: g.m, stale: g.stale, auto: g.k === "auto" || g.src === "auto" || !!g.auto,
+        k: "r:" + f.path + "#" + ri, href: "#code/" + f.path + ":" + g.a, region: 1, gl: g.gl && g.gl.plain });
     });
     out.sort(function (x, y) { return x.a - y.a || (y.b - y.a) - (x.b - x.a); });
     return out;
   }
+  // a note: its title and its first sentence; the rest shows while the note or its lines are hovered
+  function noteInner(x) {
+    var s = x.p ? richSplit(x.p, x.gl) : { first: "", rest: "" };
+    return (x.t ? '<a class="mt" href="' + esc(x.href || "#") + '" data-lk="' + esc(x.k || "") + '">' + esc(flat(x.t)) + "</a>" : "") +
+      (s.first ? " " + s.first : "") + (s.rest ? '<span class="nrest"> ' + s.rest + "</span>" : "") + staleTag(x) +
+      (x.m && x.m.length ? '<span class="nim"> ' + x.m.map(function (l) { return '<a class="im" data-eq="' + esc(l) + '">[IM ' + esc(l) + "]</a>"; }).join(" ") + "</span>" : "");
+  }
   function noteHtml(x, i) {
-    return '<div class="mn" data-i="' + i + '">' +
-      (x.t ? (x.href ? '<a class="mt" href="' + esc(x.href) + '">' + esc(flat(x.t)) + "</a>" : '<span class="mt">' + rich(x.t) + "</span>") : "") +
-      (x.p ? " " + rich(x.p) : "") + staleTag(x) +
-      (x.m && x.m.length ? '<span class="nim"> ' + x.m.map(function (l) { return '<a class="im" data-eq="' + esc(l) + '" title="Show this equation">[IM ' + esc(l) + "]</a>"; }).join(" ") + "</span>" : "") +
-      "</div>";
+    return '<div class="mn' + (x.auto ? " auto" : "") + '" data-i="' + i + '">' + noteInner(x) + "</div>";
   }
   function rowGeom() {
     var v = $("view"), t = v.querySelector ? v.querySelector("table.code") : null;
@@ -1018,17 +1104,32 @@
   // each note starts at the first line of its region (clamped to three lines); a note that collides
   // with the one above moves down, but only while it still sits beside its region; one that cannot
   // is shown only while its region is hovered
-  function placeNotes() {
+  // open: the index of the note shown whole (hovered); the notes after it move down only while it is
+  function placeNotes(open) {
     var v = $("view"), m = v.querySelector ? v.querySelector(".margin .mi") : null, g = rowGeom();
     if (!m || !g || !CODE) return;
-    var bottom = 0, end = 0;
-    Array.prototype.forEach.call(m.querySelectorAll(".mn"), function (el) {
-      var x = CODE.notes[+el.getAttribute("data-i")];
+    var bottom = 0, end = 0, els = m.querySelectorAll(".mn");
+    if (open != null && CODE.rest) {
+      var after = false;
+      Array.prototype.forEach.call(els, function (el) {
+        var i = +el.getAttribute("data-i"), r = CODE.rest[i];
+        if (i === open) { after = true; if (r >= 0) bottom = r + el.offsetHeight; return; }
+        if (!after || r == null || r < 0) return;
+        var top = Math.max(r, bottom + 6);
+        el.style.top = top + "px";
+        bottom = top + el.offsetHeight;
+      });
+      return;
+    }
+    CODE.rest = {};
+    Array.prototype.forEach.call(els, function (el) {
+      var i = +el.getAttribute("data-i"), x = CODE.notes[i];
       var want = g.top + (x.a - 1) * g.h, limit = Math.max(g.top + (x.b - 1) * g.h, want + g.h);
       var top = Math.max(want, bottom + 6);
       el.classList.remove("float");
-      if (top > limit) { el.classList.add("float"); el.style.top = want + "px"; return; }
+      if (top > limit) { el.classList.add("float"); el.style.top = want + "px"; CODE.rest[i] = -1; return; }
       el.style.top = top + "px";
+      CODE.rest[i] = top;
       bottom = top + el.offsetHeight;
       end = Math.max(end, bottom);
     });
@@ -1054,7 +1155,14 @@
   // a note and its lines light up together, from either side
   function noteHot(i) {
     var v = $("view"), rng = v.querySelector ? v.querySelector(".rng") : null, g = rowGeom();
-    Array.prototype.forEach.call(v.querySelectorAll(".mn.hot, .reg.hot"), function (el) { el.classList.remove("hot"); });
+    if (CODE && CODE.hot === i) return;
+    var was = CODE ? CODE.hot : null;
+    if (CODE) CODE.hot = i;
+    Array.prototype.forEach.call(v.querySelectorAll(".mn.hot, .reg.hot, .mn.open"), function (el) { el.classList.remove("hot", "open"); });
+    if (was != null && CODE && CODE.rest) Array.prototype.forEach.call(v.querySelectorAll(".margin .mn"), function (el) {
+      var r = CODE.rest[+el.getAttribute("data-i")];
+      if (r != null && r >= 0) el.style.top = r + "px";
+    });
     linkedClear();
     if (!rng) return;
     if (i == null || !CODE || !CODE.notes[i] || !g || !SET.notes) { rng.hidden = true; return; }
@@ -1063,7 +1171,7 @@
     rng.style.top = (g.top + (x.a - 1) * g.h) + "px";
     rng.style.height = ((x.b - x.a + 1) * g.h) + "px";
     var el = v.querySelector('.mn[data-i="' + i + '"]');
-    if (el) el.classList.add("hot");
+    if (el) { el.classList.add("hot", "open"); placeNotes(i); }
     var rg = v.querySelector('.reg[data-i="' + i + '"]');
     if (rg) rg.classList.add("hot");
     markPanel(x.href ? [x.href] : [], x.m || [], null);
@@ -1281,7 +1389,7 @@
     return Object.keys(by).map(function (k) { return { text: k + (by[k] > 1 ? " " + by[k] : ""), title: "facts of kind " + k + " about " + id }; });
   });
   window.Lantern = { registerTab: registerTab, registerAction: registerAction, registerBadge: registerBadge, factsFor: factsFor, id: tid };
-  function setPanel(href, html) { $("panel").innerHTML = extTop(href) + html + extBottom(href); }
+  function setPanel(href, html) { $("panel").innerHTML = extTop(href) + html + extBottom(href); eqFit($("panel")); }
 
 
   // ------------------------------------------------------------------ text in the diagram boxes
@@ -1639,6 +1747,7 @@
   function tipShow(html, rect) {
     var t = $("tip");
     if (!t) return;
+    t.className = "";
     t.innerHTML = html;
     t.hidden = false;
     var W = window.innerWidth || 1200, H = window.innerHeight || 800, w = t.offsetWidth || 300, h = t.offsetHeight || 80;
@@ -1799,14 +1908,13 @@
     var s = $("side");
     if (s && s.setAttribute) { if (isCanvas()) s.setAttribute("aria-hidden", on ? "false" : "true"); else s.removeAttribute("aria-hidden"); }
   }
+  // Details in the canvas: the lookup pane on the current place (it replaced the side sheet)
   function toggleSheet(on) {
     if (!isCanvas()) return;
-    SHEET = on == null ? !SHEET : !!on;
-    applySheet();
+    var k = routeKey(), showing = LK.open && lkCur() === k;
     tipHide();
-    logEv("toggle", "sheet", { on: SHEET });
-    if (CV) cvSheetMoved();
-    else if (CODE) setTimeout(function () { placeNotes(); syncMargin(); }, 240);
+    if (on === false || (on == null && showing)) lkShow(false); else lkOpen(k, false);
+    logEv("toggle", "details", { on: LK.open });
   }
   function sheetWidth() { var s = $("side"); return SHEET && s ? s.offsetWidth || 0 : 0; }
 
@@ -2157,6 +2265,563 @@
     }
   };
 
+
+  // ------------------------------------------------------------------ quick lookup
+  // Every link in the text works the same way, whatever it names (a function, file, stage, layer,
+  // folder, equation, glossary term, caller, region or line): a short rest of the pointer shows a
+  // small preview card; a plain click opens the item in the lookup pane at the bottom and the page
+  // stays where it is; Cmd or Ctrl and click, or "Go to" in the pane, goes there. Lookups opened from
+  // inside the pane stack, with their own Back and Forward and a trail; a pin keeps one lookup beside
+  // the others. The pane is the same in both layouts; in Canvas it replaces the details sheet.
+  var LK = load("lookup", null) || {};
+  if (typeof LK.open !== "boolean") LK.open = false;
+  if (!(LK.h >= 120)) LK.h = 300;
+  if (!Array.isArray(LK.st)) LK.st = [];
+  LK.st = LK.st.filter(function (x) { return x && typeof x.k === "string"; });
+  if (typeof LK.i !== "number" || LK.i >= LK.st.length) LK.i = LK.st.length - 1;
+  if (LK.pin && typeof LK.pin !== "string") LK.pin = null;
+  var LK_MAX = 40, LK_MIN_H = 140;
+  var IS_MAC = (function () { try { return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || ""); } catch (e) { return true; } })();
+  var MOD = IS_MAC ? "⌘" : "Ctrl";
+  function lkSave() { save("lookup", { open: LK.open, h: Math.round(LK.h), st: LK.st, i: LK.i, pin: LK.pin }); }
+  function lkCur() { return LK.i >= 0 && LK.st[LK.i] ? LK.st[LK.i].k : null; }
+  // the item a page link names
+  function hrefKey(h) {
+    h = String(h == null ? "" : h);
+    if (h.charAt(0) !== "#") return null;
+    var x = h.slice(1), m;
+    try { x = decodeURIComponent(x); } catch (e) { /* keep it */ }
+    if (x === "" || x === "/") return "top";
+    if (x === "L") return HAS_LAYERS ? "L" : null;
+    if ((m = /^c\/(.+)$/.exec(x)) && D.concepts[m[1]]) return "c:" + m[1];
+    if ((m = /^l\/(.+)$/.exec(x)) && D.layers[m[1]]) return "l:" + m[1];
+    if ((m = /^f\/(.+)$/.exec(x)) && FILES[m[1]]) return "f:" + m[1];
+    if ((m = /^code\/(.+?):(\d+)$/.exec(x)) && FILES[m[1]]) return "n:" + m[1] + ":" + m[2];
+    if ((m = /^code\/(.+)$/.exec(x)) && FILES[m[1]]) return "f:" + m[1];
+    if ((m = /^raw\/(.+)$/.exec(x)) && FILES[m[1]]) return "f:" + m[1];
+    if ((m = /^s\/(\d+)$/.exec(x)) && D.symbols[m[1]]) return "s:" + m[1];
+    if ((m = /^d\/(.+)$/.exec(x))) return "d:" + m[1];
+    if ((m = /^eq\/(.+)$/.exec(x)) && D.math[m[1]]) return "eq:" + m[1];
+    return null;
+  }
+  function lkKind(k) { var i = k.indexOf(":"); return i < 0 ? k : k.slice(0, i); }
+  function lkArg(k) { var i = k.indexOf(":"); return i < 0 ? "" : k.slice(i + 1); }
+  // "path#3" (a region by its index in the file), "path:12" (a line)
+  function lkSplit(a, sep) { var i = a.lastIndexOf(sep); return [a.slice(0, i), +a.slice(i + 1)]; }
+  function routeKey() {
+    var r = parse(location.hash);
+    if (r.t === "concept") return "c:" + r.id;
+    if (r.t === "layer") return "l:" + r.id;
+    if (r.t === "layers") return "L";
+    if (r.t === "file" || r.t === "code" || r.t === "raw") return "f:" + r.path;
+    if (r.t === "symbol") return "s:" + r.id;
+    return "top";
+  }
+  // where the lines carrying a [IM label] comment are, by label (built once)
+  var IMLINES = null;
+  function imLines(label) {
+    if (!IMLINES) {
+      IMLINES = {};
+      D.files.forEach(function (f) {
+        if (f.text == null) return;
+        f.text.split("\n").forEach(function (t, i) {
+          var re = /\[IM ([A-Za-z0-9_.:\-]+)\]/g, m;
+          while ((m = re.exec(t))) (IMLINES[m[1]] = IMLINES[m[1]] || []).push([f.path, i + 1]);
+        });
+      });
+    }
+    return IMLINES[label] || [];
+  }
+  // the code that implements an equation: definitions and regions that cite it, and tagged lines
+  function eqImpl(label) {
+    var out = [];
+    Object.keys(D.symbols).forEach(function (id) {
+      var s = D.symbols[id];
+      if (s.m && s.m.indexOf(label) >= 0) out.push({ k: "s:" + id, name: s.q, where: base(D.files[s.f].path) + ":" + s.l });
+    });
+    D.files.forEach(function (f) {
+      (f.regions || []).forEach(function (g, i) {
+        if (g.m && g.m.indexOf(label) >= 0) out.push({ k: "r:" + f.path + "#" + i, name: flat(g.t) || "lines " + g.a + "-" + g.b, where: base(f.path) + ":" + g.a });
+      });
+    });
+    imLines(label).forEach(function (x) { out.push({ k: "n:" + x[0] + ":" + x[1], name: base(x[0]) + ":" + x[1], where: "" , line: 1 }); });
+    return out;
+  }
+  function glossTerm(id) { return (D.glossary || {})[id] || null; }
+  // the page a lookup's "Go to" opens, or null
+  function keyHref(k) {
+    var a = lkArg(k), x;
+    switch (lkKind(k)) {
+      case "c": return "#c/" + a;
+      case "l": return "#l/" + a;
+      case "f": return "#f/" + a;
+      case "s": return "#s/" + a;
+      case "n": x = lkSplit(a, ":"); return "#code/" + x[0] + ":" + x[1];
+      case "r": x = lkSplit(a, "#"); var g = FILES[x[0]] && (FILES[x[0]].regions || [])[x[1]]; return g ? "#code/" + x[0] + ":" + g.a : null;
+      case "top": return "#";
+      case "L": return "#L";
+      case "eq": var im = eqImpl(a)[0]; return im ? keyHref(im.k) : null;
+      case "g": var t = glossTerm(a); return t && t.h ? t.h : (t && t.m ? keyHref("eq:" + t.m) : null);
+      case "m": x = lkSplit(a, "#"); var sm = FILES[x[0]] && (FILES[x[0]].sm || [])[x[1]]; return sm && sm.m ? keyHref("eq:" + sm.m) : null;
+      default: return null;
+    }
+  }
+  function kindLabel(k) {
+    var a = lkArg(k);
+    switch (lkKind(k)) {
+      case "c": return conceptLevel(a);
+      case "l": return "Layer";
+      case "f": return "File";
+      case "s": return kindName(D.symbols[a]);
+      case "n": return "Line";
+      case "r": return "Region";
+      case "d": return "Folder";
+      case "eq": var e = D.math[a]; return e && e.kind === "section" ? "Notes" : "Equation";
+      case "g": return "Term";
+      case "m": return "Symbol";
+      case "top": return "Overview";
+      case "L": return "Layers";
+      case "help": return "Help";
+      default: return "";
+    }
+  }
+  // the short name of a lookup, for the trail and the card
+  function lkName(k) {
+    var a = lkArg(k), x;
+    switch (lkKind(k)) {
+      case "c": return D.concepts[a] ? D.concepts[a].title : a;
+      case "l": return D.layers[a] ? D.layers[a].title : a;
+      case "f": return base(a);
+      case "s": return D.symbols[a] ? sname(D.symbols[a]) : a;
+      case "n": x = lkSplit(a, ":"); return base(x[0]) + ":" + x[1];
+      case "r": x = lkSplit(a, "#"); var g = FILES[x[0]] && (FILES[x[0]].regions || [])[x[1]]; return g ? flat(g.t) || base(x[0]) + ":" + g.a : a;
+      case "d": return a.replace(/\/$/, "") + "/";
+      case "eq": var e = D.math[a]; return e ? (e.kind === "section" ? e.section || a : eqName(e.target || a)) : a;
+      case "g": var t = glossTerm(a); return t ? t.t : a;
+      case "m": x = lkSplit(a, "#"); var sm = FILES[x[0]] && (FILES[x[0]].sm || [])[x[1]]; return sm ? sm.i : a;
+      case "top": return D.project.title;
+      case "L": return "How it is built";
+      case "help": return "How to read this page";
+      default: return k;
+    }
+  }
+  function lkValid(k) {
+    var a = lkArg(k), x;
+    switch (lkKind(k)) {
+      case "c": return !!D.concepts[a];
+      case "l": return !!D.layers[a];
+      case "f": return !!FILES[a];
+      case "s": return !!D.symbols[a];
+      case "n": x = lkSplit(a, ":"); return !!FILES[x[0]];
+      case "r": x = lkSplit(a, "#"); return !!(FILES[x[0]] && (FILES[x[0]].regions || [])[x[1]]);
+      case "m": x = lkSplit(a, "#"); return !!(FILES[x[0]] && (FILES[x[0]].sm || [])[x[1]]);
+      case "d": return D.files.some(function (f) { return f.path.indexOf(a.replace(/\/$/, "") + "/") === 0; });
+      case "eq": return !!D.math[a];
+      case "g": return !!glossTerm(a);
+      case "top": case "help": return true;
+      case "L": return HAS_LAYERS;
+      default: return false;
+    }
+  }
+  // a link that opens a lookup (and goes there with Cmd or Ctrl)
+  function lkA(k, label, cls) {
+    var h = keyHref(k);
+    return '<a class="lkl' + (cls ? " " + cls : "") + '" href="' + esc(h || "#") + '" data-lk="' + esc(k) + '">' + label + "</a>";
+  }
+  function lkSec(title, body) { return body ? '<section class="lks"><h4>' + esc(title) + "</h4>" + body + "</section>" : ""; }
+  function lkList(items) {
+    if (!items.length) return "";
+    return '<ul class="lkul">' + items.map(function (x) {
+      return "<li>" + lkA(x.k, esc(x.name), x.code ? "mono" : "") + (x.where ? ' <span class="muted small">' + esc(x.where) + "</span>" : "") +
+        (x.line ? ' <span class="lkln">' + esc(x.line) + "</span>" : "") + "</li>";
+    }).join("") + "</ul>";
+  }
+  function symItems(arr) {
+    return (arr || []).map(function (x) {
+      var t = D.symbols[x[0]];
+      return t ? { k: "s:" + x[0], name: t.q, where: base(D.files[t.f].path) + (x[1] > 1 ? ", " + x[1] + " calls" : ""), code: 1 } : null;
+    }).filter(Boolean);
+  }
+  function eqChips(labels) {
+    labels = (labels || []).filter(function (x, i, a) { return a.indexOf(x) === i && D.math[x]; });
+    if (!labels.length) return "";
+    return '<p class="lkchips">' + labels.map(function (l) { return lkA("eq:" + l, esc(lkName("eq:" + l)), "chip"); }).join(" ") + "</p>";
+  }
+  // a stretch of a file as code, with its notes beside it
+  function occOf(f) {
+    if (!f._occ) { f._occ = {}; (f.occ || []).forEach(function (o) { (f._occ[o[0]] = f._occ[o[0]] || []).push(o); }); }
+    return f._occ;
+  }
+  function lkCode(f, a, b, opts) {
+    opts = opts || {};
+    if (f.text == null) return '<p class="muted small">The text of this file was not available at build time.</p>';
+    var lines = f.text.split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    a = Math.max(1, a); b = Math.min(lines.length, Math.max(a, b));
+    var cap = opts.cap || 200, end = Math.min(b, a + cap - 1);
+    var lang = langOf(f.path), state = { block: false }, occ = occOf(f);
+    for (var k = 0; k < a - 1; k++) lineHtml(lines[k], lang, null, state);
+    var rows = [];
+    for (k = a - 1; k < end; k++) {
+      var ln = k + 1;
+      rows.push('<tr data-n="' + ln + '"' + (opts.mark && ln >= opts.mark[0] && ln <= opts.mark[1] ? ' class="hl"' : "") + '><td class="n">' + ln + "</td><td>" +
+        lineHtml(lines[k], lang, occ[ln], state, f) + "</td></tr>");
+    }
+    var notes = opts.notes === false ? [] : codeNotes(f, lines.length).filter(function (x) {
+      return x.a <= end && x.b >= a && !(opts.skip && (x.href === opts.skip || (opts.skipText && x.p === opts.skipText)));
+    });
+    var more = end < b ? '<p class="muted small lkmore">The first ' + plural(end - a + 1, "line") + " of " + (b - a + 1) + ". " + lkA(opts.self || ("n:" + f.path + ":" + a), "Go to") + " shows them all.</p>" : "";
+    return '<div class="lkcode' + (notes.length ? "" : " nonotes") + '" data-a="' + a + '"><div class="lkcs"><table class="code"><tbody>' + rows.join("") +
+      '</tbody></table></div><div class="lkm">' + notes.map(function (x) {
+        return '<div class="mn lkn" data-a="' + Math.max(x.a, a) + '">' + noteInner(x) + "</div>";
+      }).join("") + "</div></div>" + more;
+  }
+  // the head of a lookup: its kind, its name and where it is
+  function lkHead(k, name, where) {
+    return '<div class="lkhd">' + tag(kindLabel(k), lkTagCls(k)) + '<h2 class="lkt">' + name + "</h2>" + (where ? '<span class="lkw">' + where + "</span>" : "") + "</div>";
+  }
+  function lkTagCls(k) {
+    var c = lkKind(k);
+    return c === "f" || c === "s" || c === "n" || c === "r" || c === "m" ? "code" : c === "l" || c === "L" ? "layer" : c === "eq" ? "eqk" : c === "g" ? "gk" : "";
+  }
+  function lkView(k) {
+    var a = lkArg(k), h = "", x, f, s, side = "", main = "";
+    switch (lkKind(k)) {
+      case "s":
+        s = D.symbols[a]; f = D.files[s.f];
+        var lines = f.text == null ? [] : f.text.split("\n");
+        h = lkHead(k, esc(s.q), lkA("f:" + f.path, esc(f.path)) + ", lines " + s.l + "&ndash;" + s.e + (s.d ? "" : " (declaration)"));
+        side = '<pre class="sig">' + esc(signature(s, lines)) + "</pre>" + (s.p ? '<p class="lkp">' + rich(s.p, s.gl && s.gl.plain) + staleTag(s) + "</p>" : "") +
+          eqChips(s.m) + lkSec("Called by", lkList(symItems(s.cr))) + lkSec("Calls", lkList(symItems(s.ce)));
+        main = lkCode(f, s.l, Math.max(s.l, s.e), { skip: "#s/" + a, skipText: s.p, self: k });
+        return h + lkTwo(side, main);
+      case "f":
+        f = FILES[a];
+        h = lkHead(k, esc(f.path), f.concept && D.concepts[f.concept] ? "in " + lkA("c:" + f.concept, esc(D.concepts[f.concept].title)) : "");
+        var defs = (SYMS_BY_FILE[f.i] || []).filter(function (y) { return y.o || y.p; }).map(function (y) {
+          return { k: "s:" + y.id, name: y.q, where: kindName(y).toLowerCase() + ", line " + y.l, code: 1 };
+        });
+        var fl = (f.math || []).slice();
+        (SYMS_BY_FILE[f.i] || []).forEach(function (y) { (y.m || []).forEach(function (l) { fl.push(l); }); });
+        side = (f.plain ? '<p class="lkp">' + rich(f.plain, f.gl && f.gl.plain) + staleTag(f) + "</p>" : '<p class="muted">No written summary for this file.</p>') +
+          (f.layer && D.layers[f.layer] ? '<p class="small">Layer: ' + lkA("l:" + f.layer, esc(D.layers[f.layer].title)) + "</p>" : "") + eqChips(fl);
+        return h + lkTwo(side, lkSec("Defined here (" + defs.length + ")", lkList(defs)) || '<p class="muted small">No documented definitions.</p>');
+      case "c":
+        x = D.concepts[a];
+        var par = conceptPath(a).slice(0, -1);
+        h = lkHead(k, esc(x.title), par.length ? "part of " + par.map(function (p) { return lkA("c:" + p, esc(D.concepts[p].title)); }).join(" &rsaquo; ") : "");
+        side = '<p class="lkp">' + rich(x.plain, x.gl && x.gl.plain) + "</p>" + (x.analogy ? '<p class="lkp muted"><i>Think of it as: ' + rich(x.analogy, x.gl && x.gl.analogy) + "</i></p>" : "") + eqChips(x.math);
+        var fin = D.flows.filter(function (y) { return y.to === a; }), fout = D.flows.filter(function (y) { return y.from === a; });
+        var flows = fin.map(function (y) { return "<li>in from " + lkA("c:" + y.from, esc(D.concepts[y.from].title)) + ': <span class="flowlab">' + rich(y.label, y.gl && y.gl.label) + "</span></li>"; })
+          .concat(fout.map(function (y) { return "<li>out to " + lkA("c:" + y.to, esc(D.concepts[y.to].title)) + ': <span class="flowlab">' + rich(y.label, y.gl && y.gl.label) + "</span></li>"; }));
+        main = lkSec("Parts (" + x.children.length + ")", lkList(x.children.map(function (c) { return { k: "c:" + c, name: D.concepts[c].title, where: firstLine(D.concepts[c].plain) }; }))) +
+          lkSec("Files (" + x.members.length + ")", lkList(x.members.filter(function (p) { return FILES[p]; }).map(function (p) { return { k: "f:" + p, name: p, where: firstLine(FILES[p].plain), code: 1 }; }))) +
+          lkSec("What goes in and out", flows.length ? '<ul class="lkul">' + flows.join("") + "</ul>" : "");
+        return h + lkTwo(side, main || '<p class="muted small">Nothing below this level.</p>');
+      case "l":
+        x = D.layers[a];
+        h = lkHead(k, esc(x.title), "");
+        side = '<p class="lkp">' + rich(x.plain, x.gl && x.gl.plain) + "</p>" + (x.analogy ? '<p class="lkp muted"><i>Think of it as: ' + rich(x.analogy, x.gl && x.gl.analogy) + "</i></p>" : "");
+        main = lkSec("Files (" + x.members.length + ")", lkList(x.members.filter(function (p) { return FILES[p]; }).map(function (p) { return { k: "f:" + p, name: p, where: firstLine(FILES[p].plain), code: 1 }; })));
+        return h + lkTwo(side, main || '<p class="muted small">No files.</p>');
+      case "d":
+        var pre = a.replace(/\/$/, "") + "/";
+        var fs = D.files.filter(function (y) { return y.path.indexOf(pre) === 0; });
+        return lkHead(k, esc(pre), plural(fs.length, "file")) + lkList(fs.map(function (y) { return { k: "f:" + y.path, name: y.path, where: firstLine(y.plain), code: 1 }; }));
+      case "eq":
+        var e = D.math[a];
+        h = lkHead(k, esc(lkName(k)), (e.number && e.kind === "equation" ? "(" + esc(e.number) + ") " : "") + esc(e.section || "") + (D.pdf && e.kind ? " &middot; " + pdfLink(e) : ""));
+        var terms = Object.keys(D.glossary || {}).filter(function (id) { return D.glossary[id].m === a || D.glossary[id].m === e.target; });
+        var syms = [];
+        D.files.forEach(function (y) { (y.sm || []).forEach(function (m, i) { if (m.m === a || m.m === e.target) syms.push({ f: y, m: m, i: i }); }); });
+        var seen = {};
+        syms = syms.filter(function (y) { var key = y.m.tex + "|" + y.m.i; if (seen[key]) return false; seen[key] = 1; return true; });
+        side = (e.kind === "equation" ? eqBody(e, a) : '<p class="lkp">A section of the notes.</p>') +
+          lkSec("Meaning", (terms.length ? '<ul class="lkul">' + terms.map(function (id) { return "<li>" + lkA("g:" + id, esc(D.glossary[id].t)) + ": " + esc(D.glossary[id].p) + "</li>"; }).join("") + "</ul>" : "") +
+            (syms.length ? '<table class="lksym">' + syms.slice(0, 24).map(function (y) {
+              return "<tr><td>" + mathHtml(y.m.tex) + '</td><td><code>' + esc(y.m.i) + '</code></td><td class="muted">' + esc(y.m.mean) + "</td></tr>";
+            }).join("") + "</table>" : "") || (e.kind === "equation" ? "" : ""));
+        var impl = eqImpl(a);
+        main = lkSec("Implementing code (" + impl.length + ")", impl.length ? lkList(impl.map(function (y) {
+          if (y.line) { var p = lkSplit(lkArg(y.k), ":"), t = (FILES[p[0]].text || "").split("\n")[p[1] - 1] || ""; return { k: y.k, name: y.name, line: t.trim(), code: 1 }; }
+          return { k: y.k, name: y.name, where: y.where, code: 1 };
+        })) : '<p class="muted small">No code cites this label.</p>');
+        return h + lkTwo(side, main);
+      case "g":
+        x = glossTerm(a);
+        h = lkHead(k, esc(x.t), x.a && x.a.length ? "also: " + esc(x.a.join(", ")) : "");
+        side = '<p class="lkp">' + esc(x.p) + "</p>" + (x.h ? '<p class="small">In the code: ' + lkA(hrefKey(x.h) || "top", '<code>' + esc(x.s) + "</code>") + "</p>" : "");
+        main = x.m && D.math[x.m] && D.math[x.m].kind === "equation" ? lkSec("Equation", '<div class="lkeq">' + lkA("eq:" + x.m, esc(lkName("eq:" + x.m))) + eqBody(D.math[x.m], x.m) + "</div>") :
+          (x.m && D.math[x.m] ? lkSec("In the notes", "<p>" + lkA("eq:" + x.m, esc(lkName("eq:" + x.m))) + "</p>") : "");
+        return h + lkTwo(side, main);
+      case "m":
+        x = lkSplit(a, "#"); f = FILES[x[0]]; var sm = f.sm[x[1]];
+        h = lkHead(k, '<code>' + esc(sm.i) + "</code>", "in " + lkA("f:" + f.path, esc(f.path)));
+        side = '<p class="lkp lkbig">' + mathHtml(sm.tex) + (sm.mean ? ' <span class="muted">' + esc(sm.mean) + "</span>" : "") + "</p>" +
+          (sm.m && D.math[sm.m] ? '<p class="small">Defined in ' + lkA("eq:" + sm.m, esc(lkName("eq:" + sm.m))) + "</p>" : "");
+        main = sm.m && D.math[sm.m] && D.math[sm.m].kind === "equation" ? lkSec("Equation", eqBody(D.math[sm.m], sm.m)) : "";
+        return h + lkTwo(side, main);
+      case "r":
+        x = lkSplit(a, "#"); f = FILES[x[0]]; var g = f.regions[x[1]];
+        h = lkHead(k, g.t ? rich(g.t, g.gl && g.gl.title) : "Lines " + g.a + "&ndash;" + g.b, lkA("f:" + f.path, esc(f.path)) + ", lines " + g.a + "&ndash;" + g.b);
+        side = (g.p ? '<p class="lkp">' + rich(g.p, g.gl && g.gl.plain) + staleTag(g) + "</p>" : "") + eqChips(g.m);
+        return h + lkTwo(side, lkCode(f, g.a, g.b, { self: k, notes: false }));
+      case "n":
+        x = lkSplit(a, ":"); f = FILES[x[0]];
+        h = lkHead(k, esc(base(f.path)) + ":" + x[1], lkA("f:" + f.path, esc(f.path)));
+        var ni = null, best = null;
+        (f.regions || []).forEach(function (y, i) { if (y.k !== "skip" && y.a <= x[1] && y.b >= x[1] && (best == null || y.b - y.a < best)) { best = y.b - y.a; ni = i; } });
+        side = ni != null ? '<p class="small">In ' + lkA("r:" + f.path + "#" + ni, esc(flat(f.regions[ni].t) || "a region")) + "</p>" + (f.regions[ni].p ? '<p class="lkp">' + rich(f.regions[ni].p) + "</p>" : "") : "";
+        return h + lkTwo(side, lkCode(f, x[1] - 4, x[1] + 6, { mark: [x[1], x[1]], self: k }));
+      case "top":
+        return lkHead(k, esc(D.project.title), "") + lkTwo('<p class="lkp">' + rich(D.project.plain, D.project_gl && D.project_gl.plain) + "</p>",
+          lkSec("Stages", lkList(D.roots.map(function (c) { return { k: "c:" + c, name: D.concepts[c].title, where: firstLine(D.concepts[c].plain) }; }))));
+      case "L":
+        return lkHead(k, "How it is built", plural(D.layer_breaks.length, "layer break")) + lkList(D.layer_order.map(function (id) { return { k: "l:" + id, name: D.layers[id].title, where: firstLine(D.layers[id].plain) }; }));
+      case "help":
+        return '<div class="lkhelp">' + helpPanel() + "</div>";
+    }
+    return '<p class="muted">Nothing to show.</p>';
+  }
+  function lkTwo(side, main) {
+    if (!main) return '<div class="lkg one"><div class="lkc">' + side + "</div></div>";
+    if (!side) return '<div class="lkg one"><div class="lkc">' + main + "</div></div>";
+    return '<div class="lkg"><div class="lkc lkside">' + side + '</div><div class="lkc lkmain">' + main + "</div></div>";
+  }
+  // the equation of a label as an image sized from its TeX size, or its source
+  function eqBody(e, label) {
+    if (e.img) return eqImg(e, label);
+    return '<pre class="eqsrc" title="This equation did not render; its LaTeX source is shown">' + esc(e.tex || "") + "</pre>";
+  }
+
+  function lkTrail() {
+    var r = LK.i;
+    while (r > 0 && !LK.st[r].r) r--;
+    var from = Math.max(r, LK.i - 5), parts = [];
+    if (from > r) parts.push('<span class="lkmuted">' + plural(from - r, "earlier") + "</span>");
+    for (var j = from; j <= LK.i; j++) {
+      var nm = esc(lkName(LK.st[j].k));
+      parts.push(j === LK.i ? '<span class="lkcur">' + nm + "</span>" : '<button type="button" class="lktb" data-lkb="at" data-i="' + j + '">' + nm + "</button>");
+    }
+    return parts.join('<span class="sep">&rsaquo;</span>');
+  }
+  function lkRender() {
+    var p = $("lookup");
+    if (!p) return;
+    var cur = lkCur();
+    if (LK.open && (!cur || !lkValid(cur))) { LK.open = false; }
+    p.hidden = !LK.open;
+    if (document.body && document.body.classList) document.body.classList.toggle("lkopen", LK.open);
+    var sb = $("sheet-btn");
+    if (sb && sb.setAttribute) sb.setAttribute("aria-pressed", LK.open && cur === routeKey() ? "true" : "false");
+    if (!LK.open) { p.innerHTML = ""; return; }
+    p.style.height = lkHeight() + "px";
+    var pin = LK.pin && lkValid(LK.pin) && LK.pin !== cur ? LK.pin : null;
+    var go = keyHref(cur);
+    var bar = '<div class="lkgrip" data-lkgrip="1" title="Drag to resize" aria-hidden="true"></div>' +
+      '<div class="lkbar"><span class="lkname">Lookup</span>' +
+      '<button type="button" class="ib" data-lkb="back" aria-label="Back" title="Back"' + (LK.i > 0 ? "" : " disabled") + ">&lsaquo;</button>" +
+      '<button type="button" class="ib" data-lkb="fwd" aria-label="Forward" title="Forward"' + (LK.i < LK.st.length - 1 ? "" : " disabled") + ">&rsaquo;</button>" +
+      '<nav class="lktrail" aria-label="Lookup trail">' + lkTrail() + "</nav>" +
+      '<button type="button" data-lkb="pin" aria-pressed="' + (LK.pin === cur ? "true" : "false") + '" title="Keep this lookup in view while others open">' + (LK.pin === cur ? "Pinned" : "Pin") + "</button>" +
+      (go ? '<button type="button" data-lkb="go" title="Go to this place (' + MOD + '-click on a link does the same)">Go to</button>' : "") +
+      '<button type="button" class="ib" data-lkb="close" aria-label="Close the lookup pane" title="Close (Esc, or L)">&times;</button></div>';
+    var body = '<div class="lkbody' + (pin ? " pinned" : "") + '">' +
+      (pin ? '<div class="lkcol lkpinned"><div class="lkpinbar"><span>Pinned</span><button type="button" data-lkb="unpin">Unpin</button>' +
+        (keyHref(pin) ? '<button type="button" data-lkb="gopin">Go to</button>' : "") + '</div><div class="lk">' + lkView(pin) + "</div></div>" : "") +
+      '<div class="lkcol lkmaincol"><div class="lk" data-k="' + esc(cur) + '">' + lkView(cur) + "</div></div></div>";
+    p.innerHTML = bar + body;
+    lkPlace(p);
+    eqFit(p);
+  }
+  function lkHeight() {
+    var H = window.innerHeight || 900;
+    return Math.round(Math.max(LK_MIN_H, Math.min(LK.h, H * 0.7)));
+  }
+  // the notes beside a stretch of code in a lookup, each at the height of its first line
+  function lkPlace(root) {
+    if (!root.querySelectorAll) return;
+    Array.prototype.forEach.call(root.querySelectorAll(".lkcode"), function (c) {
+      var t = c.querySelector("table.code"), r = t && t.querySelector("tr");
+      if (!r || !r.offsetHeight) return;
+      var h = r.offsetHeight, a0 = +c.getAttribute("data-a"), bottom = 0;
+      Array.prototype.forEach.call(c.querySelectorAll(".lkn"), function (el) {
+        var top = Math.max(t.offsetTop + (+el.getAttribute("data-a") - a0) * h, bottom + 6);
+        el.style.top = top + "px";
+        bottom = top + el.offsetHeight;
+      });
+      var m = c.querySelector(".lkm");
+      if (m) m.style.minHeight = (bottom + 8) + "px";
+    });
+  }
+  function lkShow(open) {
+    var was = LK.open;
+    LK.open = open && !!lkCur();
+    lkRender();
+    lkSave();
+    if (was !== LK.open) lkRelayout();
+  }
+  function lkOpen(k, inside) {
+    if (!k || !lkValid(k)) return;
+    tipHide();
+    var cur = lkCur();
+    if (cur !== k) {
+      LK.st = LK.st.slice(0, LK.i + 1);
+      LK.st.push({ k: k, r: !inside || !LK.open });
+      if (LK.st.length > LK_MAX) LK.st = LK.st.slice(LK.st.length - LK_MAX);
+      LK.i = LK.st.length - 1;
+    }
+    logEv("lookup", lkTid(k), { from: inside ? "lookup" : "page" });
+    var body = LK.open && $("lookup").querySelector ? $("lookup").querySelector(".lkmaincol") : null;
+    lkShow(true);
+    if (body) { var nb = $("lookup").querySelector(".lkmaincol"); if (nb) nb.scrollTop = 0; }
+  }
+  function lkTid(k) {
+    var a = lkArg(k);
+    switch (lkKind(k)) {
+      case "eq": return "eq:" + a;
+      case "g": return "glossary:" + a;
+      case "help": return "help";
+      case "d": return "folder:" + a;
+      case "m": return "symbol-math:" + a;
+      default: return tid(keyHref(k) || "#");
+    }
+  }
+  function lkStep(d) {
+    var j = LK.i + d;
+    if (j < 0 || j >= LK.st.length) return;
+    LK.i = j;
+    lkRender();
+    lkSave();
+  }
+  function lkGo(k) {
+    var h = k && keyHref(k);
+    if (!h) return;
+    logEv("lookup-go", lkTid(k));
+    go(h);
+  }
+  function lkToggle() {
+    if (LK.open) { lkShow(false); return; }
+    if (!lkCur()) { lkOpen(routeKey(), false); return; }
+    lkShow(true);
+  }
+  // the middle and the canvas get the room the pane leaves
+  function lkRelayout() {
+    if (CV) cvResize(); else if (DG && !DG.cv) setupDiagram(DG.view); else if (CODE) { placeNotes(); syncMargin(); }
+  }
+  function lkButton(b) {
+    var w = b.getAttribute("data-lkb");
+    if (w === "back") lkStep(-1);
+    else if (w === "fwd") lkStep(1);
+    else if (w === "at") { LK.i = +b.getAttribute("data-i"); lkRender(); lkSave(); }
+    else if (w === "close") lkShow(false);
+    else if (w === "go") lkGo(lkCur());
+    else if (w === "gopin") lkGo(LK.pin);
+    else if (w === "pin") { LK.pin = LK.pin === lkCur() ? null : lkCur(); logEv("pin", lkTid(lkCur()), { on: !!LK.pin }); lkRender(); lkSave(); }
+    else if (w === "unpin") { LK.pin = null; lkRender(); lkSave(); }
+  }
+  // the element of a link that opens a lookup, and its item; links that move around the page itself
+  // (the outline, the breadcrumb, the search, the diagram, tiles, tool bars) keep navigating
+  var LK_SCOPE = "#panel, #lookup .lk, .lede, .mn, table.code, .ends, p.empty, .lkp, #tip";
+  function lkTarget(t) {
+    if (!t || !t.closest) return null;
+    var a = t.closest("[data-lk], a[data-eq], a[href]");
+    if (!a || !a.closest(LK_SCOPE) || a.closest(".lkbar, .codebar, .cvtools, .dtools, svg, .acts")) return null;
+    if (a.getAttribute("target") === "_blank") return null;
+    var k = a.getAttribute("data-lk");
+    if (!k && a.hasAttribute("data-eq")) k = "eq:" + a.getAttribute("data-eq");
+    if (!k) { var h = a.getAttribute("href"); if (!h || h === "#") return null; k = hrefKey(h); }
+    return k && lkValid(k) ? { el: a, k: k } : null;
+  }
+  // the preview card: name, a one-line explanation, an equation or a signature
+  function lkCard(k, el) {
+    var a = lkArg(k), line = "", extra = "", x;
+    // an identifier that is also a math symbol of the notes shows the symbol first
+    var smi = el && el.getAttribute ? el.getAttribute("data-sm") : null, cf = CODE && CODE.f;
+    if (smi != null && cf && cf.sm && cf.sm[+smi]) {
+      var m0 = cf.sm[+smi];
+      extra += '<div class="pcm">' + mathHtml(m0.tex) + (m0.mean ? ' <span class="muted">' + esc(m0.mean) + "</span>" : "") + "</div>";
+    }
+    switch (lkKind(k)) {
+      case "s": x = D.symbols[a]; var f = D.files[x.f]; extra += '<pre class="pcsig">' + esc(signature(x, (f.text || "").split("\n"))) + "</pre>"; line = firstLine(x.p) || base(f.path) + ":" + x.l; break;
+      case "f": line = firstLine(FILES[a].plain) || a; break;
+      case "c": line = firstLine(D.concepts[a].plain); break;
+      case "l": line = firstLine(D.layers[a].plain); break;
+      case "d": line = plural(D.files.filter(function (y) { return y.path.indexOf(a.replace(/\/$/, "") + "/") === 0; }).length, "file"); break;
+      case "eq": x = D.math[a]; if (x.img) extra = '<div class="pceq">' + eqImg(x, a) + "</div>"; line = x.section || ""; break;
+      case "g": x = glossTerm(a); line = x.p; if (x.m && D.math[x.m] && D.math[x.m].img) extra = '<div class="pceq">' + eqImg(D.math[x.m], x.m) + "</div>"; break;
+      case "m": x = lkSplit(a, "#"); var sm = FILES[x[0]].sm[x[1]]; extra = '<div class="pcm">' + mathHtml(sm.tex) + (sm.mean ? ' <span class="muted">' + esc(sm.mean) + "</span>" : "") + "</div>";
+        line = sm.m && D.math[sm.m] ? "Defined in " + lkName("eq:" + sm.m) + "." : ""; break;
+      case "r": x = lkSplit(a, "#"); var g = FILES[x[0]].regions[x[1]]; line = firstLine(g.p) || base(x[0]) + ", lines " + g.a + "-" + g.b; break;
+      case "n": x = lkSplit(a, ":"); line = ((FILES[x[0]].text || "").split("\n")[x[1] - 1] || "").trim(); extra = line ? '<pre class="pcsig">' + esc(line) + "</pre>" : ""; line = ""; break;
+      case "top": line = firstLine(D.project.plain); break;
+    }
+    var lineH = line ? '<div class="pcl">' + esc(line) + "</div>" : "";
+    var body = lkKind(k) === "g" ? lineH + extra : extra + lineH;
+    return '<div class="pck">' + esc(kindLabel(k)) + '</div><div class="tt">' + esc(lkName(k)) + "</div>" + body +
+      '<div class="pch">Click to look up' + (keyHref(k) ? ", " + MOD + "-click to go there" : "") + "</div>";
+  }
+  var LKH = { t: null, el: null };
+  function lkHoverStart(lt) {
+    if (LKH.hide) { clearTimeout(LKH.hide); LKH.hide = null; }
+    if (LKH.el === lt.el) return;
+    lkHoverEnd();
+    LKH.el = lt.el;
+    // the browser's own title tooltip would repeat the card
+    if (lt.el.hasAttribute("title")) { lt.el.setAttribute("data-title", lt.el.getAttribute("title")); lt.el.removeAttribute("title"); }
+    LKH.t = setTimeout(function () {
+      LKH.t = null;
+      if (LKH.el !== lt.el) return;
+      var t = $("tip");
+      t.className = "pc";
+      t.innerHTML = lkCard(lt.k, lt.el);
+      t.hidden = false;
+      eqFit(t);
+      var r = lt.el.getBoundingClientRect(), W = window.innerWidth || 1200, H = window.innerHeight || 800;
+      var w = t.offsetWidth || 320, hh = t.offsetHeight || 80;
+      var left = Math.max(8, Math.min(r.left, W - w - 8)), top = r.bottom + 8;
+      if (top + hh > H - 8) top = Math.max(8, r.top - hh - 8);
+      t.style.left = Math.round(left) + "px";
+      t.style.top = Math.round(top) + "px";
+      logEv("preview", lkTid(lt.k));
+    }, 300);
+  }
+  // the card goes after a short grace, so a pointer that only crosses an edge does not make it flicker
+  function lkHoverSoon() {
+    if (LKH.hide) clearTimeout(LKH.hide);
+    LKH.hide = setTimeout(function () { LKH.hide = null; lkHoverEnd(); }, 160);
+  }
+  function lkHoverEnd() {
+    if (LKH.hide) { clearTimeout(LKH.hide); LKH.hide = null; }
+    if (LKH.t) clearTimeout(LKH.t);
+    LKH.t = null;
+    if (LKH.el) { var t = $("tip"); if (t && t.className === "pc") { t.hidden = true; t.className = ""; } }
+    LKH.el = null;
+  }
+  function lkInit() {
+    var p = $("lookup");
+    if (!p || !p.addEventListener) return;
+    p.addEventListener("mousedown", function (e) {
+      if (!e.target.closest || !e.target.closest("[data-lkgrip]")) return;
+      e.preventDefault();
+      var y0 = e.clientY, h0 = lkHeight();
+      document.body.classList.add("lkdrag");
+      function mv(ev) { LK.h = Math.max(LK_MIN_H, Math.min((window.innerHeight || 900) * 0.7, h0 + y0 - ev.clientY)); p.style.height = Math.round(LK.h) + "px"; }
+      function up() {
+        window.removeEventListener("mousemove", mv);
+        window.removeEventListener("mouseup", up);
+        document.body.classList.remove("lkdrag");
+        lkSave();
+        lkPlace(p);
+        lkRelayout();
+        logEv("lookup-resize", "", { h: Math.round(LK.h) });
+      }
+      window.addEventListener("mousemove", mv);
+      window.addEventListener("mouseup", up);
+    });
+    lkRender();
+  }
+
   // ------------------------------------------------------------------ main
   var CODE = null;
   function render() {
@@ -2191,6 +2856,8 @@
     var prev = lastHash;
     lastHash = location.hash || "#";
     afterRender(prev);
+    var sb = $("sheet-btn");
+    if (sb && sb.setAttribute) sb.setAttribute("aria-pressed", LK.open && lkCur() === routeKey() ? "true" : "false");
     logEv("view", location.hash || "#", { level: levelName(r) });
   }
 
@@ -2265,6 +2932,8 @@
       applyOutline();
       if (was !== isNarrow()) renderCrumbs(chain(parse(location.hash)), parse(location.hash));
       else fitCrumbs();
+      if (LK.open) lkRender();
+      eqFit($("panel"));
       if (CV) cvResize(); else if (DG && !DG.cv) setupDiagram(DG.view); else { placeNotes(); syncMargin(); }
     }
 
@@ -2272,6 +2941,8 @@
     document.addEventListener("pointerover", function (e) {
       var t = e.target;
       if (!t.closest) return;
+      var lt = lkTarget(t);
+      if (lt) lkHoverStart(lt);
       var pi = t.closest("#panel a[href], #panel li[data-ef], #panel .eq[data-eq]");
       if (pi) { showLinked(pi); return; }
       var eg = t.closest(".diagram g.edge");
@@ -2305,6 +2976,8 @@
       var t = e.target, to = e.relatedTarget;
       if (!t.closest) return;
       function left(sel) { var a = t.closest(sel); return a && !(to && to.closest && to.closest(sel) === a); }
+      // (a pointerout with no element to go to is the window losing the pointer, not a move)
+      if (LKH.el && to && LKH.el.contains(t) && !LKH.el.contains(to)) lkHoverSoon();
       if (left("#panel a[href], #panel li[data-ef], #panel .eq[data-eq]")) linkedClear();
       if (left(".diagram g.edge")) { edgeHot(t.closest("g.edge"), false); tipHide(); linkedClear(); }
       else if (left(".diagram g.node")) { nodeHot(t.closest("g.node"), false); tipHide(); linkedClear(); }
@@ -2327,10 +3000,16 @@
     }
     buildSearch();
     initInput();
+    lkInit();
     window.addEventListener("hashchange", render);
     window.addEventListener("pagehide", logFlush);
     $("notes").addEventListener("change", function () { setNotes(!!this.checked); });
-    $("help-btn").addEventListener("click", function () { $("panel").innerHTML = helpPanel(); $("panel").scrollTop = 0; logEv("help", "open"); if (isCanvas()) toggleSheet(true); });
+    $("help-btn").addEventListener("click", function () {
+      logEv("help", "open");
+      if (isCanvas()) { lkOpen("help", false); return; }
+      $("panel").innerHTML = helpPanel(); $("panel").scrollTop = 0;
+      if (!SET.panel) togglePanel();
+    });
     $("q").addEventListener("input", showHits);
     $("q").addEventListener("keydown", function (e) {
       var links = $("hits").querySelectorAll("a");
@@ -2353,6 +3032,16 @@
       if (!t.closest) return;
       if (!$("hits").contains(t) && t !== $("q")) $("hits").hidden = true;
       if (!t.closest("#crmenu,[data-crumbs]")) closeCrumbMenu();
+      var lb = t.closest("[data-lkb]");
+      if (lb) { e.preventDefault(); lkButton(lb); return; }
+      var lt = lkTarget(t);
+      if (lt) {
+        e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        lkHoverEnd();
+        if (e.metaKey || e.ctrlKey) lkGo(lt.k); else lkOpen(lt.k, !!lt.el.closest("#lookup"));
+        return;
+      }
       var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit]");
       if (!a) return;
       if (a.hasAttribute("data-layout")) { e.preventDefault(); setLayout(a.getAttribute("data-layout")); return; }
@@ -2406,10 +3095,11 @@
       if (k === "Escape") {
         e.preventDefault();
         if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu();
-        else if (cv && SHEET) toggleSheet(false);
+        else if (LK.open) { lkShow(false); logEv("escape", "lookup"); }
         else up();
       }
       else if (k === "v" || k === "V") { e.preventDefault(); setLayout(cv ? "panes" : "canvas"); }
+      else if (k === "l" || k === "L") { e.preventDefault(); lkToggle(); }
       else if (cv && (k === "i" || k === "I" || k === "]")) { e.preventDefault(); toggleSheet(); }
       else if (cv && (k === "+" || k === "=")) { e.preventDefault(); cvZoomAt(null, null, 1.3); }
       else if (cv && (k === "-" || k === "_")) { e.preventDefault(); cvZoomAt(null, null, 1 / 1.3); }
