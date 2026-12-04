@@ -388,6 +388,38 @@ def build_math(math, labels, cache_dir, texbin, log, render=True):
 # Graphviz
 
 
+# Catch2 test cases are indexed as the functions their macros generate (CATCH2_INTERNAL_TEST_30);
+# the page names them by the first string literal of the macro, with the tags
+CATCH2_GENERATED = re.compile(r"^(?:CATCH2_INTERNAL_TEST_|____C_A_T_C_H____T_E_S_T____)\d+$")
+CATCH2_MACRO = re.compile(r"\b(?:TEMPLATE_(?:PRODUCT_|LIST_)?TEST_CASE(?:_METHOD)?(?:_SIG)?|TEST_CASE(?:_METHOD)?|SCENARIO(?:_METHOD)?"
+                          r"|METHOD_AS_TEST_CASE|REGISTER_TEST_CASE)\s*\(")
+STRING_LIT = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+
+
+def catch2_name(name, lines, line):
+    """'name [tags]' of the Catch2 test case whose generated function is name, or None."""
+    if not CATCH2_GENERATED.match(name or "") or not lines or not 1 <= line <= len(lines):
+        return None
+    text = "\n".join(lines[line - 1:line + 4])
+    m = CATCH2_MACRO.search(text)
+    if not m:
+        return None
+    depth, i = 1, m.end()
+    while i < len(text) and depth:
+        ch = text[i]
+        if ch == '"':
+            s = STRING_LIT.match(text, i)
+            i = s.end() if s else i + 1
+            continue
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        i += 1
+    lits = [x.replace('\\"', '"').replace("\\\\", "\\") for x in STRING_LIT.findall(text[m.end():i])]
+    if not lits or not lits[0].strip():
+        return None
+    tags = lits[1].strip() if len(lits) > 1 and lits[1].strip().startswith("[") else ""
+    return lits[0].strip() + (" " + tags if tags else "")
+
+
 def q(s):
     return '"' + str(s).replace(BS, BS + BS).replace('"', BS + '"').replace("\n", BS + "n") + '"'
 
@@ -718,7 +750,10 @@ class Builder:
                     "href": "#f/" + p, "tip": short(plain) or p, "fill": "#fffaf0", "border": "#b08a4a"}
         c = C.concepts[item]
         nfiles = len(self.files_under(item))
-        sub = (f"{len(c['children'])} parts, " if c["children"] else "") + f"{nfiles} file{'s' if nfiles != 1 else ''}"
+        if not c["children"] and not nfiles:
+            sub = "written by the programs"  # a place with no code: what the programs write
+        else:
+            sub = (f"{len(c['children'])} parts, " if c["children"] else "") + f"{nfiles} file{'s' if nfiles != 1 else ''}"
         return {"id": "n_" + _safe(item), "label": c["title"], "sub": sub, "href": "#c/" + item,
                 "tip": short(c["plain"]) or c["title"]}
 
@@ -1143,6 +1178,7 @@ class Builder:
             plain = (self.sym_content(s) or {}).get("plain", "")
             parts = s["qualified_name"].split("::")
             label = "::".join(parts[-2:]) if s["kind"] in ("method", "constructor", "destructor") else parts[-1]
+            label = catch2_name(s["name"], (f["text"] or "").split("\n"), s["start_line"]) or label
             nodes.append({"id": nid[item], "label": label, "wrap": 34,
                           "sub": f"{s['kind'].replace('_', ' ')}, line {s['start_line']}", "href": f"#s/{s['id']}",
                           "tip": short(plain) or s["qualified_name"], "fill": "#f3faf3", "border": "#5d9b62"})
@@ -1304,6 +1340,9 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
                "e": s["end_line"], "nl": s["name_line"], "d": s["is_defined"], "o": 1 if s["id"] in B.outline else 0}
         if s["signature"]:
             rec["sig"] = s["signature"]
+        tc = catch2_name(s["name"], lines_of[s["file_id"]], s["start_line"])
+        if tc:
+            rec["q"], rec["tc"] = tc, 1
         if e.get("plain"):
             rec["p"] = e["plain"]
             if e.get("sha256") and e["sha256"] not in entry_hashes[id(e)]:

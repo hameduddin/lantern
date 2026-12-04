@@ -35,7 +35,7 @@
   }
   function save(k, v) { try { if (STORE) STORE.setItem("lantern." + k, JSON.stringify(v)); } catch (e) { /* private mode */ } }
   var SET = load("prefs", {});
-  [["notes", true], ["outline", true], ["log", true], ["imlabels", false]].forEach(function (x) { if (typeof SET[x[0]] !== "boolean") SET[x[0]] = x[1]; });
+  [["notes", true], ["outline", true], ["log", true], ["imlabels", false], ["panel", true]].forEach(function (x) { if (typeof SET[x[0]] !== "boolean") SET[x[0]] = x[1]; });
   function savePrefs() { save("prefs", SET); }
 
   function $(id) { return document.getElementById(id); }
@@ -56,6 +56,8 @@
     return x && x.stale ? ' <span class="stale" title="The code changed after this explanation was written">may be out of date</span>' : "";
   }
   function shortName(q) { var p = String(q).split("::"); return p[p.length - 1]; }
+  // the short name of a symbol; a test case keeps its whole name (it may contain "::")
+  function sname(s) { return s.tc ? s.q : shortName(s.q); }
   function plural(n, w) { return n + " " + w + (n === 1 ? "" : "s"); }
   var raf = typeof window.requestAnimationFrame === "function" ? function (f) { return window.requestAnimationFrame(f); } : function (f) { return setTimeout(f, 16); };
 
@@ -126,7 +128,7 @@
       });
     }
     if (file) out.push({ label: base(file.path), href: "#f/" + file.path, level: "file", path: file.path });
-    if (sym) out.push({ label: shortName(sym.q), href: "#s/" + sym.id, level: "function", sym: sym.id });
+    if (sym) out.push({ label: sname(sym), href: "#s/" + sym.id, level: "function", sym: sym.id });
     if (r.t === "missing") out.push({ label: "Not found", href: "#", level: "missing" });
     return out;
   }
@@ -161,16 +163,62 @@
   function conceptLevel(id) { return id === SINGLE_ROOT ? "Overview" : (D.concepts[id].children.length ? "Stage" : "Group"); }
   function tag(name, cls) { return '<span class="level' + (cls ? " " + cls : "") + '">' + esc(name) + "</span>"; }
   var OUTLINE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="6" y1="3" x2="6" y2="13" stroke="currentColor"/></svg>';
-  // one line: the first and last places in full, the middle ones shortened (full name on hover)
+  // one line, every place shown whole; when they do not fit, the middle places fold into one "..."
+  // button whose menu lists them
+  var CRUMBS = null;
+  function crumbPath(c, k) {
+    // k: how many places after the first are folded
+    var parts = [];
+    c.forEach(function (x, i) {
+      var last = i === c.length - 1;
+      if (i >= 1 && i <= k && !last) {
+        if (i === 1) parts.push('<button type="button" class="cr crmore" data-crumbs="1" aria-haspopup="true" aria-expanded="false" title="' +
+          esc(c.slice(1, k + 1).map(function (y) { return y.label; }).join(" > ")) + '">...</button>');
+        return;
+      }
+      parts.push(last ? '<span class="cr cur">' + esc(x.label) + "</span>" : '<a class="cr" href="' + esc(x.href) + '">' + esc(x.label) + "</a>");
+    });
+    return parts.join('<span class="sep">&rsaquo;</span>');
+  }
+  function fitCrumbs() {
+    var p = $("crumbs").querySelector ? $("crumbs").querySelector(".path") : null;
+    if (!p || !CRUMBS) return;
+    closeCrumbMenu();
+    var c = CRUMBS.c, k = 0;
+    p.innerHTML = crumbPath(c, 0);
+    while (p.scrollWidth > p.clientWidth + 1 && k < c.length - 2) { k++; p.innerHTML = crumbPath(c, k); }
+    CRUMBS.k = k;
+  }
+  function closeCrumbMenu() {
+    var m = $("crmenu");
+    if (m && m.parentNode) m.parentNode.removeChild(m);
+    var b = $("crumbs").querySelector ? $("crumbs").querySelector(".crmore") : null;
+    if (b) b.setAttribute("aria-expanded", "false");
+  }
+  function crumbMenu() {
+    if ($("crmenu") && $("crmenu").parentNode) { closeCrumbMenu(); return; }
+    var b = $("crumbs").querySelector ? $("crumbs").querySelector(".crmore") : null;
+    if (!b || !CRUMBS) return;
+    var m = document.createElement("div");
+    m.id = "crmenu";
+    m.setAttribute("role", "menu");
+    m.innerHTML = CRUMBS.c.slice(1, CRUMBS.k + 1).map(function (x) {
+      return '<a role="menuitem" href="' + esc(x.href) + '">' + esc(x.label) + "</a>";
+    }).join("");
+    var r = b.getBoundingClientRect(), cr = $("crumbs").getBoundingClientRect();
+    m.style.left = (r.left - cr.left) + "px";
+    m.style.top = (r.bottom - cr.top + 4) + "px";
+    $("crumbs").appendChild(m);
+    b.setAttribute("aria-expanded", "true");
+    var first = m.querySelector && m.querySelector("a");
+    if (first) first.focus();
+  }
   function renderCrumbs(c, r) {
+    CRUMBS = { c: c, k: 0 };
     var on = outlineShown();
     var html = '<button type="button" id="outline-btn" data-outline="1" aria-controls="outline" aria-pressed="' + (on ? "true" : "false") +
       '" title="' + (on ? "Hide" : "Show") + ' the outline (O)">' + OUTLINE_ICON + "<span>Outline</span></button>";
-    html += '<div class="path">' + c.map(function (x, i) {
-      var last = i === c.length - 1, cls = last ? "cr cur" : (i === 0 ? "cr first" : "cr mid");
-      return last ? '<span class="' + cls + '" title="' + esc(x.label) + '">' + esc(x.label) + "</span>"
-        : '<a class="' + cls + '" href="' + esc(x.href) + '" title="' + esc(x.label) + '">' + esc(x.label) + "</a>";
-    }).join('<span class="sep">&rsaquo;</span>') + "</div>";
+    html += '<div class="path">' + crumbPath(c, 0) + "</div>";
     html += c.length > 1 ? '<span class="up"><kbd>Esc</kbd> <a href="' + esc(c[c.length - 2].href) + '">up one level</a></span>' : "";
     var here = levelName(r);
     var steps = LADDER[modeOf(r)].slice();
@@ -179,6 +227,7 @@
       return '<span class="' + (n === here ? "on" : "") + '">' + esc(n) + "</span>";
     }).join("<i>&rsaquo;</i>") + "</div>";
     $("crumbs").innerHTML = html;
+    fitCrumbs();
   }
   // add a class to the diagram box whose link is href (inside root)
   function markNode(root, href, cls) {
@@ -211,6 +260,26 @@
       b.setAttribute("title", (on ? "Hide" : "Show") + " the outline (O)");
     }
   }
+  // the right pane can fold to a thin strip, so the code gets the width; the choice is kept
+  function applyPanel() {
+    if (document.body && document.body.classList) document.body.classList.toggle("no-panel", !SET.panel);
+    var b = $("panel-btn");
+    if (b && b.setAttribute) {
+      b.setAttribute("aria-pressed", SET.panel ? "false" : "true");
+      b.setAttribute("aria-expanded", SET.panel ? "true" : "false");
+      b.setAttribute("title", (SET.panel ? "Hide" : "Show") + " the explanation pane ( ] )");
+      b.innerHTML = SET.panel ? "&rsaquo;" : "&lsaquo;";
+    }
+    var p = $("panel");
+    if (p && p.setAttribute) p.setAttribute("aria-hidden", SET.panel ? "false" : "true");
+  }
+  function togglePanel() {
+    SET.panel = !SET.panel;
+    savePrefs();
+    applyPanel();
+    logEv("toggle", "panel", { on: SET.panel });
+    if (DG) setupDiagram(DG.view); else if (CODE) { placeNotes(); syncMargin(); }
+  }
   function toggleOutline() {
     if (isNarrow()) NARROW_OPEN = !NARROW_OPEN;
     else { SET.outline = !SET.outline; savePrefs(); }
@@ -234,8 +303,8 @@
       if (c.children.length) what.push(plural(c.children.length, "part"));
       if (c.members.length || !c.children.length) what.push(plural(c.members.length, "file"));
       return '<li><details data-c="' + esc(id) + '"><summary><a href="#c/' + esc(id) + '" data-o="c:' + esc(id) +
-        '" title="' + esc(firstLine(c.plain)) + '">' + esc(c.title) + '</a><span class="count" title="' + esc(what.join(" and ")) + '">' + n +
-        "</span></summary><ul>" + inner + "</ul></details></li>";
+        '" title="' + esc(firstLine(c.plain)) + '">' + esc(c.title) + "</a>" +
+        (n ? '<span class="count" title="' + esc(what.join(" and ")) + '">' + n + "</span>" : "") + "</summary><ul>" + inner + "</ul></details></li>";
     }
     function layerLi(id) {
       var l = D.layers[id];
@@ -298,13 +367,21 @@
     if (!e || e.missing) return '<div class="eq" title="[IM ' + esc(label) + ']"><div class="eqh"><b>[IM ' + esc(label) + ']</b></div><p class="muted small">' +
       (e ? "This label is not in the notes." : "No notes were given to this build.") + "</p></div>";
     var head = '<div class="eqh"><span>' + (e.number && e.kind === "equation" ? "<b>(" + esc(e.number) + ")</b> " : "") +
-      esc(e.section || "") + "</span>" + (D.pdf ? "<span>" + pdfLink(e) + "</span>" : "") + "</div>";
+      esc(eqName(e.target || label)) + "</span>" + (D.pdf ? "<span>" + pdfLink(e) + "</span>" : "") + "</div>";
     var body;
     if (e.img) {
       var w = e.w ? ' style="width:' + (e.w * 1.3).toFixed(1) + 'pt"' : "";
       body = '<div class="eqimg"><img alt="' + esc(e.tex || label) + '" src="' + e.img + '"' + w + "></div>";
     } else body = '<pre title="This equation did not render; its LaTeX source is shown">' + esc(e.tex || "") + "</pre>";
-    return '<div class="eq' + (focus ? " focus" : "") + '" data-eq="' + esc(label) + '" title="[IM ' + esc(label) + ']">' + head + body + iml + "</div>";
+    return '<div class="eq' + (focus ? " focus" : "") + '" data-eq="' + esc(label) + '" title="' + esc(e.section || "") + '">' + head + body + iml + "</div>";
+  }
+  // the name of an equation: the short title its label gives (solvers.slepc_eps:shift_invert is
+  // "Shift invert")
+  function eqName(label) {
+    var s = String(label);
+    s = s.indexOf(":") >= 0 ? s.slice(s.lastIndexOf(":") + 1) : s.slice(s.lastIndexOf(".") + 1);
+    s = s.replace(/[_\-]+/g, " ").trim();
+    return s ? s.charAt(0).toUpperCase() + s.slice(1) : label;
   }
   // the math of a place: the sections of the notes as one line, the equations as cards
   function eqSection(labels, title) {
@@ -647,6 +724,21 @@
     return (analogy ? '<p class="lede"><i>Think of it as: ' + esc(analogy) + "</i></p>" : "") +
       (plain ? '<p class="lede">' + rich(plain) + "</p>" : "");
   }
+  // a description shown by its first sentence, with "more" to show the rest in place
+  function ledeMore(t) {
+    t = String(t || "").replace(/\s+/g, " ").trim();
+    var depth = 0, tick = false, cut = -1;
+    for (var i = 0; i < t.length - 1 && cut < 0; i++) {
+      var ch = t[i];
+      if (ch === "`") tick = !tick;
+      else if (!tick && t.substr(i, 2) === "[[") depth++;
+      else if (!tick && t.substr(i, 2) === "]]" && depth) depth--;
+      else if (!tick && !depth && /[.!?]/.test(ch) && t[i + 1] === " " && /[A-Z0-9(\[`"]/.test(t[i + 2] || "")) cut = i + 1;
+    }
+    if (cut < 0) return '<p class="lede">' + rich(t) + "</p>";
+    return '<p class="lede">' + rich(t.slice(0, cut)) + '<span class="lrest" hidden> ' + rich(t.slice(cut + 1)) + "</span> " +
+      '<a href="#" class="more" data-more="1" aria-expanded="false">more</a></p>';
+  }
   function renderLayers() {
     var h = head("Layers", "How it is built", "layer");
     h += '<p class="lede">The code in layers, top to bottom: each layer may use the layers below it. ' +
@@ -787,7 +879,7 @@
       }
       out += " " + t;
     }
-    return s.sig ? s.sig.replace(/\s*\(/, " " + shortName(s.q) + "(") : s.q;
+    return s.sig ? s.sig.replace(/\s*\(/, " " + sname(s) + "(") : s.q;
   }
   function renderCode(f, line, sym, raw) {
     var lines = f.text == null ? [] : f.text.split("\n");
@@ -799,12 +891,12 @@
       (f.text == null ? "" : '<a href="' + esc(raw ? "#f/" + f.path : "#raw/" + f.path) + '">' + (raw ? "Show the annotated code" : "Show the raw file") + "</a>") +
       (wc ? '<a href="' + esc(wc) + '" target="_blank">Open the working copy</a>' : "") + "</div>";
     if (sym) {
-      h = head(kindName(sym), shortName(sym.q), "code", staleTag(sym));
+      h = head(kindName(sym), sname(sym), "code", staleTag(sym));
       h += '<pre class="sig">' + esc(signature(sym, lines)) + "</pre>";
-      if (sym.p) h += '<p class="lede clamp">' + rich(sym.p) + "</p>";
+      if (sym.p) h += ledeMore(sym.p);
     } else {
       h = head("File", f.path, "file", staleTag(f));
-      if (f.plain) h += '<p class="lede clamp">' + rich(f.plain) + "</p>";
+      if (f.plain) h += ledeMore(f.plain);
     }
     h += bar;
     var v = $("view");
@@ -858,8 +950,15 @@
     if (!sc || !mi || !CODE) return;
     mi.style.transform = "translateY(" + (-sc.scrollTop) + "px)";
     var top = sc.scrollTop, bot = top + (sc.clientHeight || 0), any = false;
+    var g = rowGeom();
     Array.prototype.forEach.call(mi.querySelectorAll(".mn"), function (el) {
       var t = el.offsetTop || 0, b = t + (el.offsetHeight || 0);
+      // a note shown only on hover counts by its region
+      if (el.classList.contains("float")) {
+        var x = CODE.notes[+el.getAttribute("data-i")];
+        if (!g || !x) return;
+        t = g.top + (x.a - 1) * g.h; b = g.top + x.b * g.h;
+      }
       if (b > top && t < bot) any = true;
     });
     if (wrap && wrap.classList) wrap.classList.toggle("nomargin", !SET.notes || !CODE.notes.length || (!any && !!sc.clientHeight));
@@ -869,7 +968,7 @@
   function codeNotes(f, n) {
     var out = [];
     (SYMS_BY_FILE[f.i] || []).forEach(function (s) {
-      if (s.p && s.l >= 1 && s.l <= n) out.push({ a: s.l, b: Math.min(Math.max(s.e, s.l), n), t: shortName(s.q), href: "#s/" + s.id, p: s.p, m: s.m, stale: s.stale });
+      if (s.p && s.l >= 1 && s.l <= n) out.push({ a: s.l, b: Math.min(Math.max(s.e, s.l), n), t: sname(s), href: "#s/" + s.id, p: s.p, m: s.m, stale: s.stale });
     });
     (f.regions || []).forEach(function (g) {
       if (g.k === "skip" || !(g.t || g.p) || g.a < 1 || g.b > n) return;
@@ -882,7 +981,7 @@
     return '<div class="mn" data-i="' + i + '">' +
       (x.t ? (x.href ? '<a class="mt" href="' + esc(x.href) + '">' + esc(flat(x.t)) + "</a>" : '<span class="mt">' + rich(x.t) + "</span>") : "") +
       (x.p ? " " + rich(x.p) : "") + staleTag(x) +
-      (x.m && x.m.length ? " " + x.m.map(function (l) { return '<a class="im" data-eq="' + esc(l) + '" title="Show this equation">[IM ' + esc(l) + "]</a>"; }).join(" ") : "") +
+      (x.m && x.m.length ? '<span class="nim"> ' + x.m.map(function (l) { return '<a class="im" data-eq="' + esc(l) + '" title="Show this equation">[IM ' + esc(l) + "]</a>"; }).join(" ") + "</span>" : "") +
       "</div>";
   }
   function rowGeom() {
@@ -891,18 +990,24 @@
     if (!r || !r.offsetHeight) return null;
     return { top: t.offsetTop, h: r.offsetHeight };
   }
-  // each note at the height of its first line, pushed down only as far as needed not to overlap
+  // each note starts at the first line of its region (clamped to three lines); a note that collides
+  // with the one above moves down, but only while it still sits beside its region; one that cannot
+  // is shown only while its region is hovered
   function placeNotes() {
     var v = $("view"), m = v.querySelector ? v.querySelector(".margin .mi") : null, g = rowGeom();
     if (!m || !g || !CODE) return;
-    var bottom = 0;
+    var bottom = 0, end = 0;
     Array.prototype.forEach.call(m.querySelectorAll(".mn"), function (el) {
       var x = CODE.notes[+el.getAttribute("data-i")];
-      var top = Math.max(g.top + (x.a - 1) * g.h, bottom + 8);
+      var want = g.top + (x.a - 1) * g.h, limit = Math.max(g.top + (x.b - 1) * g.h, want + g.h);
+      var top = Math.max(want, bottom + 6);
+      el.classList.remove("float");
+      if (top > limit) { el.classList.add("float"); el.style.top = want + "px"; return; }
       el.style.top = top + "px";
       bottom = top + el.offsetHeight;
+      end = Math.max(end, bottom);
     });
-    m.style.minHeight = (bottom + 40) + "px";
+    m.style.minHeight = (end + 40) + "px";
   }
   // a note and its lines light up together, from either side
   function noteHot(i) {
@@ -930,6 +1035,7 @@
     savePrefs();
     if (document.body && document.body.classList) document.body.classList.toggle("imlabels", on);
     Array.prototype.forEach.call($("panel").querySelectorAll ? $("panel").querySelectorAll("a.labtog") : [], function (a) { a.textContent = on ? "hide labels" : "show labels"; });
+    if (CODE) { placeNotes(); syncMargin(); }
   }
   function setNotes(on) {
     SET.notes = on;
@@ -1014,8 +1120,9 @@
       "<p>Solid blue arrows are described flows of data from one part to the next. Dashed grey arrows are code links found by the indexer; their width grows with the number of calls and references. " +
       "The links that leave a level are listed under its diagram (Used by, Uses).</p>" +
       "<h3>Code</h3><p>The margin holds the explanation of each definition and the written notes on line ranges, each at the height of its first line. Hover a note or a line to mark the lines it covers. " +
+      "Long notes show three lines; hover one to read it all. A note with no room beside its lines appears when you hover those lines. " +
       "<kbd>A</kbd> or the Annotations switch shows or hides all notes. A comment like [IM label] links to the equation it implements.</p>" +
-      "<h3>Keys</h3><p><kbd>Esc</kbd> goes up one level, <kbd>/</kbd> jumps to search, <kbd>O</kbd> shows or hides the outline, <kbd>A</kbd> shows or hides the notes. The browser's Back and Forward work.</p>" +
+      "<h3>Keys</h3><p><kbd>Esc</kbd> goes up one level, <kbd>/</kbd> jumps to search, <kbd>O</kbd> shows or hides the outline, <kbd>]</kbd> shows or hides this pane, <kbd>A</kbd> shows or hides the notes. The browser's Back and Forward work.</p>" +
       "<h3>Math</h3><p>Equations come from the notes that state the math the code implements; <i>open in the PDF</i> jumps to an equation in the notes.</p>" +
       '<p>Explanations marked <span class="stale">may be out of date</span> were written for an older version of the code.</p>' +
       "<h3>Interaction log</h3><p class=\"small\">" + (SET.log ? "On" : "Off") + ": page events (views, searches, zooms) are kept in this browser only, for later analysis. " +
@@ -1380,7 +1487,7 @@
     var n = DG && DG.view ? DG.view.nodes.filter(function (x) { return x.id === id; })[0] : null;
     return n ? n.label : id;
   }
-  function symName(id) { var s = D.symbols[id]; return s ? shortName(s.q) : "?"; }
+  function symName(id) { var s = D.symbols[id]; return s ? sname(s) : "?"; }
   function edgeTip(e) {
     var h = '<div class="tt">' + esc(nodeName(e.from)) + " &rarr; " + esc(nodeName(e.to)) + "</div>";
     if (e.flow) h += '<div class="flowlab">' + esc(flat(String(e.label || "").split("\n")[0])) + "</div>";
@@ -1523,6 +1630,7 @@
       var was = document.body.classList.contains("narrow");
       applyOutline();
       if (was !== isNarrow()) renderCrumbs(chain(parse(location.hash)), parse(location.hash));
+      else fitCrumbs();
       if (DG) setupDiagram(DG.view); else { placeNotes(); syncMargin(); }
     });
 
@@ -1567,6 +1675,7 @@
     $("commit").title = "The commit this page shows";
     if (HAS_LAYERS) $("modes").hidden = false;
     applyOutline();
+    applyPanel();
     var cb = $("notes");
     if (cb) cb.checked = SET.notes;
     if (document.body && document.body.classList) {
@@ -1600,9 +1709,20 @@
       var t = e.target;
       if (!t.closest) return;
       if (!$("hits").contains(t) && t !== $("q")) $("hits").hidden = true;
-      var a = t.closest("[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act]");
+      if (!t.closest("#crmenu,[data-crumbs]")) closeCrumbMenu();
+      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act]");
       if (!a) return;
       if (a.hasAttribute("data-outline")) { e.preventDefault(); toggleOutline(); return; }
+      if (a.hasAttribute("data-panel")) { e.preventDefault(); togglePanel(); return; }
+      if (a.hasAttribute("data-crumbs")) { e.preventDefault(); crumbMenu(); return; }
+      if (a.hasAttribute("data-more")) {
+        e.preventDefault();
+        var rest = a.parentNode && a.parentNode.querySelector(".lrest");
+        if (rest) rest.hidden = false;
+        if (a.parentNode) a.parentNode.removeChild(a);
+        if (CODE) { placeNotes(); syncMargin(); }
+        return;
+      }
       if (a.hasAttribute("data-imlabels")) { e.preventDefault(); setLabels(!SET.imlabels); return; }
       if (a.hasAttribute("data-zoom")) { e.preventDefault(); zoomAt(null, null, +a.getAttribute("data-zoom")); return; }
       if (a.hasAttribute("data-mode")) {
@@ -1634,7 +1754,8 @@
       var inField = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "");
       if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
       var k = e.key;
-      if (k === "Escape") { e.preventDefault(); up(); }
+      if (k === "Escape") { e.preventDefault(); if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu(); else up(); }
+      else if (k === "]") { e.preventDefault(); togglePanel(); }
       else if (k === "+" || k === "=") { e.preventDefault(); zoomAt(null, null, 1.3); }
       else if (k === "-" || k === "_") { e.preventDefault(); zoomAt(null, null, 1 / 1.3); }
       else if (k === "0") { e.preventDefault(); resetZoom(true); }

@@ -106,6 +106,9 @@ try {
   key("o"); checks.outlineToggle = hidden && !body.classList.contains("no-outline");
   key("a"); const bare = body.classList.contains("bare");
   key("a"); checks.notesToggle = bare && !body.classList.contains("bare");
+  // ] folds the right pane and the choice is kept
+  key("]"); const folded = body.classList.contains("no-panel") && /"panel":false/.test(store["lantern.prefs"] || "");
+  key("]"); checks.panelToggle = folded && !body.classList.contains("no-panel");
   // the help panel
   fire(els["help-btn"]._l, "click", {}); flush();
   checks.help = els.panel.innerHTML.includes("How to read");

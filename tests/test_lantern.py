@@ -18,7 +18,7 @@ from lantern import globs
 from lantern.backends import libclang_backend, scip_backend
 from lantern import knowledge as K
 from lantern.backends import python_backend
-from lantern.build import Builder, build
+from lantern.build import Builder, build, catch2_name
 from lantern.check import check
 from lantern.config import load_config
 from lantern.index import run_index
@@ -287,6 +287,13 @@ class SampleIndex(unittest.TestCase):
         red = [e for e in top["edges"] if e.get("brk")]
         self.assertEqual(len(red), 1)
         self.assertTrue(any(n.get("brk") for n in data["views"]["l/formulas"]["nodes"]))
+
+    def test_catch2_names(self):
+        lines = ['TEST_CASE("Blasius \\"similarity\\" solution", "[blasius][slow]") {',
+                 'TEST_CASE_METHOD(Fixture,', '                 "with a fixture") {']
+        self.assertEqual(catch2_name("CATCH2_INTERNAL_TEST_0", lines, 1), 'Blasius "similarity" solution [blasius][slow]')
+        self.assertEqual(catch2_name("CATCH2_INTERNAL_TEST_3", lines, 2), "with a fixture")
+        self.assertIsNone(catch2_name("solve", lines, 1))
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_page_script(self):
