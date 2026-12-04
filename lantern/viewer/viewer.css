@@ -537,3 +537,6 @@ body.vo-names-outline a.mx.mb { border: 1px solid color-mix(in srgb, var(--hb) 5
 .pends p.ends { margin: 4px 0; font-size: var(--fs-body); }
 .nl.esc .nt, .cvl.esc .nt { font-weight: 400 !important; font-size: 12px !important; color: var(--text-2); }
 .nl.esc .ns, .cvl.esc .ns { display: none; }
+.diagram svg g.cluster a:hover path, .diagram svg g.cluster a:hover polygon { stroke-width: 2.4; }
+.diagram svg g.cluster text { font-weight: 600; }
+.diagram:not(.htmltext) svg text { font-family: var(--font-ui, system-ui, sans-serif); }

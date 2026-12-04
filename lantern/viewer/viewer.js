@@ -449,6 +449,7 @@
     { g: "Appearance", id: "names", label: "Names in text", choices: [["dot", "link with dot"], ["outline", "outlined"]], dflt: "dot" },
     { g: "Appearance", id: "colorBy", label: "Colour by", choices: [["position", "position"], ["layer", "layer"]], dflt: "position", when: function () { return HAS_LAYERS; } },
     { g: "Diagrams", id: "outside", label: "Show outside links", choices: [["on", "on"], ["off", "off"]], dflt: "on" },
+    { g: "Diagrams", id: "everything", label: "Show everything at once", choices: [["off", "off"], ["on", "on"]], dflt: "off" },
     { g: "Diagrams", id: "margins", label: "White space around a diagram", choices: [["on", "roomy"], ["off", "tight"]], dflt: "on" },
     { g: "Code", id: "rawhl", label: "Syntax colours in the raw view", choices: ONOFF, dflt: "on",
       get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
@@ -1172,8 +1173,9 @@
     h += '<p class="lede">The code in layers, top to bottom: each layer may use the layers below it. ' +
       (D.layer_breaks.length ? '<span class="brk">' + plural(D.layer_breaks.length, "layer break") +
         "</span> (a lower layer using a higher one) are drawn in red and listed " + (isCanvas() ? "in the details" : "on the right") + "." : "No layer breaks: every layer uses only the layers below it.") + "</p>";
-    if (isCanvas() && D.views.L && D.views.L.svg) cvShow("Layers", "layer", "Architecture", h.slice(h.indexOf('<p class="lede">')), D.views.L);
-    else showView(h + diagram(D.views.L, LHINT), D.views.L);
+    var LV = vopt("everything") === "on" && D.views["L*"] && D.views["L*"].svg ? D.views["L*"] : D.views.L;
+    if (isCanvas() && LV && LV.svg) cvShow("Layers", "layer", "Architecture", h.slice(h.indexOf('<p class="lede">')), LV);
+    else showView(h + diagram(LV, LHINT), LV);
     setPanel("#L", layersPanel());
   }
   function renderLayer(id) {
@@ -1185,7 +1187,7 @@
     setPanel("#l/" + id, layerPanel(id));
   }
   function renderTop() {
-    var v = D.views[""];
+    var v = vopt("everything") === "on" && D.views["*"] && D.views["*"].svg ? D.views["*"] : D.views[""];
     var h = head("Overview", D.project.title) + lede(D.project.plain, null, D.project_gl);
     if (isCanvas() && v && v.svg) cvShow("Overview", "", D.project.title, ledeMore(D.project.plain, D.project_gl && D.project_gl.plain), v);
     else showView(h + diagram(v, HINT), v);
@@ -1775,7 +1777,7 @@
     var fm = fitMargins(d.clientWidth || 0, d.clientHeight || 0);
     var aw = Math.max((d.clientWidth || 0) - 2 * fm.x, 200), ah = Math.max((d.clientHeight || 0) - 2 * fm.y, 160);
     // fit the pane, width and height; scroll only after the reader zooms in
-    var b = Math.max(0.3, Math.min(1.15, aw / W, ah / H));
+    var b = Math.max(view.all ? 0.05 : 0.3, Math.min(1.15, aw / W, ah / H));
     DG = { d: d, z: z, svg: svg, lab: lab, W: W, H: H, base: b, nodes: [], view: view, fitS: 1 };
     svg.removeAttribute("width");
     svg.removeAttribute("height");
@@ -1783,6 +1785,7 @@
     z.style.height = Math.ceil(H * b) + "px";
     d.style.paddingTop = d.style.paddingBottom = Math.round(fm.y) + "px";
     sizeSvg();
+    if (view.all) { d.classList.remove("htmltext"); lab.innerHTML = ""; return; } // nested clusters keep the drawing's own text
     d.classList.add("htmltext");
     // the labels are laid out again from scratch on every call (a resize, a pane toggle): the old
     // ones go first, so a box never carries two
@@ -2298,7 +2301,7 @@
     v.innerHTML = '<div class="cvhead"><div class="cvt">' + head(level, title, cls) + ledeHtml +
       '<p class="hint">Scroll or pinch to zoom, drag to move. Zoom into a box, or click it, to open it; zoom out to go up a level.</p></div>' +
       '<div class="cvtools">' + tools + "</div></div>" +
-      '<div class="diagram cvstage htmltext' + (showCode ? "" : " hidecode") + '">' + vsvg(view) + '<div class="cvlabels" aria-hidden="true"></div></div>';
+      '<div class="diagram cvstage' + (view.all ? "" : " htmltext") + (showCode ? "" : " hidecode") + '">' + vsvg(view) + '<div class="cvlabels" aria-hidden="true"></div></div>';
     CODE = null;
     DG = null;
     cvSetup(view);

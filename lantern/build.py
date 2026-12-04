@@ -567,9 +567,11 @@ def run_dot(dot, src, engine=None, extra=()):
 
 
 def run_dot_view(dot, view):
-    """Lay out a view. The faint code links (hidden until the reader asks for them) must not
+    """Lay out a view (a view with its own Graphviz source, dot_src, as it is). The faint code links (hidden until the reader asks for them) must not
     spread the layout: the drawing is laid out without them, then they are routed over the fixed
     positions (neato -n2)."""
+    if view.get("dot_src"):
+        return run_dot(dot, view["dot_src"], None)
     src = view_dot(view)
     lines = src.split("\n")
     is_cl = [("->" in l and 'class="codelink"' in l) for l in lines]
@@ -929,6 +931,113 @@ class Builder:
                     e["codelink"] = True
             v["codelinks"] = sum(1 for e in v["edges"] if e.get("codelink"))
         return v
+
+    def all_view(self, by="concept"):
+        """'Show everything': the whole hierarchy in one drawing, as nested clusters (stages holding
+        groups holding files; or layers holding files), with the code links between groups (or
+        layers) aggregated into one arrow each, between the clusters. Files sit in rows of FCOLS and
+        sibling clusters in rows of KCOLS (invisible edges), so the drawing stays near square."""
+        C = self.C
+        FCOLS, KCOLS = 4, 3
+        nodes, lines, owner, anchors, span = [], [], {}, {}, {}
+
+        def file_node(p, ind):
+            nid = "a_" + _safe("file:" + p)
+            nodes.append({"id": nid, "label": os.path.basename(p), "href": "#f/" + p, "tip": p, "nolabel": True})
+            lines.append(f'{ind}{q(nid)} [label={q(os.path.basename(p))}, URL={q("#f/" + p)}, id={q(nid)}, tooltip={q(p)}, '
+                         'shape=box, style="rounded,filled", fillcolor="#ffffff", color="#9aa5b5", fontsize=10, '
+                         'margin="0.14,0.05", height=0.3, target="_self"];')
+            return nid
+
+        def grid(ind, ends, cols):
+            # ends: (top node, bottom node) per item; item i+cols goes under item i
+            for i in range(len(ends) - cols):
+                lines.append(f"{ind}{q(ends[i][1])} -> {q(ends[i + cols][0])} [style=invis];")
+
+        def cluster(key, title, href, tip, depth, kids, files):
+            ind = "  " * depth
+            lines.append(f'{ind}subgraph {q("cluster_" + _safe(key))} {{ label={q(title)}; id={q("k_" + _safe(key))}; '
+                         f'URL={q(href)}; tooltip={q(tip)}; fontsize={max(11, 17 - 2 * depth)}; target="_self"; '
+                         'fontname="Helvetica-Bold"; style="rounded,filled"; fillcolor="#f3f6fb"; color="#8fa3c4"; margin=12;')
+            ends = []
+            for k in kids:
+                e = concept(k, depth + 1)
+                if e:
+                    ends.append(e)
+            grid(ind + "  ", ends, KCOLS)
+            fe = []
+            for m in files:
+                n = file_node(m, ind + "  ")
+                owner[m] = key
+                fe.append((n, n))
+            grid(ind + "  ", fe, FCOLS)
+            allends = ends + fe
+            if fe:  # the bottom end: the first box of the last row of files, so the next one sits straight under
+                allends = allends[:-1] + [(allends[-1][0], fe[(len(fe) - 1) // FCOLS * FCOLS][1])]
+            if not allends:
+                nid = "a_" + _safe(key)
+                lines.append(f'{ind}  {q(nid)} [label="", shape=point, width=0.01, style=invis];')
+                allends = [(nid, nid)]
+            lines.append(ind + "}")
+            anchors[key] = allends[0][0]
+            span[key] = (allends[0][0], allends[-1][1])
+            return span[key]
+
+        def concept(cid, depth):
+            c = C.concepts[cid]
+            return cluster(cid, c["title"], "#c/" + cid, short(c["plain"]) or c["title"], depth, c["children"], c["members"])
+
+        if by == "layer":
+            name = lambda x: (C.layers.get(x) or {}).get("title", x)
+            ends = []
+            for lid in C.layer_order:
+                l = C.layers.get(lid) or {}
+                files = sorted(p for p, x in C.file_layer.items() if x == lid)
+                ends.append(cluster(lid, l.get("title") or lid, "#l/" + lid, short(l.get("plain", "")) or lid, 1, [], files))
+            for i in range(len(ends) - 1):  # layers top to bottom
+                lines.append(f"  {q(ends[i][1])} -> {q(ends[i + 1][0])} [style=invis, weight=4];")
+        else:
+            name = lambda x: C.concepts[x]["title"]
+            ends = [concept(r, 1) for r in C.roots]
+            grid("  ", [e for e in ends if e], KCOLS)
+        # arrows between stages only (the children of the roots), or, for layers, only the layer breaks:
+        # everything finer would be a tangle at this scale
+        if by == "layer":
+            rank = {lid: i for i, lid in enumerate(C.layer_order)}
+            side = lambda x: (C.layers.get(x) or {}).get("side")
+            up = lambda x: x
+        else:
+            stage = {}
+            for r in C.roots:
+                for k in (C.concepts[r]["children"] or [r]):
+                    stack = [k]
+                    while stack:
+                        x = stack.pop()
+                        stage[x] = k
+                        stack.extend(C.concepts[x]["children"])
+            up = lambda x: stage.get(x, x)
+        agg = defaultdict(lambda: [0, 0])
+        for (fa, fb), (calls, other) in self.flinks.items():
+            a, b = owner.get(self.file_by_id[fa]["path"]), owner.get(self.file_by_id[fb]["path"])
+            a, b = (up(a), up(b)) if a and b else (None, None)
+            if by == "layer" and a and b and (side(a) or side(b) or rank[a] <= rank[b]):
+                continue
+            if a and b and a != b:
+                agg[(a, b)][0] += calls
+                agg[(a, b)][1] += other
+        edges = []
+        for (a, b), (calls, other) in sorted(agg.items()):
+            n = calls + other
+            tip = f"{name(a)} to {name(b)}: " + _count_text(calls, other)
+            edges.append({"from": anchors[a], "to": anchors[b], "count": n, "calls": calls, "other": other, "flow": False, "tip": tip})
+            lines.append(f'  {q(anchors[a])} -> {q(anchors[b])} [ltail={q("cluster_" + _safe(a))}, lhead={q("cluster_" + _safe(b))}, '
+                         f'id="e{len(edges) - 1}", tooltip={q(tip)}, color={q("#c0392b" if by == "layer" else "#8a94a6a0")}, arrowsize=0.6, '
+                         f'penwidth={min(3.0, 0.6 + 0.4 * n ** 0.35):.2f}, constraint=false];')
+        src = ('digraph G { graph [compound=true, rankdir=TB, nodesep=0.15, ranksep=0.25, bgcolor="transparent", '
+               'fontname="Helvetica", pad=0.3]; node [fontname="Helvetica"]; edge [fontname="Helvetica"];\n'
+               + "\n".join(lines) + "\n}\n")
+        return {"key": "*" if by != "layer" else "L*", "nodes": nodes, "edges": edges, "links": [], "dot_src": src,
+                "rankdir": "TB", "codelinks": 0, "all": True}
 
     def is_side(self, cid):
         """A concept beside the pipeline: the files not placed yet, or one whose files mostly (three
@@ -1453,8 +1562,10 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     for f in B.files:
         if f["path"] in C.file_concept:
             views["f/" + f["path"]] = B.file_view(f["path"])
+    views["*"] = B.all_view()
     if C.layers:
         B.layer_model()
+        views["L*"] = B.all_view("layer")
         views["L"] = B.layers_view()
         for lid in C.layers:
             views["l/" + lid] = B.layer_view(lid)
