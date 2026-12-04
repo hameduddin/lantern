@@ -234,6 +234,33 @@ class SampleIndex(unittest.TestCase):
             html = f.read()
         return data, html, out, log
 
+    def test_build_page_from_knowledge_db_alone(self):
+        # lantern build reads only --db: with the knowledge directory, the repo and the index
+        # database moved out of reach, the page from a copy of the knowledge database is the same
+        _, before, _, _ = self.build_page("alone-a.html", dot=False, render_math=False)
+        away = tempfile.mkdtemp(prefix="lantern-away-")
+        alone = tempfile.mkdtemp(prefix="lantern-alone-")
+        moved = [(self.repo, os.path.join(away, "repo")), (self.db_path, os.path.join(away, "index.sqlite"))]
+        kdb = os.path.join(alone, os.path.basename(self.kdb_path))
+        shutil.copy(self.kdb_path, kdb)
+        cwd = os.getcwd()
+        try:
+            for a, b in moved:
+                os.rename(a, b)
+            os.chdir(alone)
+            out = os.path.join(alone, "page.html")
+            build(kdb, out, cache_dir=os.path.join(alone, "cache"), dot=False, render_math=False,
+                  log=lambda m: None)
+            with open(out, encoding="utf-8") as f:
+                after = f.read()
+        finally:
+            os.chdir(cwd)
+            for a, b in moved:
+                os.rename(b, a)
+            shutil.rmtree(away, ignore_errors=True)
+            shutil.rmtree(alone, ignore_errors=True)
+        self.assertEqual(before, after)
+
     def test_build_page_without_tools(self):
         data, html, out, log = self.build_page("plain.html", dot=False, render_math=False)
         self.assertEqual(page_data(html)["project"]["commit"], self.head)
