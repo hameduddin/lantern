@@ -677,9 +677,10 @@ def crosscheck(package, knowledge, sections=None, added_edges=None, findings=Non
             if isinstance(r, dict):
                 r["_path"] = p
     texts = _texts(ctx.content)
-    if not texts:
-        raise SystemExit(f"lantern checks crosscheck: the knowledge in {knowledge} has no written text (0 notes, "
-                         "concepts or regions): nothing to check is a failure, not a pass")
+    if not any(kind in ("file", "symbol", "concept", "region") for _, kind, _, _ in texts):
+        raise SystemExit(f"lantern checks crosscheck: the knowledge in {knowledge} has no written file note, symbol "
+                         "note, concept or region (the project text alone is not enough): nothing to check is a "
+                         "failure, not a pass")
     calls, names.sites = {}, {}
     for r in ix.rels:
         if r["kind"] == "calls" and r["src"] is not None:

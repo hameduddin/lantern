@@ -72,7 +72,8 @@ class Resolver:
 
     def _one_file(self, sids):
         """The definitions among sids if they all sit in one file, or if they are one overload set of class
-        members (one qualified name, member kinds) spread over a header and a source file; else None."""
+        members (one qualified name, member kinds) in any number of files, such as a header and its source
+        file (the coverage rule takes the same set as one); else None."""
         defined = [s for s in sids if self.sym[s][3]] or list(sids)
         if len({self.sym[s][2] for s in defined}) == 1:
             return defined

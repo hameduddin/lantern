@@ -401,7 +401,7 @@ def _is_abs(s):
 
 
 # an absolute path inside a text: "/" then two or more path parts, where a path starts
-_ABS_IN = re.compile(r"(?:file://|(?<![\w.~/:<>-]))/[\w.+-]+/[\w.+ -]*")
+_ABS_IN = re.compile(r"(?:file://|(?<![\w.~/:<>*?-]))/[\w.+-]+/[\w.+ -]*")  # a glob such as **/x/** is no path
 
 
 def _no_abs(v):

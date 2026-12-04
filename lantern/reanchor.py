@@ -17,6 +17,7 @@ current extents). Every change is recorded in the item's provenance under "reanc
 
 import datetime
 import hashlib
+import copy
 import os
 import re
 import sqlite3
@@ -166,11 +167,14 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         db.close()
 
     def stamp(item, frm, method, target, sha):
+        if id(item) not in prov_before:  # what an undone refresh puts back
+            prov_before[id(item)] = copy.deepcopy(item.get(K.PROV))
         p = item.setdefault(K.PROV, {})
         p["inputs"] = {target: sha}
         p["reanchored"] = {"date": today, "commit": head, "from": frm, "method": method}
 
     changed = set()
+    prov_before = {}
     refreshed = {}  # note id -> (item, its hash before this run, knowledge file): undone when a citation cannot move
     shift_maps = {}  # path -> {old line: new line} of the version its notes were written against
     region_moves, touched = {}, set()  # path -> [(old a, old b, new a, new b)]; paths whose lines changed
@@ -310,33 +314,62 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
             else:
                 rep["symbol_notes_stale"].append(key)
 
-    # ---- [[path:a-b]] citations move with the code they cite, in every knowledge file
-    for rel in sorted(parts):
-        for target, item in _texted(parts[rel], rel):
-            for field in ("plain", "title"):
-                txt = item.get(field)
-                if not isinstance(txt, str) or "[[" not in txt:
-                    continue
-                new, n, bad = shift_citations(txt, shift_maps, region_moves, touched)
-                if n:
-                    item[field] = new
-                    rep["citations_shifted"] += n
-                    changed.add(rel)
-                for c in bad:
-                    rep["citations_not_shifted"].append((target, c))
-                    if target in refreshed:  # the note stays stale: its hash goes back
-                        it, old_sha, frel = refreshed.pop(target)
-                        it["sha256"] = old_sha
-                        (it.get(K.PROV) or {}).pop("reanchored", None)
-                        rep["file_notes_refreshed" if target.startswith("file:") else "symbol_notes_refreshed"] -= 1
-                        rep["file_notes_stale" if target.startswith("file:") else "symbol_notes_stale"].append(
-                            target.split(":", 1)[1])
-                        changed.add(frel)
+    # ---- [[path:a-b]] citations move with the code they cite, in every knowledge file. First settle which
+    # notes keep their refresh: a refreshed note with a citation that cannot move goes back to its old hash and
+    # provenance, and the alignment of its file is no longer used (its notes still hold the old version), which
+    # can leave more citations unmovable; repeat until nothing changes. Then move the citations of every item
+    # whose citations can all move; an item with one that cannot keeps its text as it is.
+    texted = [(rel, target, item) for rel in sorted(parts) for target, item in _texted(parts[rel], rel)]
+
+    def cites(item):
+        return [(f, item[f]) for f in ("plain", "title") if isinstance(item.get(f), str) and "[[" in item[f]]
+
+    def unmovable(item):
+        return [c for _, txt in cites(item) for c in shift_citations(txt, shift_maps, region_moves, touched)[2]]
+
+    while True:
+        undone = False
+        for rel, target, item in texted:
+            if target in refreshed and unmovable(item):
+                it, old_sha, frel = refreshed.pop(target)
+                it["sha256"] = old_sha
+                before = prov_before.get(id(it))
+                if before is None:
+                    it.pop(K.PROV, None)
+                else:
+                    it[K.PROV] = copy.deepcopy(before)
+                kind = "file_notes" if target.startswith("file:") else "symbol_notes"
+                rep[kind + "_refreshed"] -= 1
+                rep[kind + "_stale"].append(target.split(":", 1)[1])
+                if target.startswith("file:"):
+                    path = target[5:]
+                    shift_maps.pop(path, None)
+                    touched.add(path)
+                changed.add(frel)
+                undone = True
+        if not undone:
+            break
+    for rel, target, item in texted:
+        bad = unmovable(item)
+        if bad:
+            rep["citations_not_shifted"] += [(target, c) for c in bad]
+            continue
+        for field, txt in cites(item):
+            new, n, _ = shift_citations(txt, shift_maps, region_moves, touched)
+            if n:
+                item[field] = new
+                rep["citations_shifted"] += n
+                changed.add(rel)
 
     if write:
         for rel in sorted(changed):
-            with open(os.path.join(knowledge_dir, rel), "w", encoding="utf-8") as f:
-                f.write(K.dumps(parts[rel]))
+            fn, text = os.path.join(knowledge_dir, rel), K.dumps(parts[rel])
+            with open(fn, encoding="utf-8") as f:
+                if f.read() == text:  # a refresh that was undone leaves the file as it was
+                    changed.discard(rel)
+                    continue
+            with open(fn, "w", encoding="utf-8") as f:
+                f.write(text)
     log(f"regions: {rep['regions']}, already in place {rep['ok']}, moved: exact {rep['exact']}, "
         f"with added comment lines {rep['comments']}, by hash window {rep['window']}, "
         f"widened over comment lines {rep['absorbed']}; not re-attached {len(rep['failed'])}")
@@ -350,7 +383,8 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         log(f"  symbol note stale (code changed): {k}")
     log(f"line citations moved {rep['citations_shifted']}, not moved {len(rep['citations_not_shifted'])}")
     for t, c in rep["citations_not_shifted"][:30]:
-        log(f"  {t}: [[{c}]] cites lines that changed; the note stays stale")
+        log(f"  {t}: [[{c}]] cannot be moved (the cited lines changed, or their file's notes could not be "
+            "re-attached); the item is left as it was")
     if write:
         log(f"wrote {len(changed)} knowledge files")
     return rep
