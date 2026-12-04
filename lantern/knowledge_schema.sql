@@ -287,3 +287,32 @@ CREATE TABLE boilerplate (
     count       INTEGER NOT NULL
 );
 CREATE INDEX boilerplate_by_path ON boilerplate(path, start_line);
+
+-- docs/lantern/folders.json: one entry per folder that holds indexed files. item: the entry as JSON.
+CREATE TABLE folders (
+    path         TEXT PRIMARY KEY,       -- relative to the project root, '.' for the top
+    title        TEXT NOT NULL,
+    summary      TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    item         TEXT NOT NULL
+);
+
+-- Names of items that have a page, found in the written text: every occurrence, longest first, never
+-- inside a code span, math, a [[link]] or a glossary match; existing [[id]] links too (kind link).
+-- ref: concept:<id>, layer:<id>, folder:<path>, file:<path>, symbol:<symbols.id>, or the link id.
+-- kind: block (stage, group, layer, folder), code (file, folder path, symbol) or link.
+CREATE TABLE mentions (
+    target        TEXT NOT NULL,
+    field         TEXT NOT NULL,
+    offset_utf16  INTEGER NOT NULL,
+    length_utf16  INTEGER NOT NULL,
+    ref           TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    text          TEXT NOT NULL
+);
+CREATE INDEX mentions_by_target ON mentions(target, field, offset_utf16);
+-- names that would mention more than one item, so they stay plain text
+CREATE TABLE mention_ambiguous (
+    name        TEXT NOT NULL,
+    candidates  INTEGER NOT NULL
+);

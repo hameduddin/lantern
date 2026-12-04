@@ -1618,6 +1618,16 @@ def read_readability(db):
             "SELECT path, identifier, short, math, meaning, label, role, found FROM symbol_math_by_identifier "
             "WHERE found IN ('exact', 'member', 'companion') ORDER BY path, identifier"):
         out["symmath"][path].append({"i": ident, "s": short, "tex": math, "mean": meaning or "", "m": label or "", "role": role})
+    # mentions ride along with the glossary matches: [offset, length, "@" + page key, kind]
+    for target, field, off, ln, ref, kind in rows("SELECT target, field, offset_utf16, length_utf16, ref, kind FROM mentions "
+                                                  "WHERE kind != 'link' ORDER BY target, field, offset_utf16"):
+        k, _, a = ref.partition(":")
+        key = {"concept": "c", "layer": "l", "folder": "d", "file": "f", "symbol": "s"}.get(k)
+        if key:
+            out["gm"][target].setdefault(field, []).append([off, ln, "@" + key + ":" + a, kind])
+    for t in out["gm"].values():
+        for fl in t.values():
+            fl.sort(key=lambda g: g[0])
     for path, a, b, kind, count in rows("SELECT path, start_line, end_line, kind, count FROM boilerplate ORDER BY path, start_line"):
         out["boiler"][path].append([a, b, kind, count])
     return out

@@ -21,7 +21,7 @@ import sqlite3
 
 from lantern import knowledge as K
 from lantern.build import read_anchors
-from lantern.readability import check_glossary, load_glossary
+from lantern.readability import check_folders, check_glossary, load_folders, load_glossary
 from lantern.reanchor import comment_only
 
 RKINDS = {"auto", "fgroup", "function", "section", "math", "check", "loop", "group", "line"}
@@ -262,6 +262,10 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print):
     gl = load_glossary(knowledge_dir)
     if gl is not None:
         for e in check_glossary(gl, labels if math_dir else None, names):
+            err(e)
+    fd = load_folders(knowledge_dir)
+    if fd is not None:
+        for e in check_folders(fd, list(indexed)):
             err(e)
     tops = [c for c in concepts.values() if c.get("parent") is None]
     log(f"regions {nreg}")

@@ -13,10 +13,12 @@ notes, and the boilerplate spans of each source file. Written into the knowledge
 import json
 import os
 import re
+from collections import defaultdict
 
 from lantern.reanchor import comment_only
 
 GLOSSARY_FILE = "glossary.json"
+FOLDERS_FILE = "folders.json"
 GLOSSARY_FORMAT = 1
 CASES = ("exact", "fold")
 FOUND_BAD = ("none", "nofile")
@@ -317,7 +319,7 @@ def utf16(s, i):
     return len(s[:i].encode("utf-16-le")) // 2
 
 
-TEXT_FIELDS = ("title", "plain", "analogy", "label", "explanation", "explain", "note", "summary")
+TEXT_FIELDS = ("title", "plain", "analogy", "label", "explanation", "explain", "note", "summary", "description")
 
 
 def item_text_fields(item):
@@ -630,10 +632,12 @@ def write_readability(db, cid, files, content, knowledge_dir, math_dir, log=lamb
     compiled = compile_glossary(g)
     mrows = []
     if compiled:
-        for kind, target, item in K.items(content):
+        for kind, target, item in K.items(content) + folder_items(knowledge_dir):
             mrows += match_item(target, item, compiled)
     db.executemany("INSERT INTO glossary_matches VALUES (?,?,?,?,?,?)", mrows)
     counts["glossary"], counts["glossary_matches"] = len(terms), len(mrows)
+    counts["folders"] = write_folders(db, knowledge_dir, sorted(files))
+    counts["mentions"] = write_mentions(db, cid, content, knowledge_dir, files, mrows, log)
 
     stm = {}
     for r in db.execute("SELECT file_id, idx, symbol_id, start_line, end_line, kind, parent_idx FROM statements "
@@ -647,3 +651,220 @@ def write_readability(db, cid, files, content, knowledge_dir, math_dir, log=lamb
     db.executemany("INSERT INTO boilerplate VALUES (?,?,?,?,?)", brows)
     counts["boilerplate"] = len(brows)
     return counts, unmatched
+
+
+# ------------------------------------------------------------------------------------------------
+# 4. folders: docs/lantern/folders.json, one entry per folder (path, title, summary, description)
+
+
+def load_folders(knowledge_dir):
+    """The folders dict, or None when the knowledge directory has none."""
+    p = os.path.join(knowledge_dir, FOLDERS_FILE) if knowledge_dir else None
+    if not p or not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def folder_dirs(paths):
+    """Every folder that holds an indexed file, directly or below it ('.' for the top)."""
+    out = {"."}
+    for p in paths:
+        parts = p.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            out.add("/".join(parts[:i]))
+    return out
+
+
+def check_folders(fd, paths):
+    """Errors in a folders dict against the indexed file paths: every folder with indexed files has an
+    entry, and no entry names a folder without them."""
+    errs = []
+    if not isinstance(fd, dict) or not isinstance(fd.get("folders"), list):
+        return ["folders: expected {format: 1, folders: [...]}"]
+    have = {}
+    for i, x in enumerate(fd["folders"]):
+        if not isinstance(x, dict) or not isinstance(x.get("path"), str):
+            errs.append(f"folders #{i}: no path")
+            continue
+        if x["path"] in have:
+            errs.append(f"folders {x['path']}: duplicate")
+        have[x["path"]] = x
+        for k in ("title", "summary"):
+            if not isinstance(x.get(k), str) or not x[k].strip():
+                errs.append(f"folders {x['path']}: no {k}")
+        if not isinstance(x.get("provenance"), dict) or not (x["provenance"].get("generated_by") or {}).get("model"):
+            errs.append(f"folders {x['path']}: no provenance")
+    dirs = folder_dirs(paths)
+    for d in sorted(dirs - set(have)):
+        errs.append(f"folders: no entry for {d}/ (it holds indexed files)")
+    for d in sorted(set(have) - dirs):
+        errs.append(f"folders: {d}/ holds no indexed file")
+    text = json.dumps(fd, ensure_ascii=False)
+    if chr(0x2014) in text or chr(0x2013) in text:
+        errs.append("folders: em or en dash present")
+    return errs
+
+
+def write_folders(db, knowledge_dir, paths):
+    """Fill the folders table (and their provenance); a folder without an entry gets none here, the page
+    falls back to its path and counts."""
+    fd = load_folders(knowledge_dir) or {}
+    rows = 0
+    for x in fd.get("folders") or []:
+        if not isinstance(x, dict) or not x.get("path"):
+            continue
+        db.execute("INSERT OR REPLACE INTO folders VALUES (?,?,?,?,?)",
+                   (x["path"], x.get("title") or "", x.get("summary") or "", x.get("description") or "",
+                    _j({k: v for k, v in x.items() if k != "provenance"})))
+        p = x.get("provenance") or {}
+        gb = p.get("generated_by") or {}
+        r = p.get("reviewed") or {}
+        db.execute("INSERT INTO provenance VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   ("folder:" + x["path"], "folder", gb.get("model"), gb.get("prompt") or gb.get("skill"),
+                    gb.get("version"), gb.get("date"), _j(p.get("inputs") or {}), r.get("by"), r.get("date"), None))
+        rows += 1
+    return rows
+
+
+def folder_items(knowledge_dir):
+    """The folder entries as knowledge items [(kind, target, item)], for the glossary and mentions."""
+    fd = load_folders(knowledge_dir) or {}
+    return [("folder", "folder:" + x["path"], x) for x in fd.get("folders") or [] if isinstance(x, dict) and x.get("path")]
+
+
+# ------------------------------------------------------------------------------------------------
+# 5. mentions: names of items that have a page, found in the written text
+
+
+CODE_LIKE = re.compile(r"_|[a-z][A-Z]|\d|::")
+BLOCK_KINDS = ("concept", "layer", "folder")
+
+
+def mention_catalogue(content, folders, paths, syms):
+    """[(text, ref, kind, scope)]: the names the text may mention. ref: concept:<id>, layer:<id>,
+    folder:<path>, file:<path>, symbol:<db id>; kind: block or code; scope: None (anywhere) or the one
+    file whose items may use the name. Ambiguous names are left out and returned in a list."""
+    cands = defaultdict(set)
+    scoped = []
+    for c in content.get("concepts") or []:
+        if c.get("id") and " " in (c.get("title") or ""):
+            cands[c["title"]].add(("concept:" + c["id"], "block"))
+    for l in content.get("layers") or []:
+        if l.get("id") and " " in (l.get("title") or ""):
+            cands[l["title"]].add(("layer:" + l["id"], "block"))
+    for x in folders:
+        if x.get("path") and x["path"] != "." and " " in (x.get("title") or ""):
+            cands[x["title"]].add(("folder:" + x["path"], "block"))
+        if "/" in (x.get("path") or ""):
+            cands[x["path"] + "/"].add(("folder:" + x["path"], "code"))
+    bases = defaultdict(list)
+    for p in paths:
+        cands[p].add(("file:" + p, "code"))
+        bases[p.rsplit("/", 1)[-1]].append(p)
+    for b, ps in bases.items():
+        if len(ps) == 1 and "." in b and b not in cands:
+            cands[b].add(("file:" + ps[0], "code"))
+    by_short = defaultdict(list)
+    for sid, name, q, kind, path in syms:
+        if kind in ("namespace", "enumerator", "field", "variable", "macro"):
+            continue
+        if "::" in q:
+            cands[q].add(("symbol:%d" % sid, "code"))
+        if CODE_LIKE.search(name) and len(name) >= 4:
+            by_short[name].append((sid, path))
+    for name, hits in by_short.items():
+        if len(hits) == 1 and name not in cands:
+            cands[name].add(("symbol:%d" % hits[0][0], "code"))
+        else:
+            per = defaultdict(list)
+            for sid, path in hits:
+                per[path].append(sid)
+            for path, ids in per.items():
+                if len(ids) == 1:
+                    scoped.append((name, "symbol:%d" % ids[0], "code", path))
+    out, ambiguous = [], []
+    for text, refs in cands.items():
+        refs = {r for r in refs}
+        if len({r[0] for r in refs}) == 1:
+            r = sorted(refs)[0]
+            out.append((text, r[0], r[1], None))
+        else:
+            ambiguous.append((text, len(refs)))
+    return out + scoped, ambiguous
+
+
+def _name_regex(text):
+    return re.compile(r"(?<![A-Za-z0-9_/.:])" + re.escape(text) + r"(?![A-Za-z0-9_/]|::|\.[A-Za-z0-9_])")
+
+
+def compile_mentions(cat):
+    """[(regex, ref, kind, scope, len)] longest names first. A block name of three words or more also
+    matches in another case ('the solve the eigenproblem stage'); shorter ones only as written."""
+    out = []
+    for t, r, k, s in sorted(cat, key=lambda x: -len(x[0])):
+        rx = _name_regex(t)
+        if k == "block" and len(t.split()) >= 3:
+            rx = re.compile(rx.pattern, re.I)
+        out.append((rx, r, k, s, len(t)))
+    return out
+
+
+LINK = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
+
+
+def item_file(target):
+    """The file a knowledge item belongs to (file:, region:, symbol:), else None."""
+    if target.startswith("file:"):
+        return target[5:]
+    if target.startswith("region:"):
+        return target[7:].rsplit(":", 1)[0]
+    if target.startswith("symbol:") and "@" in target:
+        return target.rsplit("@", 1)[1]
+    return None
+
+
+def match_mentions(target, item, compiled, blocked_by_field):
+    """Rows (target, field, offset, length, ref, kind, text): every non-overlapping occurrence, longest
+    first, outside code spans, math, [[links]] and glossary matches; existing [[id]] links too (kind
+    link). An item does not mention itself."""
+    rows = []
+    own = item_file(target)
+    for field, text in item_text_fields(item):
+        taken = [(m.start(), m.end()) for m in MASK.finditer(text)] + list(blocked_by_field.get(field, []))
+        for m in LINK.finditer(text):
+            rows.append((target, field, utf16(text, m.start()), utf16(text, m.end()) - utf16(text, m.start()),
+                         m.group(1).strip(), "link", m.group(0)))
+        for rx, ref, kind, scope, _ in compiled:
+            if scope is not None and scope != own:
+                continue
+            if ref == target or (ref.startswith("file:") and ref[5:] == own and target.startswith("file:")):
+                continue
+            for m in rx.finditer(text):
+                a, b = m.start(), m.end()
+                if any(a < y and x < b for x, y in taken):
+                    continue
+                taken.append((a, b))
+                rows.append((target, field, utf16(text, a), utf16(text, b) - utf16(text, a), ref, kind, text[a:b]))
+    return rows
+
+
+def write_mentions(db, cid, content, knowledge_dir, files, glossary_rows, log=lambda m: None):
+    """Fill mentions and mention_ambiguous; returns the row count."""
+    from lantern import knowledge as K
+    folders = [x for _, _, x in folder_items(knowledge_dir)]
+    syms = [(r[0], r[1], r[2], r[3], r[4]) for r in db.execute(
+        "SELECT s.id, s.name, s.qualified_name, s.kind, f.path FROM symbols s JOIN files f ON f.id = s.file_id "
+        "WHERE s.commit_id=? AND s.is_defined=1", (cid,))]
+    cat, ambiguous = mention_catalogue(content, folders, sorted(files), syms)
+    compiled = compile_mentions(cat)
+    gblock = defaultdict(lambda: defaultdict(list))
+    for target, field, tid, off, ln, txt in glossary_rows:
+        gblock[target][field].append((off, off + ln))  # UTF-16 offsets; equal to str offsets for BMP text
+    rows = []
+    for kind, target, item in K.items(content) + folder_items(knowledge_dir):
+        rows += match_mentions(target, item, compiled, gblock.get(target, {}))
+    db.executemany("INSERT INTO mentions VALUES (?,?,?,?,?,?,?)", rows)
+    db.executemany("INSERT INTO mention_ambiguous VALUES (?,?)", ambiguous)
+    log(f"mentions: {len(rows)} in the text, {len(ambiguous)} ambiguous names left as text")
+    return len(rows)

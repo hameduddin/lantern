@@ -72,7 +72,18 @@
     var inner = code ? "<code>" + esc(label) + "</code>" : esc(label);
     if (!h || h.indexOf("#d/") === 0) return inner;
     if (h.indexOf("#eq/") === 0) return '<a class="xr" href="#" data-eq="' + esc(h.slice(4)) + '">' + inner + "</a>";
-    return '<a class="xr" href="' + esc(h) + '">' + inner + "</a>";
+    var k = hrefKey(h);
+    if (!code && k && /^[cld]:/.test(k)) return mentionHtml(k, "block", label);
+    return '<a class="xr' + (code ? " mx mc" : "") + '" href="' + esc(h) + '">' + inner + "</a>";
+  }
+  // a name of an item that has a page: a block (stage, group, layer, folder) as a link in the text
+  // weight with a dot in its colour, or outlined (a setting); code (file, symbol) in the code style
+  function mentionHtml(k, kind, text) {
+    var h = keyHref(k);
+    if (!h) return esc(text);
+    if (kind === "code" || /^[fs]:/.test(k)) return '<a class="mx mc" href="' + esc(h) + '"><code>' + esc(text) + "</code></a>";
+    var hu = hueOf(k);
+    return '<a class="mx mb hu" href="' + esc(h) + '"' + (hu >= 0 ? ' style="' + huVars(hu) + '"' : "") + ">" + esc(text) + "</a>";
   }
   // gl: where glossary terms occur in t ([[offset, length, term id]], the first occurrence of each,
   // from the build); they get a faint dotted underline and explain themselves on hover
@@ -81,14 +92,19 @@
     t = String(t || "");
     gl = (gl || []).filter(function (g) {
       var s = t.slice(g[0], g[0] + g[1]);
-      return g[1] > 0 && s.length === g[1] && /^\w/.test(s) && !/\w/.test(t.charAt(g[0] - 1) || " ") && glossTerm(g[2]);
+      return g[1] > 0 && s.length === g[1] && /^\w/.test(s) && !/\w/.test(t.charAt(g[0] - 1) || " ") &&
+        (g[2].charAt(0) === "@" ? lkValid(g[2].slice(1)) : glossTerm(g[2]));
     });
     function plain(a, b) {
       var s = "", j = a;
       gl.forEach(function (g) {
         if (g[0] >= j && g[0] + g[1] <= b) {
-          s += esc(t.slice(j, g[0])) + '<span class="gl" data-lk="g:' + esc(g[2]) + '">' + esc(t.slice(g[0], g[0] + g[1])) + "</span>";
-          j = g[0] + g[1];
+          var x = g[0], y = g[0] + g[1];
+          // a quoted name loses its quotes: the mention style marks it already
+          var q = g[2].charAt(0) === "@" && x > j && /["“']/.test(t.charAt(x - 1)) && /["”']/.test(t.charAt(y)) && y < b;
+          s += esc(t.slice(j, q ? x - 1 : x)) + (g[2].charAt(0) === "@" ? mentionHtml(g[2].slice(1), g[3], t.slice(x, y)) :
+            '<span class="gl" data-lk="g:' + esc(g[2]) + '">' + esc(t.slice(x, y)) + "</span>");
+          j = q ? y + 1 : y;
         }
       });
       return s + esc(t.slice(j, b));
@@ -113,7 +129,7 @@
     }
     map.push(out.length);
     if (out.charAt(out.length - 1) === " ") out = out.slice(0, -1);
-    return { t: out, gl: (gl || []).map(function (g) { return [map[g[0]], map[Math.min(t.length, g[0] + g[1])] - map[g[0]], g[2]]; }) };
+    return { t: out, gl: (gl || []).map(function (g) { return [map[g[0]], map[Math.min(t.length, g[0] + g[1])] - map[g[0]]].concat(g.slice(2)); }) };
   }
   // where the first sentence of t ends (outside links and code), or -1
   function sentenceCut(t) {
@@ -132,7 +148,7 @@
     var q = squash(t, gl), cut = sentenceCut(q.t);
     if (cut < 0) return { first: rich(q.t, q.gl), rest: "" };
     return { first: rich(q.t.slice(0, cut), q.gl.filter(function (g) { return g[0] + g[1] <= cut; })),
-      rest: rich(q.t.slice(cut + 1), q.gl.filter(function (g) { return g[0] > cut; }).map(function (g) { return [g[0] - cut - 1, g[1], g[2]]; })) };
+      rest: rich(q.t.slice(cut + 1), q.gl.filter(function (g) { return g[0] > cut; }).map(function (g) { return [g[0] - cut - 1].concat(g.slice(1)); })) };
   }
   function flat(t) { return String(t || "").replace(/\[\[([^\]]+)\]\]/g, function (m, x) { return x.split("|").pop(); }).replace(/`/g, ""); }
   function firstLine(t, n) { return firstSentence(flat(t), n); }
@@ -423,6 +439,67 @@
     HUE_MEMO = {};
     buildOutline();
     render();
+  }
+
+  // ------------------------------------------------------------------ view options
+  // Switches for things being compared; each is remembered. apply() runs after a change.
+  // Settings, in groups; get/set override the plain remembered value for settings that live elsewhere
+  var ONOFF = [["on", "on"], ["off", "off"]];
+  var VOPTS = [
+    { g: "Appearance", id: "names", label: "Names in text", choices: [["dot", "link with dot"], ["outline", "outlined"]], dflt: "dot" },
+    { g: "Appearance", id: "colorBy", label: "Colour by", choices: [["position", "position"], ["layer", "layer"]], dflt: "position", when: function () { return HAS_LAYERS; } },
+    { g: "Code", id: "rawhl", label: "Syntax colours in the raw view", choices: ONOFF,
+      get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
+    { g: "Code", id: "imlabels", label: "Equation labels", choices: ONOFF,
+      get: function () { return SET.imlabels ? "on" : "off"; }, set: function (v) { setLabels(v === "on"); } },
+    { g: "Layout", id: "layout", label: "Layout", choices: [["panes", "Panes"], ["canvas", "Canvas"]],
+      get: function () { return isCanvas() ? "canvas" : "panes"; }, set: function (v) { setLayout(v); } },
+    { g: "Layout", id: "panel", label: "Right pane", choices: [["on", "open"], ["off", "closed"]], when: function () { return !isCanvas(); },
+      get: function () { return SET.panel === false ? "off" : "on"; }, set: function (v) { if ((v === "on") !== (SET.panel !== false)) togglePanel(); } }
+  ];
+  function vopt(id) {
+    var o = VOPTS.filter(function (x) { return x.id === id; })[0];
+    if (o && o.get) return o.get();
+    return SET[id] != null ? SET[id] : o ? o.dflt : null;
+  }
+  function applyVopts() {
+    var b = document.body;
+    if (!b || !b.classList) return;
+    VOPTS.forEach(function (o) {
+      o.choices.forEach(function (c) { b.classList.toggle("vo-" + o.id + "-" + c[0], vopt(o.id) === c[0]); });
+    });
+  }
+  function voptHtml() {
+    var last = null;
+    return '<h2 class="voh">Settings</h2>' + VOPTS.filter(function (o) { return !o.when || o.when(); }).map(function (o) {
+      var gh = o.g !== last ? '<h3 class="vog">' + esc(o.g) + "</h3>" : "";
+      last = o.g;
+      return gh + '<div class="vorow"><span class="vol">' + esc(o.label) + '</span><span class="seg" role="group" aria-label="' + esc(o.label) + '">' +
+        o.choices.map(function (c) {
+          return '<button type="button" data-vopt="' + esc(o.id) + '" data-v="' + esc(c[0]) + '" aria-pressed="' + (vopt(o.id) === c[0]) + '">' + esc(c[1]) + "</button>";
+        }).join("") + "</span></div>";
+    }).join("");
+  }
+  function voptToggle(on) {
+    var m = $("vopt"), b = $("vopt-btn");
+    if (!m || !b) return;
+    if (on == null) on = m.hidden;
+    m.hidden = !on;
+    b.setAttribute("aria-expanded", on ? "true" : "false");
+    if (on) m.innerHTML = voptHtml();
+  }
+  function voptSet(id, v) {
+    var o = VOPTS.filter(function (x) { return x.id === id; })[0];
+    if (o && o.set) { o.set(v); savePrefs(); applyVopts(); logEv("option", id, { value: v }); render(); $("vopt").innerHTML = voptHtml(); return; }
+    SET[id] = v;
+    savePrefs();
+    HUE_MEMO = {};
+    applyVopts();
+    logEv("option", id, { value: v });
+    if (id === "colorBy") buildOutline();
+    render();
+    if (LK.open) lkRender();
+    $("vopt").innerHTML = voptHtml();
   }
 
   var CRUMBS = null;
@@ -1516,10 +1593,7 @@
       "<h3>Keys</h3><p><kbd>Esc</kbd> goes up one level, <kbd>/</kbd> jumps to search, <kbd>O</kbd> shows or hides the outline, <kbd>]</kbd> shows or hides this pane, <kbd>A</kbd> shows or hides the notes. The browser's Back and Forward work.</p>" +
       "<h3>Math</h3><p>Equations come from the notes that state the math the code implements; <i>open in the PDF</i> jumps to an equation in the notes.</p>" +
       '<p>Explanations marked <span class="stale">may be out of date</span> were written for an older version of the code.</p>' +
-      (HAS_LAYERS ? '<h3>Colours</h3><p class="small">Colour by: <span class="seg" role="group">' +
-        '<button type="button" data-colorby="position" aria-pressed="' + (colorBy() === "position") + '">position</button>' +
-        '<button type="button" data-colorby="layer" aria-pressed="' + (colorBy() === "layer") + '">layer</button></span> ' +
-        "Position: each box takes its colour among its siblings, the first keeping its parent's colour. Layer: each box takes the colour of its layer in Architecture.</p>" : "") +
+      "<h3>Settings</h3><p>The gear button holds the settings: how names and colours look, what the diagrams and the code show, and the layout. Each is remembered in this browser.</p>" +
       "<h3>Interaction log</h3><p class=\"small\">" + (SET.log ? "On" : "Off") + ": page events (views, searches, zooms) are kept in this browser only, for later analysis. " +
       '<a href="#" data-log="export">Export it</a> &middot; <a href="#" data-log="toggle">' + (SET.log ? "Switch it off" : "Switch it on") + "</a></p>" +
       commitInfo() + (w.length ? "<h3>Build notes (" + w.length + ')</h3><ul class="plain warns">' + w.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul>" : "");
@@ -2601,6 +2675,7 @@
     switch (lkKind(k)) {
       case "c": return "#c/" + a;
       case "l": return "#l/" + a;
+      case "d": return "#d/" + a;
       case "f": return "#f/" + a;
       case "s": return "#s/" + a;
       case "n": x = lkSplit(a, ":"); return "#code/" + x[0] + ":" + x[1];
@@ -3250,6 +3325,7 @@
   }
 
   function init() {
+    applyVopts();
     $("ptitle").textContent = D.project.title;
     $("commit").textContent = (D.project.commit || "").slice(0, 12) + (D.project.branch ? " on " + D.project.branch : "");
     $("commit").title = "The commit this page shows";
@@ -3316,7 +3392,11 @@
         return;
       }
       var cb = t.closest("[data-colorby]");
-      if (cb) { e.preventDefault(); setColorBy(cb.getAttribute("data-colorby")); if (!isCanvas() && $("panel").querySelector(".seg")) $("panel").innerHTML = helpPanel(); return; }
+      if (cb) { e.preventDefault(); voptSet("colorBy", cb.getAttribute("data-colorby")); if (!isCanvas() && $("panel").querySelector(".seg")) $("panel").innerHTML = helpPanel(); return; }
+      var vo = t.closest("[data-vopt]");
+      if (vo) { e.preventDefault(); voptSet(vo.getAttribute("data-vopt"), vo.getAttribute("data-v")); return; }
+      if (t.closest("#vopt-btn")) { e.preventDefault(); voptToggle(); return; }
+      if (!t.closest("#vopt")) voptToggle(false);
       var rh = t.closest("[data-rawhl]");
       if (rh) { e.preventDefault(); SET.rawhl = SET.rawhl === false; savePrefs(); logEv("toggle", "raw-colours", { on: SET.rawhl }); render(); return; }
       var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit]");

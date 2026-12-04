@@ -508,3 +508,23 @@ a.hu::before, .cr.hu::before { content: ""; display: inline-block; width: 8px; h
 .seg button[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
 #outline summary a.hu, #outline li.file a.hu { display: inline-flex; align-items: baseline; }
 #outline summary a.hu::before, #outline li.file a.hu::before { transform: translateY(-1px); }
+
+/* mentions: names of items with a page, in the written text */
+a.mx { text-decoration: none; }
+a.mx:hover { text-decoration: underline; }
+a.mx.mb.hu::before { width: 7px; height: 7px; margin-right: 4px; vertical-align: 1px; }
+a.mx.mc code, a.xr.mx code { font-size: .9em; color: var(--accent); background: var(--surface-2); border-radius: 3px; padding: 0 2px; }
+body.vo-names-outline a.mx.mb.hu::before { display: none; }
+body.vo-names-outline a.mx.mb { border: 1px solid color-mix(in srgb, var(--hb) 55%, transparent); border-radius: 4px; padding: 0 3px; }
+/* the view options menu */
+.vopt { position: relative; }
+#vopt { position: absolute; right: 0; top: 38px; z-index: 30; background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--r); box-shadow: var(--shadow); padding: 10px 14px 12px; min-width: 360px; max-height: calc(100vh - 70px); overflow: auto; }
+#vopt .voh { font-size: var(--fs-h2); margin: 2px 0 4px; }
+#vopt .vog { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); margin: 10px 0 2px; font-weight: 600; }
+#vopt-btn { display: inline-flex; align-items: center; gap: 6px; }
+#vopt .vorow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: var(--fs-body); }
+#vopt .vol { color: var(--text-2); white-space: nowrap; }
+#top #vopt .seg button { background: var(--surface); color: var(--text-2); border: 0; border-radius: 0; padding: 3px 10px; }
+#top #vopt .seg button + button { border-left: 1px solid var(--line); }
+#top #vopt .seg button[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
