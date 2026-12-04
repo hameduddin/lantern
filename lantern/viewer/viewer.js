@@ -668,14 +668,15 @@
     if (!inner.length && !stubs.length) return "";
     var h = '<details class="links"><summary>' + plural(inner.length + stubs.length, "link") + " at this level</summary><ul class=\"plain\">";
     inner.forEach(function (l) {
-      h += '<li><a href="' + esc(nodeHref(l.from)) + '">' + esc(nodeTitle(l.from)) + "</a> &rarr; <a href=\"" + esc(nodeHref(l.to)) + '">' +
+      h += '<li data-ef="' + esc(nodeHref(l.from)) + '" data-et="' + esc(nodeHref(l.to)) + '"><a href="' + esc(nodeHref(l.from)) + '">' + esc(nodeTitle(l.from)) + "</a> &rarr; <a href=\"" + esc(nodeHref(l.to)) + '">' +
         esc(nodeTitle(l.to)) + "</a>: " + (l.flows.length ? '<span class="flowlab">' + esc(flat(l.flows.join("; "))) + "</span> " : "") +
         (l.brk ? '<span class="brk">layer break</span> ' : "") + '<span class="muted small">' + esc(linkText(l)) + "</span></li>";
     });
     stubs.forEach(function (l) {
       var a = '<a href="' + esc(nodeHref(l.inner)) + '">' + esc(nodeTitle(l.inner)) + "</a>";
       var b = '<a href="' + esc(nodeHref(l.outer)) + '">' + esc(nodeTitle(l.outer)) + "</a>";
-      h += "<li>" + (l.stub === "out" ? a + " &rarr; " + b : b + " &rarr; " + a) + ": " +
+      h += '<li data-ef="' + esc(nodeHref(l.stub === "out" ? l.inner : l.outer)) + '" data-et="' + esc(nodeHref(l.stub === "out" ? l.outer : l.inner)) + '">' +
+        (l.stub === "out" ? a + " &rarr; " + b : b + " &rarr; " + a) + ": " +
         (l.flows.length ? '<span class="flowlab">' + esc(flat(l.flows.join("; "))) + "</span> " : "") +
         (l.brk ? '<span class="brk">layer break</span> ' : "") + '<span class="muted small">' + esc(linkText(l)) + "</span></li>";
     });
@@ -950,7 +951,7 @@
         '" tabindex="-1">' + ln + "</a></td><td>" + lineHtml(lines[k], lang, occByLine[ln], state) + "</td></tr>");
     }
     var notes = codeNotes(f, lines.length);
-    v.innerHTML = h + '<div class="codewrap' + (SET.notes && notes.length ? "" : " nomargin") + '"><div class="codescroll"><div class="codecol"><div class="rng" hidden></div>' +
+    v.innerHTML = h + '<div class="codewrap' + (SET.notes && notes.length ? "" : " nomargin") + '"><div class="codescroll"><div class="codecol"><div class="regs" aria-hidden="true"></div><div class="rng" hidden></div><div class="lrngs" aria-hidden="true"></div>' +
       '<table class="code"><tbody>' + rows.join("") + '</tbody></table></div></div><div class="margin" aria-label="Notes on the code"><div class="mi">' +
       notes.map(function (x, i) { return noteHtml(x, i); }).join("") + "</div></div></div>";
     CODE = { f: f, notes: notes, n: lines.length };
@@ -996,7 +997,7 @@
     });
     (f.regions || []).forEach(function (g) {
       if (g.k === "skip" || !(g.t || g.p) || g.a < 1 || g.b > n) return;
-      out.push({ a: g.a, b: g.b, t: g.t, p: g.p, m: g.m, stale: g.stale });
+      out.push({ a: g.a, b: g.b, t: g.t, p: g.p, m: g.m, stale: g.stale, auto: g.k === "auto" || g.src === "auto" || !!g.auto });
     });
     out.sort(function (x, y) { return x.a - y.a || (y.b - y.a) - (x.b - x.a); });
     return out;
@@ -1032,11 +1033,29 @@
       end = Math.max(end, bottom);
     });
     m.style.minHeight = (end + 40) + "px";
+    placeRegions();
+  }
+  // every annotated region, visible at rest: a light tint and a thin bar in the gutter, offset by
+  // nesting depth; regions written by the standard form or taken from the index ("auto") get a
+  // teal bar
+  function placeRegions() {
+    var v = $("view"), box = v.querySelector ? v.querySelector(".regs") : null, g = rowGeom();
+    if (!box || !g || !CODE) return;
+    var stack = [], html = "";
+    CODE.notes.forEach(function (x, i) {
+      while (stack.length && stack[stack.length - 1].b < x.a) stack.pop();
+      var d = Math.min(stack.length, 3);
+      stack.push(x);
+      html += '<div class="reg' + (x.auto ? " auto" : "") + '" data-i="' + i + '" style="top:' + (g.top + (x.a - 1) * g.h) + "px;height:" +
+        ((x.b - x.a + 1) * g.h) + "px;--d:" + d + '"></div>';
+    });
+    box.innerHTML = html;
   }
   // a note and its lines light up together, from either side
   function noteHot(i) {
     var v = $("view"), rng = v.querySelector ? v.querySelector(".rng") : null, g = rowGeom();
-    Array.prototype.forEach.call(v.querySelectorAll(".mn.hot"), function (el) { el.classList.remove("hot"); });
+    Array.prototype.forEach.call(v.querySelectorAll(".mn.hot, .reg.hot"), function (el) { el.classList.remove("hot"); });
+    linkedClear();
     if (!rng) return;
     if (i == null || !CODE || !CODE.notes[i] || !g || !SET.notes) { rng.hidden = true; return; }
     var x = CODE.notes[i];
@@ -1045,6 +1064,9 @@
     rng.style.height = ((x.b - x.a + 1) * g.h) + "px";
     var el = v.querySelector('.mn[data-i="' + i + '"]');
     if (el) el.classList.add("hot");
+    var rg = v.querySelector('.reg[data-i="' + i + '"]');
+    if (rg) rg.classList.add("hot");
+    markPanel(x.href ? [x.href] : [], x.m || [], null);
   }
   function noteAtLine(n) {
     var best = null;
@@ -1288,23 +1310,30 @@
     z.style.height = Math.ceil(H * b) + "px";
     sizeSvg();
     d.classList.add("htmltext");
-    var sr = svg.getBoundingClientRect();
+    // the labels are laid out again from scratch on every call (a resize, a pane toggle): the old
+    // ones go first, so a box never carries two
+    lab.innerHTML = "";
     var byId = {};
     (view.nodes || []).forEach(function (n) { byId[n.id] = n; });
+    // box positions in CSS pixels at scale 1, from the SVG geometry itself (not from the screen, which
+    // may not have settled yet): viewBox points to pixels, plus the graph's own translation
+    var g0 = svg.querySelector("g.graph");
+    var tr = /translate\(\s*([-\d.]+)[\s,]+([-\d.]+)\s*\)/.exec(g0 ? g0.getAttribute("transform") || "" : "");
+    var ox = tr ? +tr[1] : 0, oy = tr ? +tr[2] : 0, pt = 4 / 3;
     Array.prototype.forEach.call(svg.querySelectorAll("g.node"), function (g) {
       var shape = g.querySelector("polygon, path, ellipse");
       var data = byId[g.getAttribute("id")];
-      if (!shape || !data || data.nolabel) return;
-      var r = shape.getBoundingClientRect();
+      if (!shape || !data || data.nolabel || !shape.getBBox) return;
+      var r = shape.getBBox();
       var el = document.createElement("div");
       el.className = "nl" + (data.style === "stub" ? " stub" : "");
       lab.appendChild(el);
-      DG.nodes.push({ g: g, data: data, el: el, u: { x: (r.left - sr.left) / b, y: (r.top - sr.top) / b, w: r.width / b, h: r.height / b } });
+      DG.nodes.push({ g: g, data: data, el: el, u: { x: (r.x + ox - vb[0]) * pt, y: (r.y + oy - vb[1]) * pt, w: r.width * pt, h: r.height * pt } });
     });
-    // a wide invisible stroke under every arrow, so it is easy to point at
+    // a wide invisible stroke under every arrow, so it is easy to point at (added once)
     Array.prototype.forEach.call(svg.querySelectorAll("g.edge"), function (g) {
-      var p = g.querySelector("path");
-      if (!p || !p.cloneNode) return;
+      var p = g.querySelector("path:not(.ehit)");
+      if (!p || !p.cloneNode || g.querySelector("path.ehit")) return;
       var hit = p.cloneNode(false);
       hit.setAttribute("class", "ehit");
       hit.removeAttribute("stroke-dasharray");
@@ -1312,6 +1341,16 @@
     });
     layoutLabels();
     fitLabels();
+    // a name is never dropped: when a box cannot hold its name even at the smallest size, the diagram
+    // grows (and the pane scrolls) until every box can
+    for (var grow = 0; grow < 12 && DG.nodes.some(function (n) { return !n.fit && !n.el.innerHTML; }) && DG.base < 2.2; grow++) {
+      DG.base *= 1.1;
+      z.style.width = Math.ceil(W * DG.base) + "px";
+      z.style.height = Math.ceil(H * DG.base) + "px";
+      sizeSvg();
+      layoutLabels();
+      fitLabels();
+    }
   }
   function scaleNow() { return DG ? DG.base * Z.s : 1; }
   function sizeSvg() {
@@ -1485,6 +1524,112 @@
     }
   }
 
+  // ------------------------------------------------------------------ linked highlighting
+  // Hovering an item in the right pane lights the box, arrow, file tile or code region it names;
+  // hovering one of those lights the items of the right pane that name it.
+  var LINKED = [];
+  function linkedClear() {
+    LINKED.forEach(function (f) { f(); });
+    LINKED = [];
+  }
+  function lit(el, cls) {
+    if (!el || !el.classList) return;
+    el.classList.add(cls);
+    LINKED.push(function () { el.classList.remove(cls); });
+  }
+  // the equation labels a place carries: its own and those of its files' definitions
+  function eqsOfHref(h) {
+    var out = [];
+    if (!h) return out;
+    if (h.indexOf("#c/") === 0 && D.concepts[h.slice(3)]) out = (D.concepts[h.slice(3)].math || []).slice();
+    else if (h.indexOf("#f/") === 0 && FILES[h.slice(3)]) {
+      var f = FILES[h.slice(3)];
+      out = (f.math || []).slice();
+      (SYMS_BY_FILE[f.i] || []).forEach(function (s) { (s.m || []).forEach(function (l) { out.push(l); }); });
+    } else if (h.indexOf("#s/") === 0 && D.symbols[h.slice(3)]) out = (D.symbols[h.slice(3)].m || []).slice();
+    return out;
+  }
+  function nodeHref2(view, id) {
+    var n = (view.nodes || []).filter(function (x) { return x.id === id; })[0];
+    return n ? n.href : null;
+  }
+  // from the right pane to the middle
+  function showLinked(item) {
+    linkedClear();
+    var href = item.getAttribute("href"), eq = item.getAttribute("data-eq");
+    var ef = item.getAttribute("data-ef"), et = item.getAttribute("data-et");
+    if (href === "#") href = null;
+    var v = $("view");
+    if (DG && DG.svg) {
+      DG.nodes.forEach(function (n) {
+        var h = hrefOf(n.g);
+        if ((href && h === href) || (eq && eqsOfHref(h).indexOf(eq) >= 0)) lit(n.g, "linked");
+      });
+      if (ef && et) Array.prototype.forEach.call(DG.svg.querySelectorAll("g.edge"), function (eg) {
+        var e = DG.view.edges[+(String(eg.getAttribute("id") || "").replace(/^e/, ""))];
+        if (e && nodeHref2(DG.view, e.from) === ef && nodeHref2(DG.view, e.to) === et) lit(eg, "linked");
+      });
+    }
+    if (href && v.querySelectorAll) Array.prototype.forEach.call(v.querySelectorAll(".tile"), function (t) {
+      if (t.getAttribute("href") === href) lit(t, "linked");
+    });
+    if (eq && v.querySelectorAll) Array.prototype.forEach.call(v.querySelectorAll(".tile"), function (t) {
+      if (eqsOfHref(t.getAttribute("href")).indexOf(eq) >= 0) lit(t, "linked");
+    });
+    if (CODE) {
+      var ranges = [];
+      CODE.notes.forEach(function (x, i) {
+        if ((href && x.href === href) || (eq && x.m && x.m.indexOf(eq) >= 0)) {
+          ranges.push(x);
+          lit(v.querySelector('.mn[data-i="' + i + '"]'), "hot");
+          lit(v.querySelector('.reg[data-i="' + i + '"]'), "hot");
+        }
+      });
+      var s = href && href.indexOf("#s/") === 0 ? D.symbols[href.slice(3)] : null;
+      if (!ranges.length && s && D.files[s.f] === CODE.f) ranges.push({ a: s.l, b: Math.max(s.l, s.e) });
+      var m = href ? /^#code\/(.+):(\d+)$/.exec(href) : null;
+      if (m && FILES[m[1]] === CODE.f) ranges.push({ a: +m[2], b: +m[2] });
+      showRanges(ranges);
+      // a region out of view comes into view if the pointer rests on the item
+      if (ranges.length) {
+        var first = ranges[0], tm = setTimeout(function () {
+          var sc = v.querySelector(".codescroll"), g = rowGeom();
+          if (!sc || !g) return;
+          var top = g.top + (first.a - 1) * g.h, bot = g.top + first.b * g.h;
+          if (top < sc.scrollTop || top > sc.scrollTop + sc.clientHeight - 2 * g.h) {
+            if (sc.scrollTo) sc.scrollTo({ top: Math.max(0, top - 3 * g.h), behavior: reducedMotion() ? "auto" : "smooth" });
+            else sc.scrollTop = Math.max(0, top - 3 * g.h);
+          }
+        }, 350);
+        LINKED.push(function () { clearTimeout(tm); });
+      }
+    }
+  }
+  function showRanges(ranges) {
+    var v = $("view"), box = v.querySelector ? v.querySelector(".lrngs") : null, g = rowGeom();
+    if (!box || !g) return;
+    box.innerHTML = ranges.map(function (x) {
+      return '<div class="lrng" style="top:' + (g.top + (x.a - 1) * g.h) + "px;height:" + ((x.b - x.a + 1) * g.h) + 'px"></div>';
+    }).join("");
+    LINKED.push(function () { box.innerHTML = ""; });
+  }
+  // from the middle to the right pane
+  function markPanel(hrefs, eqs, edge) {
+    var p = $("panel");
+    if (!p || !p.querySelectorAll) return;
+    if (hrefs.length) Array.prototype.forEach.call(p.querySelectorAll("a[href]"), function (a) {
+      if (hrefs.indexOf(a.getAttribute("href")) < 0) return;
+      var li = a.closest ? a.closest("li") : null;
+      lit(li && !li.hasAttribute("data-ef") ? li : a, "linked");
+    });
+    if (eqs.length) Array.prototype.forEach.call(p.querySelectorAll(".eq[data-eq]"), function (el) {
+      if (eqs.indexOf(el.getAttribute("data-eq")) >= 0) lit(el, "linked");
+    });
+    if (edge) Array.prototype.forEach.call(p.querySelectorAll("li[data-ef]"), function (li) {
+      if (li.getAttribute("data-ef") === edge.f && li.getAttribute("data-et") === edge.t) lit(li, "linked");
+    });
+  }
+
   // ------------------------------------------------------------------ hover details
   // Arrows, file tiles and boxes too small for their name explain themselves in a small tooltip
   // next to the pointer; nothing is added to the diagram itself.
@@ -1513,12 +1658,35 @@
     return n ? n.label : id;
   }
   function symName(id) { var s = D.symbols[id]; return s ? sname(s) : "?"; }
+  function times(n) { return n === 1 ? "once" : n + " times"; }
+  // the relationship an arrow stands for, as one sentence: "A calls B 28 times, mainly eps and pep"
+  function relation(e) {
+    var a = nodeName(e.from), b = nodeName(e.to), parts = [];
+    if (e.libs) return a + " includes " + e.libs.join(", ") + (e.files ? " in " + plural(e.files, "file") : "") + ".";
+    if (e.calls) parts.push("calls " + b + " " + times(e.calls));
+    if (e.includes) parts.push((parts.length ? "includes " : "includes ") + plural(e.includes, "header") + (parts.length ? "" : " of " + b));
+    if (e.other) parts.push(parts.length ? "refers to it " + e.other + " more time" + (e.other === 1 ? "" : "s") : "refers to " + b + " " + times(e.other));
+    if (!parts.length) return "";
+    var seen = [], main = [];
+    (e.top || []).forEach(function (x) {
+      var n = symName(x[1]);
+      if (n !== "?" && seen.indexOf(n) < 0 && main.length < 3) { seen.push(n); main.push(n); }
+    });
+    var s = a + " " + (parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]);
+    return s + (main.length ? ", mainly " + (main.length > 1 ? main.slice(0, -1).join(", ") + " and " + main[main.length - 1] : main[0]) : "") + ".";
+  }
   function edgeTip(e) {
     var h = '<div class="tt">' + esc(nodeName(e.from)) + " &rarr; " + esc(nodeName(e.to)) + "</div>";
-    if (e.flow) h += '<div class="flowlab">' + esc(flat(String(e.label || "").split("\n")[0])) + "</div>";
-    var counts = e.libs ? e.libs.join(", ") : depText(e);
-    if (counts) h += "<div>" + esc(counts) + "</div>";
+    if (e.flow) h += '<div class="flowlab">Data: ' + esc(flat(String(e.label || "").split("\n")[0])) + "</div>";
+    var rel = relation(e);
+    if (rel) h += "<div>" + esc(rel) + "</div>";
+    else if (e.flow) h += '<div class="muted">' + esc(nodeName(e.from)) + " hands this to " + esc(nodeName(e.to)) + "; the indexer found no calls between them.</div>";
     else if (e.tip) h += "<div>" + esc(flat(e.tip)) + "</div>";
+    if (e.fp && e.fp.length) {
+      h += '<div class="tl">' + e.fp.slice(0, 5).map(function (x) {
+        return "<div>" + esc(base(x[0])) + " &rarr; " + esc(base(x[1])) + ' <span class="muted">' + plural(x[2], "use") + "</span></div>";
+      }).join("") + "</div>";
+    }
     if (e.brk) h += '<div class="brk">Layer break: a lower layer uses a higher one.</div>';
     if (e.top && e.top.length) {
       h += '<div class="tl">' + e.top.map(function (x) {
@@ -1537,6 +1705,8 @@
     DG.d.classList.toggle("tracing", on);
     Array.prototype.forEach.call(DG.svg.querySelectorAll("g.edge"), function (eg) {
       var e = DG.view.edges[+(String(eg.getAttribute("id") || "").replace(/^e/, ""))];
+      // arrows hidden behind "Show more links" stay out of it
+      if (on && eg.classList.contains("codelink") && DG.d.classList.contains("hidecode")) return;
       if (e && (e.from === id || e.to === id)) edgeHot(eg, on);
     });
   }
@@ -2034,33 +2204,53 @@
     v.addEventListener("click", function (e) {
       if (Z.moved) { e.preventDefault(); e.stopPropagation(); Z.moved = false; }
     }, true);
+    var resizeT = null;
     window.addEventListener("resize", function () {
+      if (resizeT) clearTimeout(resizeT);
+      resizeT = setTimeout(relayout, 120);
+    });
+    var lastSize = (window.innerWidth || 0) + "x" + (window.innerHeight || 0);
+    function relayout() {
+      resizeT = null;
+      // a resize that ended where it started (a screenshot tool, a toolbar flicker) changes nothing
+      var size = (window.innerWidth || 0) + "x" + (window.innerHeight || 0);
+      if (size === lastSize) return;
+      lastSize = size;
       var was = document.body.classList.contains("narrow");
       applyOutline();
       if (was !== isNarrow()) renderCrumbs(chain(parse(location.hash)), parse(location.hash));
       else fitCrumbs();
       if (CV) cvResize(); else if (DG && !DG.cv) setupDiagram(DG.view); else { placeNotes(); syncMargin(); }
-    });
+    }
 
     // hover: arrows, file tiles, boxes too small for their names, notes and code lines
     document.addEventListener("pointerover", function (e) {
       var t = e.target;
       if (!t.closest) return;
+      var pi = t.closest("#panel a[href], #panel li[data-ef], #panel .eq[data-eq]");
+      if (pi) { showLinked(pi); return; }
       var eg = t.closest(".diagram g.edge");
       if (eg && DG) {
         var e2 = DG.view.edges[+(String(eg.getAttribute("id") || "").replace(/^e/, ""))];
-        if (e2) { edgeHot(eg, true); tipShow(edgeTip(e2), pointRect(e.clientX, e.clientY)); }
+        if (e2) {
+          edgeHot(eg, true);
+          tipShow(edgeTip(e2), pointRect(e.clientX, e.clientY));
+          linkedClear();
+          markPanel([], [], { f: nodeHref2(DG.view, e2.from), t: nodeHref2(DG.view, e2.to) });
+        }
         return;
       }
       var gn = t.closest(".diagram g.node");
       if (gn && DG) {
         var n = DG.nodes.filter(function (x) { return x.g === gn; })[0];
         nodeHot(gn, true);
+        linkedClear();
+        markPanel([hrefOf(gn)], eqsOfHref(hrefOf(gn)), null);
         if (n && !n.fit) tipShow('<div class="tt">' + esc(n.data.label) + "</div>" + (n.data.sub ? "<div>" + esc(n.data.sub) + "</div>" : ""), gn.getBoundingClientRect());
         return;
       }
       var tile = t.closest(".tile");
-      if (tile) { var th = tileHot(tile, true); if (th) tipShow(th, tile.getBoundingClientRect()); return; }
+      if (tile) { var th = tileHot(tile, true); if (th) tipShow(th, tile.getBoundingClientRect()); linkedClear(); markPanel([tile.getAttribute("href")], eqsOfHref(tile.getAttribute("href")), null); return; }
       var mn = t.closest(".mn");
       if (mn) { noteHot(+mn.getAttribute("data-i")); return; }
       var row = t.closest("table.code tr");
@@ -2070,9 +2260,10 @@
       var t = e.target, to = e.relatedTarget;
       if (!t.closest) return;
       function left(sel) { var a = t.closest(sel); return a && !(to && to.closest && to.closest(sel) === a); }
-      if (left(".diagram g.edge")) { edgeHot(t.closest("g.edge"), false); tipHide(); }
-      else if (left(".diagram g.node")) { nodeHot(t.closest("g.node"), false); tipHide(); }
-      else if (left(".tile")) { tileHot(t.closest(".tile"), false); tipHide(); }
+      if (left("#panel a[href], #panel li[data-ef], #panel .eq[data-eq]")) linkedClear();
+      if (left(".diagram g.edge")) { edgeHot(t.closest("g.edge"), false); tipHide(); linkedClear(); }
+      else if (left(".diagram g.node")) { nodeHot(t.closest("g.node"), false); tipHide(); linkedClear(); }
+      else if (left(".tile")) { tileHot(t.closest(".tile"), false); tipHide(); linkedClear(); }
       if (left(".codewrap")) noteHot(null);
     });
   }

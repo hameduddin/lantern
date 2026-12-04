@@ -259,7 +259,7 @@ body.bare .ann { display: none; }
 .margin { flex: none; width: 180px; position: relative; overflow: hidden; background: var(--surface); border-left: 1px solid var(--line-2); transition: width .15s; }
 .margin .mi { position: absolute; left: 0; top: 0; width: 180px; }
 .codewrap.nomargin .margin { width: 0; border-left: none; }
-.rng { position: absolute; left: 0; right: 0; background: rgba(36, 87, 166, .07); border-left: 2px solid rgba(36, 87, 166, .45); pointer-events: none; }
+.rng { position: absolute; left: 0; right: 0; background: rgba(36, 87, 166, .04); pointer-events: none; }
 table.code { position: relative; border-collapse: collapse; font: 12.5px/1.6 var(--mono); min-width: 100%; }
 table.code td { padding: 0 var(--sp3) 0 var(--sp2); vertical-align: top; white-space: pre; }
 table.code td.n { color: #a0aab8; text-align: right; user-select: none; width: 1%; padding-left: var(--sp3); }
@@ -340,3 +340,25 @@ body.canvas.sheet #side { transform: none; visibility: visible; transition: tran
 body.canvas .sidehead { padding: 10px 14px 0 18px; }
 body.canvas #panel-btn { width: 28px; height: 28px; font-size: 18px; line-height: 24px; }
 @media (prefers-reduced-motion: reduce) { body.canvas #side, body.canvas.sheet #side { transition: none; } }
+
+/* linked highlighting between the right pane and the middle */
+.diagram svg g.node.linked polygon, .diagram svg g.node.linked path { stroke: var(--accent); stroke-width: 3; fill: #dfe9fb; }
+.diagram svg g.edge.linked path:not(.ehit) { stroke: var(--accent); stroke-width: 2.8; }
+.diagram svg g.edge.linked polygon { fill: var(--accent); stroke: var(--accent); }
+.tile.linked { border-color: var(--accent); box-shadow: 0 0 0 2px #c9dbf7; }
+#panel .linked { background: var(--accent-bg); border-radius: var(--r-sm); box-shadow: 0 0 0 4px var(--accent-bg); }
+#panel .eq.linked { border-color: var(--accent); box-shadow: 0 0 0 2px #d6e3f8; }
+#panel li[data-ef] { border-radius: var(--r-sm); }
+
+/* the regions of the code at rest: a light tint and a gutter bar per region, stronger on hover */
+.regs, .lrngs { position: absolute; left: 0; right: 0; top: 0; height: 0; pointer-events: none; }
+.reg { position: absolute; left: 0; right: 0; background: rgba(36, 87, 166, .028); }
+.reg::before { content: ""; position: absolute; left: calc(var(--d, 0) * 3px + 2px); top: 2px; bottom: 2px; width: 2px; border-radius: 1px; background: rgba(36, 87, 166, .3); }
+.reg.auto { background: rgba(28, 122, 111, .025); }
+.reg.auto::before { background: rgba(28, 122, 111, .4); }
+.reg.hot { background: rgba(36, 87, 166, .085); }
+.reg.hot::before { background: var(--accent); width: 3px; }
+.reg.auto.hot { background: rgba(28, 122, 111, .08); }
+.reg.auto.hot::before { background: #1c7a6f; }
+.lrng { position: absolute; left: 0; right: 0; background: rgba(36, 87, 166, .1); box-shadow: inset 3px 0 0 var(--accent); }
+body.bare .regs, body.bare .lrngs { display: none; }
