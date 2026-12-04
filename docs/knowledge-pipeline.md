@@ -109,6 +109,31 @@ fixed token budget:
    their regions, the equation), the next ones a summary line, the rest only their names; stop
    when the budget is spent. Every item keeps its stable id so the agent can ask for more.
 
+## Tests (owner question, 2026-12-03; plan, not built)
+
+Most of it can be deterministic; an LLM is only needed to choose meaningful properties where no
+template applies. A test needs an oracle, and the deterministic oracles are: regression (frozen
+outputs, valid because floating point is pinned), invariants by function family, and the math
+notes' sympy references.
+
+1. Coverage map first: build with llvm-cov, run each Catch2 test case on its own, store per
+   function and per line which test cases cover it. Lantern shows "tested by" links and a coverage
+   overlay on the code (same overlay layer as the commentary). Cheap and immediately useful.
+2. Characterization tests: harvest real arguments from call sites in tests and apps (the index has
+   them), generate a Catch2 test from a template that calls the function with them and freezes the
+   outputs. Compiled against the library, tagged [auto], run with cs_tests "[auto]".
+3. Family templates, declared once and matched by concept, layer or [IM] label: operators exact on
+   polynomials up to the degree they claim; maps round trip; derivative expansions against
+   monomial algebra; solvers' backward error below tolerance; parity splits reproduce the full
+   spectrum; base flows satisfy their ODE residual. Inputs come from type-driven generators
+   (rapidcheck in C++, Hypothesis in Python) seeded for reproducibility.
+4. Equation tests: an [IM] label with a sympy check gives a reference expression; evaluate it at
+   random points and compare with the code's operator (as the second review did by hand).
+5. In the viewer: a "Test this" action on a function shows its covering tests, its uncovered
+   lines, and a generated test to run through the local helper (scratch directory, shown first).
+   Python access to single C++ functions needs bindings (nanobind) for a chosen API; the Catch2
+   route works without them.
+
 ## Appendix: the prompts used for vesuvius (first drafts of the skills)
 
 These were run as one-off agents on 2026-12-03. Paths refer to that session's scratch folders.
