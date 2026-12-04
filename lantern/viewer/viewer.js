@@ -416,19 +416,20 @@
     var rows = IX.rows, n = rows.length, top = new Float64Array(n + 1), tw = Math.max(120, w - 32);
     for (var i = 0; i < n; i++) {
       var r = rows[i];
-      var head = ixMeasure(r.n, 14, true) + ixMeasure(r.kl, 11) + 24 + ixMeasure(r.loc, 12) + 12;
+      var head = ixMeasure(r.n, 14 * TS, true) + ixMeasure(r.kl, 11 * TS) + 24 + ixMeasure(r.loc, 12 * TS) + 12;
       var hl = Math.max(1, Math.ceil(head / tw));
-      var tl = r.txt ? Math.max(1, Math.ceil((ixMeasure(r.txt, 13) + 8) / tw)) : 0;
-      top[i + 1] = top[i] + 16 + hl * 20 + tl * 19;
+      var tl = r.txt ? Math.max(1, Math.ceil((ixMeasure(r.txt, 13 * TS) + 8) / tw)) : 0;
+      top[i + 1] = top[i] + 16 + (hl * 20 + tl * 19) * TS;
     }
     IX.top = top;
     IX.colW = w;
+    IX.ts = TS;
   }
   function ixDraw() {
     var box = $("ixlist");
     if (!box || !box.querySelector) return;
     var w = box.clientWidth || 600;
-    if (!IX.top || Math.abs(IX.colW - w) > 1 || IX.top.length !== IX.rows.length + 1) ixHeights(w);
+    if (!IX.top || Math.abs(IX.colW - w) > 1 || IX.ts !== TS || IX.top.length !== IX.rows.length + 1) ixHeights(w);
     var top = IX.top, n = IX.rows.length, sp = box.querySelector(".ixsp");
     sp.style.height = top[n] + "px";
     var y0 = box.scrollTop - 300, y1 = box.scrollTop + (box.clientHeight || 600) + 300;
@@ -700,6 +701,8 @@
   // Settings, in groups; get/set override the plain remembered value for settings that live elsewhere
   var ONOFF = [["on", "on"], ["off", "off"]];
   var VOPTS = [
+    { g: "Appearance", id: "theme", label: "Colours", choices: [["light", "light"], ["dark", "dark"], ["auto", "follow the system"]], dflt: "light" },
+    { g: "Appearance", id: "textsize", label: "Text size", choices: [["s", "smaller"], ["m", "default"], ["l", "larger"], ["xl", "largest"]], dflt: "m" },
     { g: "Appearance", id: "names", label: "Names in text", choices: [["dot", "link with dot"], ["outline", "outlined"]], dflt: "dot" },
     { g: "Appearance", id: "colorBy", label: "Colour by", choices: [["position", "position"], ["layer", "layer"]], dflt: "position", when: function () { return HAS_LAYERS; } },
     { g: "Diagrams", id: "outside", label: "Show outside links", choices: [["on", "on"], ["off", "off"]], dflt: "on" },
@@ -727,7 +730,29 @@
     if (o && o.get) return o.get();
     return SET[id] != null ? SET[id] : o ? o.dflt : null;
   }
+  // Text size: every size in the style sheet is in rem, so the root size scales all text (code, math
+  // in em, the canvas names); the rest of the layout keeps its size
+  var TS_STEPS = { s: 0.875, m: 1, l: 1.15, xl: 1.3 }, TS = 1;
+  function applyTextSize() {
+    TS = TS_STEPS[vopt("textsize")] || 1;
+    var r = document.documentElement;
+    if (r && r.style) r.style.fontSize = (16 * TS) + "px";
+  }
+  // Dark mode: the light design inverted with its hues kept (see viewer.css), so every colour the
+  // page sets, in diagrams too, keeps its contrast; "follow the system" tracks the OS setting
+  var DARK_MQ = null;
+  function applyTheme() {
+    var t = vopt("theme"), r = document.documentElement;
+    if (!DARK_MQ && window.matchMedia) {
+      DARK_MQ = window.matchMedia("(prefers-color-scheme: dark)");
+      if (DARK_MQ.addEventListener) DARK_MQ.addEventListener("change", function () { if (vopt("theme") === "auto") applyTheme(); });
+    }
+    var dark = t === "dark" || (t === "auto" && !!(DARK_MQ && DARK_MQ.matches));
+    if (r && r.classList) r.classList.toggle("dark", dark);
+  }
   function applyVopts() {
+    applyTextSize();
+    applyTheme();
     var b = document.body;
     if (!b || !b.classList) return;
     VOPTS.forEach(function (o) {
@@ -2220,6 +2245,9 @@
     var lo = sym ? sym.l : line, hi = sym ? sym.e : line;
     var rows = [];
     var folds = foldSpans(f, lines.length, lo), fi = 0;
+    // for print: each margin note as a row after the last line it annotates (hidden on screen)
+    var notes = codeNotes(f, lines.length), pnotes = {};
+    if (SET.notes) notes.forEach(function (x) { (pnotes[x.b] = pnotes[x.b] || []).push(x); });
     for (var k = 0; k < lines.length; k++) {
       var ln = k + 1;
       var cls = ln === line && !sym ? "target" : (lo && ln >= lo && ln <= hi ? "hl" : "");
@@ -2230,8 +2258,12 @@
       if (fd) cls = (cls ? cls + " " : "") + "fh";
       rows.push('<tr id="L' + ln + '" data-n="' + ln + '"' + (cls ? ' class="' + cls + '"' : "") + '><td class="n"><a href="#code/' + esc(f.path) + ":" + ln +
         '" tabindex="-1">' + ln + "</a></td><td>" + lineHtml(lines[k], lang, occByLine[ln], state, f) + "</td></tr>");
+      if (pnotes[ln]) {
+        var seen = {};
+        rows.push('<tr class="pnote"><td class="n"></td><td>' + pnotes[ln].sort(function (x, y) { return (x.b - x.a) - (y.b - y.a); })
+          .map(function (x) { var h = noteInner(x), key = h.replace(/<[^>]*>/g, ""); if (seen[key]) return ""; seen[key] = 1; return '<div class="pn">' + h + "</div>"; }).join("") + "</td></tr>");
+      }
     }
-    var notes = codeNotes(f, lines.length);
     v.innerHTML = h + '<div class="codewrap' + (SET.notes && notes.length ? "" : " nomargin") + '"><div class="codescroll"><div class="codecol"><div class="regs" aria-hidden="true"></div><div class="rng" hidden></div><div class="lrngs" aria-hidden="true"></div>' +
       '<table class="code"><tbody>' + rows.join("") + '</tbody></table></div></div><div class="margin" aria-label="Notes on the code"><div class="mi">' +
       notes.map(function (x, i) { return noteHtml(x, i); }).join("") + "</div></div></div>";
