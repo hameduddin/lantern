@@ -15,16 +15,6 @@
     if (SYMS_BY_FILE[s.f]) SYMS_BY_FILE[s.f].push(s);
   });
   var SINGLE_ROOT = D.roots.length === 1 ? D.roots[0] : null;
-  // Diagram colours: the build writes light colours into the SVG; each known one becomes the CSS
-  // variable of the same name (viewer.css, --g-*), which dark mode sets to its own value
-  var SVG_COLORS = {"#8a94a6": "edge", "#6b7280": "text3", "#4a5568": "text2", "#4a5565": "text2b", "#f3faf3": "symf", "#5d9b62": "symb", "#b4bccb": "faint", "#fffaf0": "filef", "#b08a4a": "fileb", "#ffffff": "white", "#fff": "white3", "#9aa5b5": "escb", "#a0aab8": "stubb", "#eef4ff": "nodef", "#5b7bb0": "nodeb", "#7d8796": "edge2", "#f6f7f9": "stubf", "#c5ccd6": "cluster", "#2f5d9e": "flow", "#f3f6fb": "layerf", "#8fa3c4": "layerb", "#c53030": "brk", "#9b2c2c": "brkt", "#fff5f5": "brkf", "#c0392b": "brk2", "#b42318": "brk3", "#f4f0fb": "extf", "#7b5ea7": "extb", "#a7b0be": "faint2", "#97a1b1": "edge3", "#7a8699": "nodeb2"};
-  function svgThemed(s) {
-    return String(s).replace(/(fill|stroke)="(#[0-9a-fA-F]{3,6})"/g, function (m, a, c) {
-      var n = SVG_COLORS[c.toLowerCase()];
-      return n ? a + '="var(--g-' + n + ')"' : m;
-    });
-  }
-  Object.keys(D.views || {}).forEach(function (k) { var v = D.views[k]; if (v && typeof v.svg === "string") v.svg = svgThemed(v.svg); });
   D.layers = D.layers || {};
   D.layer_order = D.layer_order || [];
   D.layer_breaks = D.layer_breaks || [];

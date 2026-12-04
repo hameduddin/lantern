@@ -784,6 +784,37 @@ def run_dot(dot, src, engine=None, extra=()):
     return re.sub(r">\s+<", "><", svg), None
 
 
+# Diagram colours: the light value of each --g-* token. The DOT sources name these colours; once
+# Graphviz has drawn a view, svg_tokens puts var(--g-name) in their place, so dark mode (viewer.css,
+# html.dark) can give every token its own value. Text Graphviz leaves black (no fill) gets --g-ink.
+GRAPH_COLORS = {
+    "edge": "#8a94a6", "text3": "#6b7280", "text2": "#4a5568", "text2b": "#4a5565",
+    "symf": "#f3faf3", "symb": "#5d9b62", "faint": "#b4bccb", "filef": "#fffaf0",
+    "fileb": "#b08a4a", "white": "#ffffff", "white3": "#fff", "escb": "#9aa5b5",
+    "stubb": "#a0aab8", "nodef": "#eef4ff", "nodeb": "#5b7bb0", "edge2": "#7d8796",
+    "stubf": "#f6f7f9", "cluster": "#c5ccd6", "flow": "#2f5d9e", "layerf": "#f3f6fb",
+    "layerb": "#8fa3c4", "brk": "#c53030", "brkt": "#9b2c2c", "brkf": "#fff5f5", "brk2": "#c0392b",
+    "brk3": "#b42318", "extf": "#f4f0fb", "extb": "#7b5ea7", "faint2": "#a7b0be",
+    "edge3": "#97a1b1", "nodeb2": "#7a8699", "ink": "#000000",
+}
+_TOKEN = {v: k for k, v in reversed(list(GRAPH_COLORS.items()))}
+
+
+def svg_tokens(svg):
+    """A Graphviz SVG with its known colours as CSS variables (GRAPH_COLORS) and a fill on every text."""
+    def col(m):
+        c = m.group(2).lower()
+        name = _TOKEN.get(c) or ("ink" if c == "black" else None)
+        return f'{m.group(1)}="var(--g-{name})"' if name else m.group(0)
+    svg = re.sub(r'\b(fill|stroke)="(#[0-9a-fA-F]{3,6}|black)"', col, svg)
+    return re.sub(r"<text\b(?![^>]*\sfill=)", '<text fill="var(--g-ink)"', svg)
+
+
+def graph_css():
+    """The light values of the diagram colours, as CSS variables."""
+    return ":root { " + " ".join(f"--g-{k}: {v};" for k, v in GRAPH_COLORS.items()) + " }\n"
+
+
 def run_dot_view(dot, view):
     """Lay out a view (a view with its own Graphviz source, dot_src, as it is). The faint code links (hidden until the reader asks for them) must not
     spread the layout: the drawing is laid out without them, then they are routed over the fixed
@@ -2223,7 +2254,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
             if svg and views[k].get("packs"):
                 svg = pack_chips(svg, views[k]["packs"], views[k]["fcols"])
             views[k].pop("packs", None)
-            views[k]["svg"] = svg
+            views[k]["svg"] = svg_tokens(svg) if svg else svg
             if err:
                 bad += 1
                 if bad <= 3:
@@ -2617,6 +2648,6 @@ def render_page(data, exports=()):
         blob = blob.replace(ch, BS + "u%04x" % ord(ch))
     title = html.escape(data["project"]["title"]) + " | Lantern"
     page = read("page.html").replace("<!--TITLE-->", title).replace("<!--EXPORTS-->", export_tags(exports), 1)
-    page = page.replace("/*CSS*/", read("viewer.css"), 1).replace("/*JS*/", read("viewer.js"), 1)
+    page = page.replace("/*CSS*/", graph_css() + read("viewer.css"), 1).replace("/*JS*/", read("viewer.js"), 1)
     return page.replace("/*DATA*/", blob, 1)  # last, so nothing searches the project's text
 

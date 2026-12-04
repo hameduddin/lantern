@@ -22,8 +22,8 @@
   --h5f: #fbedf0; --h5b: #b56a7b; --h5t: #7a3244;
   --h6f: #e7f3f8; --h6b: #4f8fae; --h6t: #1d5874;
   --h7f: #f4f3e2; --h7b: #969046; --h7t: #55501a;
-  /* diagram colours: the build writes the light values into the SVG; the page turns them into these */
-  --g-edge: #8a94a6; --g-text3: #6b7280; --g-text2: #4a5568; --g-text2b: #4a5565; --g-symf: #f3faf3; --g-symb: #5d9b62; --g-faint: #b4bccb; --g-filef: #fffaf0; --g-fileb: #b08a4a; --g-white: #ffffff; --g-white3: #fff; --g-escb: #9aa5b5; --g-stubb: #a0aab8; --g-nodef: #eef4ff; --g-nodeb: #5b7bb0; --g-edge2: #7d8796; --g-stubf: #f6f7f9; --g-cluster: #c5ccd6; --g-flow: #2f5d9e; --g-layerf: #f3f6fb; --g-layerb: #8fa3c4; --g-brk: #c53030; --g-brkt: #9b2c2c; --g-brkf: #fff5f5; --g-brk2: #c0392b; --g-brk3: #b42318; --g-extf: #f4f0fb; --g-extb: #7b5ea7; --g-faint2: #a7b0be; --g-edge3: #97a1b1; --g-nodeb2: #7a8699;
+  /* diagram colours, --g-*: the build writes their light values (build.GRAPH_COLORS) and puts
+     var(--g-*) into the drawings; dark mode sets its own values below */
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -385,7 +385,7 @@ html.dark {
   --h5f: #33212a; --h5b: #c97e8f; --h5t: #f0c2cc;
   --h6f: #172a33; --h6b: #5f9fbf; --h6t: #acd5ea;
   --h7f: #2b2a19; --h7b: #a8a15a; --h7t: #ddd8a6;
-  --g-edge: #7d8799; --g-text3: #9aa3af; --g-text2: #bcc3cd; --g-text2b: #bcc3cd; --g-symf: #1b2a1d; --g-symb: #6fae74; --g-faint: #535b68; --g-filef: #2b2619; --g-fileb: #bf9a5b; --g-white: #1c2027; --g-white3: #1c2027; --g-escb: #6b7483; --g-stubb: #5d6674; --g-nodef: #1d2940; --g-nodeb: #6b8fc7; --g-edge2: #7f8999; --g-stubf: #22262e; --g-cluster: #454c58; --g-flow: #86acea; --g-layerf: #1f242c; --g-layerb: #5e7091; --g-brk: #f07a72; --g-brkt: #f3a59d; --g-brkf: #3a2020; --g-brk2: #f07a72; --g-brk3: #f08a80; --g-extf: #262234; --g-extb: #9a85c4; --g-faint2: #5d6674; --g-edge3: #7d8799; --g-nodeb2: #6b7483;
+  --g-edge: #7d8799; --g-text3: #9aa3af; --g-text2: #bcc3cd; --g-text2b: #bcc3cd; --g-symf: #1b2a1d; --g-symb: #6fae74; --g-faint: #535b68; --g-filef: #2b2619; --g-fileb: #bf9a5b; --g-white: #1c2027; --g-white3: #1c2027; --g-escb: #6b7483; --g-stubb: #5d6674; --g-nodef: #1d2940; --g-nodeb: #6b8fc7; --g-edge2: #7f8999; --g-stubf: #22262e; --g-cluster: #454c58; --g-flow: #86acea; --g-layerf: #1f242c; --g-layerb: #5e7091; --g-brk: #f07a72; --g-brkt: #f3a59d; --g-brkf: #3a2020; --g-brk2: #f07a72; --g-brk3: #f08a80; --g-extf: #262234; --g-extb: #9a85c4; --g-faint2: #5d6674; --g-edge3: #7d8799; --g-nodeb2: #6b7483; --g-ink: #e6e9ee;
 }
 html.dark img.eqp, html.dark img.eq1, html.dark img.imath { filter: invert(.88); }
 html.dark .codescroll::-webkit-scrollbar-thumb { border-color: var(--surface); }
