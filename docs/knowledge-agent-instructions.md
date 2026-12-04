@@ -10,6 +10,10 @@ skeleton of the code made almost entirely from the index database; everything af
 that skeleton, as it was for vesuvius. Read Lantern's README.md (formats, commands, schema) with
 this.
 
+Order of work (owner, 2026-12-03): finish Lantern's page first; then build `lantern prepare`;
+then run these instructions end to end on a few public repositories to see what happens, before
+Sofia Flow.
+
 ## 0. Assumption for this version
 
 The project is reasonably well documented: it has a specification or design documents that
