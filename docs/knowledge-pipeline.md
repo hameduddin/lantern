@@ -226,6 +226,29 @@ Numbers about the codebase, from the index and knowledge databases (computed in 
 - trends between two indexed commits (growth, churn) when both are in the index.
 Where: a Statistics page (reachable from the overview and the Index tab), plus small figures in context: counts in the right pane of each concept, layer, folder and file, and a one-line summary on the overview. Charts follow the page's palette.
 
+## Testing the knowledge-agent instructions (owner, 2026-12-03; plan)
+
+Order of work: finish the page; build what section 1 of docs/knowledge-agent-instructions.md lists as
+missing (`lantern prepare` and `lantern packs`, the `checks/`, the `lantern check` additions, the
+citation syntax, diagnostics, `provenance.verified`, Python statements, `lantern page-text`, the
+screenshot command); then run the instructions end to end on small public repositories before Sofia Flow.
+
+Candidates measured 2026-12-03 (shallow clones; raw lines with comments):
+- LevelDB (google/leveldb): about 17,000 library lines and 8,500 test lines, C++, CMake, no outside
+  dependencies; doc/impl.md, table_format.md and log_format.md give a reference structure. First.
+- Ceres Solver: about 68,000 library and 44,000 test lines, numerical and template-heavy; needs Eigen
+  (and possibly glog or abseil) to configure. Second: the closest to vesuvius and Sofia Flow.
+- Later: Box2D (49,000 lines, now C, tests C support); pbrt-v4 (about 300,000 lines in src/pbrt, a scale
+  test with a textbook as reference); Bullet (240,000 lines in src/), probably skipped.
+
+Scoring, done by us (not by the agent, which runs without a person): hand-label the groups of each test
+repository before the run; score the agent's concept tree against them with MoJoFM (Wen and Tzerpos,
+IWPC 2004), a2a (Le et al., MSR 2015) and the adjusted Rand index together (each alone is weak), and
+against the folder and cluster baselines; then drop one input at a time (documents, folders, run order)
+and see how the scores move (the ablation of SARIF, ESEC/FSE 2023). Also run with and without the goldfish
+checks and compare the newcomer scores of step 15. References are in docs/knowledge-agent-instructions.md
+section 13 and docs/research.md.
+
 ## What must exist now (hooks), so all of the above stays an extension, not a rewrite
 
 Owner decision (2026-12-03): do not build the items above yet; make sure the structure allows them.
