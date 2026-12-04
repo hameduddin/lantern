@@ -256,22 +256,20 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
     for v in data.get("layers", []):
         check_refs(f"layer {v.get('id')}: plain", v.get("plain", ""))
     # each line citation against its own record of the cited text (lantern stamp writes it, reanchor moves it)
-    from lantern.reanchor import _texted
+    from lantern.reanchor import _texted, tracked
 
-    parts, cur = K.read_dir(knowledge_dir), {}
+    parts, cur, is_file = K.read_dir(knowledge_dir), {}, tracked(repo)
     for rel in sorted(parts):
         for target, item in _texted(parts[rel], rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
             for field in TEXT_FIELDS:
-                for m, p, a, b in line_citations(item.get(field) if isinstance(item.get(field), str) else ""):
+                for m, p, a, b in line_citations(item.get(field) if isinstance(item.get(field), str) else "", is_file):
                     if p not in cur:
                         try:
                             with open(os.path.join(repo, p), "rb") as f:
                                 cur[p] = text_lines(f.read())
                         except OSError:
                             cur[p] = None
-                    if cur[p] is None:
-                        continue  # the resolver reports a path that is not a file
                     state, where, why = cite_status(cur[p], p, a, b, inputs.get(cite_key(p, a, b)))
                     if state == "move":
                         why = f"the cited text moved to {p}:{where[0]}-{where[1]}: run lantern reanchor"

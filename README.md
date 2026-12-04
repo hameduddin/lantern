@@ -422,12 +422,17 @@ end up between partition children go to the following child, so sections still t
 function. File and symbol notes (symbols need `--index`) get their hash refreshed when only comment
 lines were added. Line citations `[[path:a-b]]` (in every text field, flow labels included) each have their
 own record, `provenance.inputs` `"cite:<path>:<a>-<b>"`: the sha256 of the cited lines with one line of
-context each side, and of the cited lines alone, written by `lantern stamp` for every citation without one
-(run it right after writing or editing citations). Per citation, nothing shared: lines that still match
-their record are left; lines found with their context exactly once elsewhere move there and only that
-record is renamed; anything else (deleted or changed code, text found several times, no record) is
-reported with the reason and, when the cited text alone is still in the file, a suggested place, never
-moved by guess. `lantern check` reports the same per citation. A note's own sha256 refresh is separate.
+context each side and of the cited lines alone, and how many places in the file match each, written by
+`lantern stamp` for every citation without one (run it right after writing or editing citations; it logs a
+citation whose lines with their neighbours occur more than once, with the other places). When in doubt a
+citation is reported, never moved or passed: it is left only when its lines with their neighbours occurred
+once when recorded and occur once now at the cited lines, and moved (only its record renamed) when that
+one place is elsewhere and no other citation of the item keeps a record of those lines. Anything else
+(deleted or changed code, repeated text, no record) is reported with the reason and a suggested place when
+there is one. A path counts as cited when it is a tracked file or looks like one, so `[[sec:2]]` is a
+label. stamp does not record a citation of an item that still holds an earlier `file:<path>` record that
+differs from the file now (it reports it: check the citation, remove that record, stamp again), and drops
+such records once the citations are recorded. `lantern check` reports the same per citation. A note's own sha256 refresh is separate.
 What cannot be re-attached is listed and left unchanged.
 
 Every command that takes `--knowledge` (`checks`, `packs`, `fill-regions`, `stamp`, `check`,

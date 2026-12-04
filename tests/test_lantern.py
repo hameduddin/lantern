@@ -702,12 +702,14 @@ class SampleIndex(unittest.TestCase):
         """Each line citation has its own record of the cited text (lantern stamp writes it). reanchor moves a
         citation only when the cited lines with their neighbours are found exactly once; otherwise it reports
         the reason, never moving by guess. Stable after the first run; nothing depends on another citation."""
+        from lantern.citations import line_citations
         from lantern.reanchor import stamp
 
         A1 = "int f() {\n  a();\n}\n\nint g() {\n  b();\n}\n"
         INC = "#include <x>\n" + A1  # every line one down
         X1 = "void f() {\n  init();\n}\nvoid g() {\n  init();\n  run();\n}\n"
         tmp = tempfile.mkdtemp(prefix="lantern-cite-")
+        stamped_log = []
         index = os.path.join(tmp, "i.db")
         db = sqlite3.connect(index)
         db.executescript("CREATE TABLE commits(id INTEGER); CREATE TABLE files(id INTEGER, path TEXT, sha256 TEXT, "
@@ -725,7 +727,7 @@ class SampleIndex(unittest.TestCase):
             git(repo, "add", "-A")
             git(repo, "-c", "user.name=x", "-c", "user.email=x@y", "commit", "-qm", "c")
 
-        def case(name, v1, notes, concepts=None, stamped=True):
+        def case(name, v1, notes, concepts=None, stamped=True, inputs=None):
             repo, kdir = os.path.join(tmp, name), os.path.join(tmp, name + "-k")
             os.makedirs(repo)
             git(repo, "init", "-q")
@@ -733,11 +735,13 @@ class SampleIndex(unittest.TestCase):
             parts = {"project.json": {"format": 1, "project": {"title": "t", "plain": "t"}}}
             for p, t in notes.items():
                 parts[f"files/{p}.json"] = {"path": p, "note": {"plain": t, "sha256": H(dict({"c.cc": "x\n"}, **v1)[p])}}
+                if inputs:
+                    parts[f"files/{p}.json"]["note"]["provenance"] = {"inputs": dict(inputs)}
             if concepts:
                 parts["concepts.json"] = concepts
             K.write_dir(parts, kdir)
             if stamped:
-                stamp(kdir, repo, index, log=lambda m: None)
+                stamp(kdir, repo, index, log=stamped_log.append)
             return repo, kdir
 
         def edit(kdir, path, old, new):
@@ -821,6 +825,54 @@ class SampleIndex(unittest.TestCase):
             c = data["concepts.json"]
             self.assertEqual((c["concepts"][0]["title"], c["concepts"][0]["plain"], c["flows"][0]["label"], bad),
                              ("K [[a.cc:3]]", "see [[a.cc:6-8]]", "via [[a.cc:7]]", []))
+            # D1 to D3: the cited lines with their neighbours occur twice when stamped (two identical
+            # functions): never passed or moved, whatever happens later; stamp says so when it records
+            DUP = "int f() {\n  init();\n  return 0;\n}\nint g() {\n  init();\n  return 0;\n}\n"
+            G = DUP.split("}\n", 1)[1]
+            for name, v2 in (("d1", DUP.replace("  return 0;", "  // done\n  return 0;", 1)), ("d2", G),
+                             ("d3", "#include <a>\n#include <b>\n" + G)):
+                del stamped_log[:]
+                repo, k = case(name, {"a.cc": DUP}, {"c.cc": "f returns at [[a.cc:3]]"})
+                self.assertTrue(any("ambiguous" in m and "a.cc:7" in m for m in stamped_log), stamped_log)
+                commit(repo, {"a.cc": v2})
+                got, bad, _ = runs(repo, k)
+                self.assertEqual((got["c.cc"], bad), ("f returns at [[a.cc:3]]", [(
+                    "file:c.cc", "a.cc:3", "the cited lines with their neighbours occurred 2 times when recorded, so "
+                    "the citation cannot be checked")]), name)
+            # X/Y: X's lines move to where Y was cited and Y's lines are deleted: X does not take Y's record
+            XY = "a\nX1\nX2\nb\nc\nY1\nY2\nd\n"
+            repo, k = case("xy", {"a.cc": XY}, {"c.cc": "X at [[a.cc:2-3]] and Y at [[a.cc:6-7]]"})
+            commit(repo, {"a.cc": "n1\nn2\nn3\nn4\na\nX1\nX2\nb\nc\nd\n"})
+            got, bad, _ = runs(repo, k)
+            self.assertEqual((got["c.cc"], [x[:2] for x in bad]), ("X at [[a.cc:2-3]] and Y at [[a.cc:6-7]]",
+                                                                   [("file:c.cc", "a.cc:2-3"), ("file:c.cc", "a.cc:6-7")]))
+            edit(k, "c.cc", " and Y at [[a.cc:6-7]]", "")  # the agent drops Y; X then moves
+            stamp(k, repo, index, log=lambda m: None)
+            got, bad, _ = runs(repo, k)
+            self.assertEqual((got["c.cc"], bad), ("X at [[a.cc:6-7]]", []))
+            # M1: an earlier lantern's file:<path> record that no longer matches the file: stamp does not
+            # record the citation (it may predate the change) until the agent checks it and removes the record
+            del stamped_log[:]
+            repo, k = case("m1", {"a.cc": A1}, {"c.cc": "g at [[a.cc:5-7]]"}, stamped=False, inputs={"file:a.cc": H(A1)})
+            commit(repo, {"a.cc": INC})
+            stamp(k, repo, index, log=stamped_log.append)
+            self.assertTrue(any("changed since this was written" in m for m in stamped_log), stamped_log)
+            got, bad, data = runs(repo, k)
+            self.assertEqual((got["c.cc"], [x[:2] for x in bad]), ("g at [[a.cc:5-7]]", [("file:c.cc", "a.cc:5-7")]))
+            self.assertEqual(data["files/c.cc.json"]["note"]["provenance"]["inputs"], {"file:a.cc": H(A1)})
+            edit(k, "c.cc", "5-7", "6-8")
+            d = K.read_dir(k)["files/c.cc.json"]
+            del d["note"]["provenance"]["inputs"]["file:a.cc"]
+            K.write_dir({"files/c.cc.json": d}, k)
+            stamp(k, repo, index, log=lambda m: None)
+            got, bad, data = runs(repo, k)
+            self.assertEqual((got["c.cc"], bad, list(data["files/c.cc.json"]["note"]["provenance"]["inputs"])),
+                             ("g at [[a.cc:6-8]]", [], ["cite:a.cc:6-8"]))
+            # an earlier record that still matches the file: the citation is recorded and the old record dropped
+            repo, k = case("m1b", {"a.cc": A1}, {"c.cc": "g at [[a.cc:5-7]]"}, inputs={"file:a.cc": H(A1)})
+            self.assertEqual(list(K.read_dir(k)["files/c.cc.json"]["note"]["provenance"]["inputs"]), ["cite:a.cc:5-7"])
+            # a label shaped like a line citation is not one
+            self.assertEqual([x[1] for x in line_citations("[[sec:2]] [[a.cc:3]]")], ["a.cc"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

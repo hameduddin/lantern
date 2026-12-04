@@ -31,30 +31,48 @@ def body_of(text):
 
 
 NOT_LINES = ("calls:", "called-by:", "eq:", "doc:", "record:", "commit:")
-TEXT_FIELDS = ("plain", "label", "title", "why", "limits", "summary", "description")  # the fields with citations
+TEXT_FIELDS = ("plain", "label", "title", "why", "limits", "summary", "description", "analogy")  # with citations
 
 
-def line_citations(text):
-    """[(match, path, a, b)] of the line citations [[path:a-b]] in text, parsed as the resolver parses them."""
+def line_citations(text, is_file=None):
+    """[(match, path, a, b)] of the line citations [[path:a-b]] in text, parsed as the resolver parses them. A
+    path counts when is_file(path) says it is a tracked file, or when it looks like one (holds / or .), so a
+    citation of a deleted file is still one and a label such as [[sec:2]] is not."""
     out = []
     for m in CIT.finditer(text or ""):
         b = body_of(m.group(1))
         lm = LINES.match(b)
         if lm and not b.startswith(NOT_LINES):
-            a = int(lm.group(2))
-            out.append((m, lm.group(1).strip(), a, int(lm.group(3) or a)))
+            p, a = lm.group(1).strip(), int(lm.group(2))
+            if (is_file and is_file(p)) or "/" in p or "." in p:
+                out.append((m, p, a, int(lm.group(3) or a)))
     return out
 
 
 def cite_key(path, a, b):
-    """The provenance.inputs key of a line citation's record: the sha256 of the cited lines' text."""
+    """The provenance.inputs key of a line citation's record (cite_record)."""
     return f"cite:{path}:{a}-{b}"
+
+
+class TextLines(list):
+    """A file's lines, with the window hashes the citation checks look up, computed once per length."""
+
+    def windows(self, n):
+        """({sha256 of lines i..i+n-1: [i]}, {sha256 of the same with one line of context each side: [i]})."""
+        win = self.__dict__.setdefault("_win", {})
+        if n not in win:
+            core, ctx = {}, {}
+            for i in range(1, len(self) - n + 2):
+                core.setdefault(_sha(self, i, i + n - 1), []).append(i)
+                ctx.setdefault(_sha(self, max(1, i - 1), min(len(self), i + n)), []).append(i)
+            win[n] = core, ctx
+        return win[n]
 
 
 def text_lines(raw):
     """A file's lines with the line endings normalised (bytes or str)."""
     s = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
-    return s.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return TextLines(s.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
 
 
 def _sha(lines, a, b):
@@ -63,33 +81,56 @@ def _sha(lines, a, b):
     return hashlib.sha256("\n".join(lines[a - 1:b]).encode()).hexdigest()
 
 
+def _places(lines, n, core, ctx):
+    if not isinstance(lines, TextLines):
+        lines = TextLines(lines)
+    c, x = lines.windows(n)
+    return c.get(core, []), x.get(ctx, [])
+
+
 def cite_record(lines, a, b):
-    """The record of a line citation: two sha256 joined by a space, of the cited lines with one line of
-    context on each side (fewer at the file's ends) and of the cited lines alone; None outside the file."""
+    """The record of a line citation, four fields joined by spaces: the sha256 of the cited lines with one line
+    of context on each side (fewer at the file's ends), the sha256 of the cited lines alone, and how many
+    places in the file match each; None outside the file."""
     if not (1 <= a <= b <= len(lines)):
         return None
-    return f"{_sha(lines, max(1, a - 1), min(len(lines), b + 1))} {_sha(lines, a, b)}"
+    ctx, core = _sha(lines, max(1, a - 1), min(len(lines), b + 1)), _sha(lines, a, b)
+    wins, full = _places(lines, b - a + 1, core, ctx)
+    return f"{ctx} {core} {len(full)} {len(wins)}"
+
+
+def cite_places(lines, a, b):
+    """The other starts where the cited lines with their context occur (for stamp's log)."""
+    rec = cite_record(lines, a, b)
+    ctx, core = rec.split()[:2]
+    return [i for i in _places(lines, b - a + 1, core, ctx)[1] if i != a]
 
 
 def cite_status(lines, path, a, b, rec):
-    """What a line citation's record says about it in the current file: (state, where, why).
-    "ok": the cited lines and their neighbours are as recorded. "move": they are found, with their neighbours,
-    exactly once elsewhere; where is the new (a, b). "norecord": no record. Otherwise "changed" (why says
-    what, and where is a suggested place when the cited text alone is still in the file); never a guess."""
+    """What a line citation's record says about it in the current file: (state, where, why). When in doubt
+    the citation is reported, never moved or passed. "ok": the cited lines with their neighbours occurred
+    exactly once when recorded and occur exactly once now, at the cited lines. "move": the same, at another
+    place (where: the new (a, b)). "norecord": no record. Otherwise "changed": why says what, and where is a
+    suggested place when there is one."""
     if lines is None:
         return "changed", None, f"{path} is not in the repository"
     if not rec:
         return "norecord", None, "no record of the cited text: check it against the current file, then run lantern stamp"
-    if cite_record(lines, a, b) == rec:
-        return "ok", None, ""
-    core = rec.partition(" ")[2]
-    n = b - a + 1
-    wins = [i for i in range(1, len(lines) - n + 2) if _sha(lines, i, i + n - 1) == core]  # the cited text alone
-    full = [i for i in wins if cite_record(lines, i, i + n - 1) == rec]  # with its neighbours
-    if len(full) == 1:
-        return "move", (full[0], full[0] + n - 1), ""
     fix = f"fix the citation (or, when it is right, delete its record {cite_key(path, a, b)}), then run lantern stamp"
-    if len(full) > 1:
+    f = rec.split()
+    if len(f) != 4:
+        return "changed", None, f"the record is from an earlier lantern: check the citation, then delete its record and run lantern stamp"
+    ctx, core, then = f[0], f[1], int(f[2])
+    n = b - a + 1
+    wins, full = _places(lines, n, core, ctx)
+    if then == 1 and full == [a]:
+        return "ok", None, ""
+    if then == 1 and len(full) == 1:
+        return "move", (full[0], full[0] + n - 1), ""
+    if then != 1:
+        return "changed", None, (f"the cited lines with their neighbours occurred {then} times when recorded, so the "
+                                 "citation cannot be checked: cite a range that occurs once, then run lantern stamp")
+    if full:
         i = min(full, key=lambda x: (abs(x - a), x))
         return "changed", (i, i + n - 1), f"the cited lines occur {len(full)} times (nearest: {path}:{i}-{i + n - 1}): {fix}"
     if wins:

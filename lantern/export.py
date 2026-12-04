@@ -401,15 +401,17 @@ def _is_abs(s):
 
 
 # an absolute path inside a text: "/" then two or more path parts, where a path starts
-_ABS_IN = re.compile(r"(?:file://|(?<![^\W_])(?<![.~/:<-]))/[\w.+-][\w.+ -]*(?:/[\w.+-]+(?: [\w.+-]+)*)+/?")
-_GLOB_AFTER = re.compile(r"(?<=/)\*|\*[\w.*?/\[]|\?[\w.*/]")  # * or ? that continue the path's last part
+_ABS_IN = re.compile(r"(?:file://|(?<=-[IL])|(?<![^\W_])(?<![.~/:<-]))/[\w.+-](?:[\w.+ -]*[\w.+-])?(?:/[\w.+-]+)+/?")
+# a glob: * or [ right after a /, or *, ? or [..] that continue the last part (a path character follows)
+_GLOB_AFTER = re.compile(r"(?<=/)[*\[]|\*+(?=[\w.?/\[])|\?(?=[\w*/\[])|\[[^\]/\s]*\]")
 
 
 def _abs_in(s):
-    """The first absolute path in s (all its parts), or None. A glob is no path: a path whose last part is
-    followed by * or ? that continue it (**/testing/**, /usr/local/*.h, src/test*.cc, /a/b?c). A path in
-    *emphasis* or _emphasis_, in <code>, quotes or brackets, followed by a question mark, or whose first
-    part holds a space (/My Drive/p) is a path."""
+    """The first absolute path in s, or None. A glob is no path: * or [ right after a / (**/testing/**,
+    /usr/local/*.h, /a/b/[ch]), or *, ? or [..] continuing the last part (src/test*.cc, /a/b?c, x[ch].h).
+    A path in *emphasis*, **bold** or _emphasis_, in <code>, quotes or brackets, followed by ? or . at the end
+    of a sentence, after -I or -L, or whose first part holds a space (/My Drive/p) is a path; later parts
+    hold no spaces, so a path such as /Users/John Smith/x is found as /Users/John."""
     if not isinstance(s, str):
         return None
     for m in _ABS_IN.finditer(s):
