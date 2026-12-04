@@ -176,9 +176,24 @@
   }
   function modeOf(r) {
     if (r.t === "layers" || r.t === "layer") return "build";
+    if (r.t === "folder") return "files";
     if (r.t === "top" || r.t === "concept" || r.t === "missing") return "flow";
+    if (MODE === "files") return "files";
     return HAS_LAYERS ? MODE : "flow";
   }
+  // the folder boxes from the top down to folder d (a folder chain with one subfolder and no files is
+  // one box, so only folders with a diagram count): [{label, href, level, dir}]
+  function folderChain(d) {
+    var out = [{ label: D.project.title, href: "#d/", level: "root", dir: "" }], acc = "", prev = "";
+    String(d || "").split("/").filter(Boolean).forEach(function (p) {
+      acc += (acc ? "/" : "") + p;
+      if (!D.views["d/" + acc]) return;
+      out.push({ label: acc.slice(prev ? prev.length + 1 : 0) + "/", href: "#d/" + acc, level: "folder", dir: acc });
+      prev = acc;
+    });
+    return out;
+  }
+  function folderTitle(d) { var m = D.folders && D.folders[d || ""]; return m && m.title ? m.title : (d ? d + "/" : D.project.title); }
   // the chain of places from the top down to r: [{label, href, level}]
   function chain(r) {
     var out = [];
@@ -186,13 +201,10 @@
     if (r.t === "concept") cid = r.id;
     if (r.t === "file" || r.t === "code" || r.t === "raw") { file = FILES[r.path]; cid = file.concept; }
     if (r.t === "symbol") { sym = D.symbols[r.id]; file = D.files[sym.f]; cid = file.concept; }
-    if (r.t === "folder") {
-      out.push({ label: D.project.title, href: "#", level: "overview" });
-      var acc = "";
-      r.path.split("/").filter(Boolean).forEach(function (p) { acc += (acc ? "/" : "") + p; out.push({ label: p + "/", href: "#d/" + acc, level: "folder" }); });
-      return out;
-    }
-    if (modeOf(r) === "build") {
+    if (r.t === "folder") return folderChain(r.path);
+    if (modeOf(r) === "files" && file) {
+      out = folderChain(dirOf(file.path));
+    } else if (modeOf(r) === "build") {
       out.push({ label: "Architecture", href: "#L", level: "layers" });
       var lid = r.t === "layer" ? r.id : (file ? file.layer : null);
       if (lid && D.layers[lid]) out.push({ label: D.layers[lid].title, href: "#l/" + lid, level: "layer", lid: lid });
@@ -263,26 +275,34 @@
     if (!h) return "";
     return '<p class="loc">' + h + (copy ? copyBtn(copy) : "") + "</p>";
   }
+  // the Files view: one diagram per folder, its subfolders and files with the links between them
   function renderFolder(path) {
-    var pre = path ? path + "/" : "", files = folderFiles(path), subs = {}, here = [];
-    files.forEach(function (f) {
-      var rest = f.path.slice(pre.length), i = rest.indexOf("/");
-      if (i < 0) here.push(f); else { var d = pre + rest.slice(0, i); subs[d] = (subs[d] || 0) + 1; }
-    });
-    var h = head("Folder", (path || ".") + "/", "file") + locLine({ t: "folder", path: path });
-    h += '<div class="fgrid"><div class="tiles">' + Object.keys(subs).sort().map(function (d) {
-      return '<a class="tile" href="#d/' + esc(d) + '"><span class="tn">' + esc(base(d)) + '/</span><span class="tm">' + plural(subs[d], "file") + "</span></a>";
-    }).join("") + here.map(function (f) {
-      return '<a class="tile" href="#f/' + esc(f.path) + '"><span class="tn">' + esc(base(f.path)) + "</span>" + (f.plain ? '<span class="td">' + esc(firstLine(f.plain)) + "</span>" : "") +
-        '<span class="tm">' + plural(lineCount(f), "line") + "</span></a>";
-    }).join("") + "</div></div>";
-    var v = $("view");
-    if (v.classList) { v.classList.remove("codemode", "dmode"); v.classList.toggle("cvdoc", isCanvas()); }
-    v.innerHTML = h;
-    CODE = null; DG = null;
-    setPanel("#d/" + path, '<h3>Files (' + files.length + ')</h3><ul class="plain">' + files.map(function (f) {
-      return '<li><a href="#f/' + esc(f.path) + '">' + esc(f.path) + '</a><span class="ann"><br><span class="small muted">' + esc(firstLine(f.plain)) + "</span></span></li>";
-    }).join("") + "</ul>");
+    var v = D.views["d/" + path], meta = (D.folders && D.folders[path]) || {};
+    var lvl = path ? "Folder" : "Root";
+    var title = path ? path + "/" : D.project.title;
+    var loc = path ? locLine({ t: "folder", path: path }) : "";
+    var text = meta.description || meta.summary || (path ? "" : D.project.plain);
+    var sub = "";
+    var h = head(lvl, title, "file", meta.title && path ? '<span class="hsub">' + esc(meta.title) + "</span>" : "") + loc + lede(text, null, null);
+    if (isCanvas() && v && v.svg) cvShow(lvl, "file", title, sub + loc + lede(text, null, null), v);
+    else if (v) showView(h + diagram(v, HINT), v);
+    else showView(h, null);
+    setPanel("#d/" + path, folderPanel(path));
+  }
+  function folderPanel(path) {
+    var pre = path ? path + "/" : "", meta = (D.folders && D.folders[path]) || {}, v = D.views["d/" + path];
+    var h = meta.summary ? "<p>" + esc(meta.summary) + "</p>" : "";
+    var subs = v ? v.nodes.filter(function (n) { return /^#d\//.test(n.href); }) : [];
+    var here = D.files.filter(function (f) { return dirOf(f.path) === path; });
+    if (subs.length) h += "<h3>Folders (" + subs.length + ")</h3><ul class=\"plain\">" + subs.map(function (n) {
+      var d = n.href.slice(3), m = (D.folders && D.folders[d]) || {};
+      return '<li><a href="#d/' + esc(d) + '">' + esc(d.slice(pre.length)) + "/</a>" + (m.title ? " " + esc(m.title) : "") +
+        (m.summary ? '<span class="ann"><br><span class="small muted">' + esc(m.summary) + "</span></span>" : "") + "</li>";
+    }).join("") + "</ul>";
+    if (here.length) h += "<h3>Files (" + here.length + ")</h3><ul class=\"plain\">" + here.map(function (f) {
+      return '<li><a href="#f/' + esc(f.path) + '">' + esc(base(f.path)) + "</a>" + (f.plain ? '<span class="ann"><br><span class="small muted">' + esc(firstLine(f.plain)) + "</span></span>" : "") + "</li>";
+    }).join("") + "</ul>";
+    return h;
   }
 
   // ------------------------------------------------------------------ frame
@@ -290,7 +310,8 @@
   // one marked, and a small map of the level above with the current block highlighted
   var LADDER = {
     flow: ["Overview", "Stage", "Group", "File", "Function"],
-    build: ["Layers", "Layer", "File", "Function"]
+    build: ["Layers", "Layer", "File", "Function"],
+    files: ["Root", "Folder", "File", "Function"]
   };
   function levelName(r) {
     if (r.t === "top") return "Overview";
@@ -299,7 +320,7 @@
     if (r.t === "concept") return r.id === SINGLE_ROOT ? "Overview" : (D.concepts[r.id].children.length ? "Stage" : "Group");
     if (r.t === "symbol") return kindName(D.symbols[r.id]);
     if (r.t === "missing") return "";
-    if (r.t === "folder") return "Folder";
+    if (r.t === "folder") return r.path ? "Folder" : "Root";
     return "File";
   }
   // the level name of a symbol page: Function for functions, otherwise its own kind (Class, Struct, ...)
@@ -349,6 +370,10 @@
   function fileHue(p) {
     var f = FILES[p];
     if (!f) return 0;
+    if (MODE === "files" && colorBy() !== "layer") {
+      var d = dirOf(p), sibs = D.files.filter(function (x) { return dirOf(x.path) === d; }).map(function (x) { return x.path; }).sort();
+      return (folderHue(d || ".") + subFolders(d || ".").length + Math.max(0, sibs.indexOf(p))) % HUES.length;
+    }
     if (colorBy() === "layer") return f.layer ? layerHue(f.layer) : 0;
     var c = f.concept && D.concepts[f.concept];
     return c ? (conceptHue(f.concept) + Math.max(0, c.members.indexOf(p))) % HUES.length : 0;
@@ -620,7 +645,7 @@
     // each level above this one links to the nearest place of that kind on the way here
     function stepOf(x) {
       if (x.level === "concept") return conceptLevel(x.id);
-      return { overview: "Overview", layers: "Layers", layer: "Layer", file: "File" }[x.level] || (x.level === "function" ? kindName(D.symbols[x.sym]) : "");
+      return { overview: "Overview", layers: "Layers", layer: "Layer", file: "File", root: "Root", folder: "Folder" }[x.level] || (x.level === "function" ? kindName(D.symbols[x.sym]) : "");
     }
     var at = {};
     c.slice(0, -1).forEach(function (x) { at[stepOf(x)] = x.href; });
@@ -732,6 +757,26 @@
         "</span></summary><ul>" + l.members.map(fileLi).join("") + "</ul></details></li>";
     }
     outlineMode = MODE;
+    if (MODE === "files") {
+      var folderLi = function (d) {
+        var v = D.views["d/" + d];
+        if (!v) return "";
+        var pre = d ? d + "/" : "";
+        var kids = v.nodes.filter(function (n) { return /^#d\//.test(n.href); }).map(function (n) { return n.href.slice(3); });
+        var fl = D.files.filter(function (f) { return dirOf(f.path) === d; }).map(function (f) { return f.path; }).sort();
+        var inner = kids.map(function (k) { return folderLi(k, d); }).join("") + fl.map(fileLi).join("");
+        var par = arguments.length > 1 ? arguments[1] : "", lab = par && d.indexOf(par + "/") === 0 ? d.slice(par.length + 1) : d;
+        return '<li><details data-d="' + esc(d) + '"><summary><a href="#d/' + esc(d) + '" data-o="d:' + esc(d) + '" title="' + esc(folderTitle(d)) + '">' +
+          esc(lab) + "/</a><span class=\"count\" title=\"" + esc(plural(kids.length + fl.length, "item")) + '">' + (kids.length + fl.length) +
+          "</span></summary><ul>" + inner + "</ul></details></li>";
+      };
+      var rootV = D.views["d/"];
+      var tops = rootV ? rootV.nodes.filter(function (n) { return /^#d\//.test(n.href); }).map(function (n) { return n.href.slice(3); }) : [];
+      var topf = D.files.filter(function (f) { return dirOf(f.path) === ""; }).map(function (f) { return f.path; }).sort();
+      $("outline").innerHTML = '<p class="ohead">Files: folders and files</p><ul><li><a href="#d/" data-o="d:"><b>' + esc(D.project.title) + "</b></a></li>" +
+        tops.map(folderLi).join("") + topf.map(fileLi).join("") + "</ul>";
+      return;
+    }
     if (MODE === "build") {
       $("outline").innerHTML = '<p class="ohead">Architecture: layers, top to bottom</p><ul><li><a href="#L" data-o="L"><b>All layers</b></a></li>' +
         D.layer_order.map(layerLi).join("") + "</ul>";
@@ -761,6 +806,13 @@
         key = "l:" + x.lid;
       }
       if (x.path) key = "f:" + x.path;
+      if (x.dir != null) {
+        var dd = root.querySelector('details[data-d="' + cssq(x.dir) + '"]');
+        if (dd) dd.open = true;
+        var ad = root.querySelector('a[data-o="d:' + cssq(x.dir) + '"]');
+        if (ad) ad.classList.add("onpath");
+        key = "d:" + x.dir;
+      }
     });
     if (r.t === "top") key = "top";
     if (r.t === "layers") key = "L";
@@ -3693,7 +3745,8 @@
     $("ptitle").textContent = D.project.title;
     $("commit").textContent = (D.project.commit || "").slice(0, 12) + (D.project.branch ? " on " + D.project.branch : "");
     $("commit").title = "The commit this page shows";
-    if (HAS_LAYERS) $("modes").hidden = false;
+    $("modes").hidden = false;
+    if (!HAS_LAYERS) Array.prototype.forEach.call($("modes").querySelectorAll('[data-mode="build"]'), function (a) { a.hidden = true; });
     applyLayout();
     var cb = $("notes");
     if (cb) cb.checked = SET.notes;

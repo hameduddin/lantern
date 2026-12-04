@@ -573,6 +573,17 @@ def run_dot_view(dot, view):
     if view.get("dot_src"):
         return run_dot(dot, view["dot_src"], None)
     src = view_dot(view)
+    if view.get("unflatten"):
+        # a level with many boxes and few drawn links: stagger the loose boxes over a few rows
+        # instead of one row as wide as all of them
+        uf = os.path.join(os.path.dirname(dot), "unflatten")
+        if os.path.exists(uf):
+            try:
+                r0 = subprocess.run([uf, "-f", "-l", "4", "-c", "5"], input=src.encode("utf-8"), capture_output=True, timeout=60)
+                if r0.returncode == 0 and r0.stdout.strip():
+                    src = r0.stdout.decode("utf-8")
+            except (OSError, subprocess.SubprocessError):
+                pass
     lines = src.split("\n")
     is_cl = [("->" in l and 'class="codelink"' in l) for l in lines]
     neato = os.path.join(os.path.dirname(dot), "neato")
@@ -615,15 +626,23 @@ def escape_sides(views, C):
             continue
         for n in v["xnodes"]:
             outer = n.get("outer")
-            if not outer or outer.startswith("file:") or outer not in C.concepts:
+            if not outer:
                 continue
-            op = C.path(outer)
+            if n.get("opath"):
+                op = n["opath"]
+            elif outer.startswith("file:") or outer not in C.concepts:
+                continue
+            else:
+                op = C.path(outer)
             i = 0
             while i < min(len(op), len(here)) and op[i] == here[i]:
                 i += 1
             if i >= len(here):
                 continue
-            pk = "c/" + here[i - 1] if i else ""
+            if key.startswith("d/"):
+                pk = "d/" + here[i - 1][4:] if i else "d/"
+            else:
+                pk = "c/" + here[i - 1] if i else ""
             if pk not in boxes:
                 boxes[pk] = svg_boxes((views.get(pk) or {}).get("svg"))
             a, b = boxes[pk].get("n_" + _safe(here[i])), boxes[pk].get("n_" + _safe(outer))
@@ -703,6 +722,17 @@ def view_dot(view):
             out.append(f" {{ rank={rank}; " + "; ".join(q(i) for i in ids) + "; }")
     for ids in view.get("same", []):
         out.append(" { rank=same; " + "; ".join(q(i) for i in ids) + "; }")
+    if view.get("wrapcols"):
+        # boxes with no drawn link would all sit in one rank as wide as the page: stack them in rows
+        linked = {x for e in view["edges"] if not e.get("codelink") for x in (e["from"], e["to"])}
+        loose = [n["id"] for n in view["nodes"] if n["id"] not in linked]
+        if len(loose) > 4:
+            cols = max(3, int(round((len(loose) * 1.8) ** 0.5)))
+            rows = [loose[i:i + cols] for i in range(0, len(loose), cols)]
+            for row in rows:
+                out.append(" { rank=same; " + "; ".join(q(i) for i in row) + "; }")
+            for r1, r2 in zip(rows, rows[1:]):
+                out.append(f"  {q(r1[0])} -> {q(r2[0])} [style=invis, weight=1];")
     # parts outside a described pipeline (helper tools, tests, files not placed yet) stand in a compact
     # column beside the pipeline, starting at its first stage, instead of wherever their links pull them
     flow_ids = {x for e in view["edges"] if e.get("flow") and not e.get("codelink") for x in (e["from"], e["to"])}
@@ -769,6 +799,8 @@ def _dep_text(inc, calls, other):
 
 
 def _href(item):
+    if item.startswith("dir:"):
+        return "#d/" + item[4:]
     if item.startswith("file:"):
         return "#f/" + item[5:]
     if item.startswith("s") and item[1:].isdigit():
@@ -1213,56 +1245,118 @@ class Builder:
 
     # ---- where it lives: the folders
 
-    def dir_views(self):
-        """One view per folder: its subfolders and files as a treemap (Graphviz patchwork), each box
-        sized by lines of code. A chain of folders with one subfolder and no files is one box."""
-        loc = {f["path"]: max(1, f["line_count"] or (f["text"] or "").count("\n") + 1) for f in self.files}
-        for p, t in self.extra.items():
-            loc[p] = max(1, (t or "").count("\n") + 1)
+    def folder_views(self, folders):
+        """The Files view: one diagram per folder (a chain of folders with one subfolder and no files is
+        one box), its subfolders and files as boxes with the include and code links between them, and
+        connectors for the links that leave it. folders: path -> {title, summary, description}."""
+        paths = sorted({f["path"] for f in self.files} | set(self.extra))
         sub, files = defaultdict(set), defaultdict(list)
-        for p in loc:
+        for p in paths:
             parts = p.split("/")
             files["/".join(parts[:-1])].append(p)
             for i in range(len(parts) - 1):
                 sub["/".join(parts[:i])].add("/".join(parts[: i + 1]))
-        total = {}
-
-        def size(d):
-            if d not in total:
-                total[d] = sum(loc[p] for p in files[d]) + sum(size(s) for s in sub[d])
-            return total[d]
-
-        def count(d):
-            return len(files[d]) + sum(count(s) for s in sub[d])
 
         def collapse(d):
             while len(sub[d]) == 1 and not files[d]:
                 d = next(iter(sub[d]))
             return d
 
+        def count(d):
+            return len(files[d]) + sum(count(s) for s in sub[d])
+
+        chain_memo = {}
+
+        def dchain(d):
+            """The folder boxes from the top down to folder d, as items "dir:<path>"."""
+            if d in chain_memo:
+                return chain_memo[d]
+            out, cur = [], ""
+            while cur != d:
+                nxt = next(s for s in sub[cur] if d == s or d.startswith(s + "/"))
+                cur = collapse(nxt)
+                out.append("dir:" + cur)
+            chain_memo[d] = out
+            return out
+
+        def chain(p):
+            return dchain(os.path.dirname(p)) + ["file:" + p]
+
+        def title_of(item):
+            if item.startswith("dir:"):
+                return item[4:] + "/"
+            return os.path.basename(item[5:])
+
+        links = defaultdict(lambda: [0, 0])
+        for (fa, fb), (calls, other) in self.flinks.items():
+            k = (self.file_by_id[fa]["path"], self.file_by_id[fb]["path"])
+            links[k][0] += calls
+            links[k][1] += other
+        for (fa, fb), n in self.finc.items():
+            links[(self.file_by_id[fa]["path"], self.file_by_id[fb]["path"])][1] += n
+        loc = {f["path"]: max(1, f["line_count"] or (f["text"] or "").count("\n") + 1) for f in self.files}
+        for p, t in self.extra.items():
+            loc[p] = max(1, (t or "").count("\n") + 1)
+
         views = {}
         todo = [""]
         while todo:
             d = todo.pop()
+            here = dchain(d) if d else []
+            items = []
             nodes = []
             for s in sorted(sub[d]):
                 t = collapse(s)
                 todo.append(t)
+                items.append("dir:" + t)
                 n = count(t)
-                nodes.append({"id": "n_d_" + _safe(t), "label": t[len(d) + 1 if d else 0:] + "/", "nolabel": True,
-                              "sub": f"{n} file{'s' if n != 1 else ''}, {size(t)} lines", "href": "#d/" + t,
-                              "tip": t + "/", "area": size(t), "fill": "#f3f4f6", "border": "#8a94a6", "dir": t})
+                meta = folders.get(t) or {}
+                rel = t[len(d) + 1 if d else 0:] + "/"
+                nodes.append({"id": "n_" + _safe("dir:" + t), "label": rel, "wrap": 28,
+                              "sub": (meta.get("title") + ", " if meta.get("title") else "") + f"{n} file{'s' if n != 1 else ''}",
+                              "subwrap": 30, "href": "#d/" + t, "tip": meta.get("summary") or t + "/"})
             for p in sorted(files[d]):
-                nodes.append({"id": "n_" + _safe("file:" + p), "label": os.path.basename(p), "nolabel": True,
-                              "sub": f"{loc[p]} lines", "href": "#f/" + p, "tip": p, "area": loc[p],
-                              "fill": "#ffffff", "border": "#b08a4a", "path": p})
+                items.append("file:" + p)
+                plain = (self.C.files.get(p) or {}).get("plain", "")
+                nodes.append({"id": "n_" + _safe("file:" + p), "label": os.path.basename(p), "wrap": 30,
+                              "sub": f"{loc[p]} lines", "href": "#f/" + p, "tip": short(plain) or p})
             if not nodes:
                 continue
-            tot = sum(n["area"] for n in nodes)
-            for n in nodes:
-                n["area"] = max(n["area"], tot * 0.006)  # every box stays big enough to point at
-            views["d/" + d] = {"key": "d/" + d, "nodes": nodes, "edges": [], "links": [], "engine": "patchwork",
-                               "dir": d, "codelinks": 0}
+            nid = {i: "n_" + _safe(i) for i in items}
+            edges, stubs = {}, {}
+            for (pa, pb), (calls, other) in links.items():
+                ea, eb = self.place(chain(pa), here), self.place(chain(pb), here)
+                if ea[0] is None or eb[0] is None or (ea[0] == "out" and eb[0] == "out"):
+                    continue
+                if ea[0] == "in" and eb[0] == "in":
+                    if ea[1] == eb[1]:
+                        continue
+                    e = edges.setdefault((ea[1], eb[1]), {"calls": 0, "other": 0, "flows": []})
+                elif ea[0] == "in":
+                    e = stubs.setdefault(("out", ea[1], eb[1]), {"calls": 0, "other": 0, "flows": []})
+                else:
+                    e = stubs.setdefault(("in", eb[1], ea[1]), {"calls": 0, "other": 0, "flows": []})
+                e["calls"] += calls
+                e["other"] += other
+            v = self._assemble("d/" + d, nodes, nid, edges, stubs, title_of)
+            v["here"] = here
+            v["dir"] = d
+            v["rankdir"] = "LR"
+            # a crowded folder shows its strongest links at rest; the others come with "Show more links"
+            # and with the pointer on a box
+            if len(nodes) > 9:
+                strong = sorted(v["edges"], key=lambda e: -e["count"])[:len(nodes)]
+                keep = {id(e) for e in strong}
+                for e in v["edges"]:
+                    if id(e) not in keep:
+                        e["codelink"] = True
+                v["codelinks"] = sum(1 for e in v["edges"] if e.get("codelink"))
+                v["wrapcols"] = True
+            for n in v["xnodes"]:
+                if n.get("outer"):
+                    o = n["outer"]
+                    n["opath"] = dchain(o[4:]) if o.startswith("dir:") else chain(o[5:])
+            views["d/" + d] = v
         return views
 
     # ---- the structure: layers
@@ -1616,7 +1710,13 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     B = Builder(st, C, extra)
 
     views = {"": B.concept_view(None)}
-    views.update(B.dir_views())
+    folders = {}
+    try:
+        for p, t, s, d in st.db().execute("SELECT path, title, summary, description FROM folders"):
+            folders["" if p == "." else p] = {"title": t or "", "summary": s or "", "description": d or ""}
+    except sqlite3.OperationalError:
+        pass  # a database built before folders were described
+    views.update(B.folder_views(folders))
     for cid in C.concepts:
         views["c/" + cid] = B.concept_view(cid)
     for f in B.files:
@@ -1835,7 +1935,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         "layer_breaks": getattr(B, "breaks", []),
         "ext_use": {p: u for p, u in getattr(B, "ext_use", {}).items()},
         "xref": xref, "mentions": mentions, "facts": dict(C.facts),
-        "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
+        "folders": folders, "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
     }
     st.close()
     return data

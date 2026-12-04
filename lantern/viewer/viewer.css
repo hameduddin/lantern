@@ -554,3 +554,6 @@ body.vo-names-outline a.mx.mb { border: 1px solid color-mix(in srgb, var(--hb) 5
 
 /* show everything: the resting cluster arrows stay faint until a cluster is under the pointer */
 g.edge.allx:not(.hot) path, g.edge.allx:not(.hot) polygon { opacity: 0.45; }
+.vh .hsub { font-size: var(--fs-title); color: var(--text-2); }
+@media (max-width: 1300px) { #top #commit { display: none; } }
+#top button, #top .modes a, #top .toggle { white-space: nowrap; }
