@@ -393,9 +393,12 @@ def split_pieces(env, body):
     pairs, absolute values or environments (cases, matrix, ...). Three strengths of break, in the order
     the page uses them: before each relation (=, \le, \to, ...; kind rel), before each binary plus or
     minus (bin; a sign before a number, as in n-1, stays), and after each comma or at a \quad or \qquad
-    (comma, or sep with the gap before it; a comma between two relations counts as a sep with a thin
-    gap). The relation after a short left side (i, T_n) stays with it.
-    [(kind, gap_em, tex)] with kind first, line, rel, bin, comma or sep (gap_em: the space before a
+    (comma, or sep with the gap before it). A sep separates equations: every quad, and a comma or
+    semicolon when the whole clause before it and the clause after it each hold a relation (it then
+    gets a thin gap); the page breaks between equations first. The relation after a short left side
+    (i, T_n) stays with it. A quad after a label ending in a colon (lambda = 0:) is the weakest break
+    (lab), so the label stays with its equation.
+    [(kind, gap_em, tex)] with kind first, line, rel, bin, comma, lab or sep (gap_em: the space before a
     separator piece, in em of the equation's 10 pt); None when there is no break point. A gathered
     block breaks line by line; an aligned block too, its rows set flush left without the alignment
     marks (the page keeps the whole block when it fits at 85 percent or more)."""
@@ -476,9 +479,12 @@ def _line_pieces(body):
     """One line of a display equation cut at its break points (see split_pieces); None when unbalanced."""
     pieces, cur, kind, gap = [], [], "first", 0.0
     depth, bars, i, n = 0, False, 0, len(body)
+    clause = []  # the text since the last comma, semicolon or quad: is the clause an equation?
 
     def cut(next_kind, next_gap=0.0):
         nonlocal cur, kind, gap
+        if next_kind in ("sep", "comma"):
+            clause.clear()
         t = "".join(cur).strip()
         if t:
             pieces.append([kind, gap, t])
@@ -516,13 +522,17 @@ def _line_pieces(body):
             elif not m and word == "}":
                 depth -= 1
             elif m and top and word in SEP_EM:
-                cut("sep", SEP_EM[word])
+                # after a label ending in a colon (lambda = 0:) the quad keeps the label with its
+                # equation (lab, the weakest break); otherwise it separates equations
+                cut("lab" if re.search(r"(:|\\colon)\s*$", "".join(clause)) else "sep", SEP_EM[word])
                 i += len(tok)
                 continue
             elif m and top and word in REL_CMDS and operand_before() and not short_lhs():
                 cut("rel")
             elif m and top and word in BIN_CMDS and operand_before():
                 cut("bin")
+            if top:
+                clause.append(tok)
             cur.append(tok)
             i += len(tok)
             continue
@@ -539,17 +549,21 @@ def _line_pieces(body):
             cut("bin")
         elif top and c == "&":
             return None  # an alignment mark outside an aligned block: kept whole
-        elif top and c == ",":
-            left, right = "".join(cur), body[i + 1:]
-            nxt = re.split(r",|\\q?quad(?![a-zA-Z])", right, maxsplit=1)[0]
-            cur.append(",")
+        elif top and c in ",;":
+            # between two equations (a relation on both sides) the comma or semicolon separates
+            # equations (sep); otherwise it separates the items of a list (comma)
+            left, right = "".join(clause), body[i + 1:]
+            nxt = re.split(r"[,;]|\\q?quad(?![a-zA-Z])", right, maxsplit=1)[0]
+            cur.append(c)
             cut("sep", 0.17) if RELATION.search(left) and RELATION.search(nxt) else cut("comma")
             i += 1
             continue
+        if top:
+            clause.append(c)
         cur.append(c)
         i += 1
     cut("end")
-    pieces = [p for p in pieces if p[2] not in (",", ".")]
+    pieces = [p for p in pieces if p[2] not in (",", ".", ";")]
     if not pieces or depth != 0:
         return None
     pieces[0][0] = "first"

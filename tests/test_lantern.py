@@ -845,6 +845,20 @@ class MathBreaks(unittest.TestCase):
         self.assertEqual(kinds(r"v_{i}\gets s_{i}v_{i}\to w_{longer}\Longrightarrow z"), ["first", "rel", "rel"])
         # a comma between two relations is a separator with a thin gap
         self.assertEqual(split_pieces("equation", r"a_{longer}=b, c_{longer}=d")[2][:2], ("sep", 0.17))
+        # equations come apart first: a comma or semicolon separates equations when the whole clause
+        # before it (not only the last piece) and the clause after it each hold a relation, so the
+        # left side of the next equation starts its own part instead of ending the previous one
+        self.assertEqual(kinds(r"\Delta\omega_{i}=10^{-3}(1+|w|), k_{x}^{\pm}=k_{x}^{s}\pm\delta k"),
+                         ["first", "rel", "sep", "rel", "bin"])
+        self.assertEqual(texs(r"\Delta\omega_{i}=10^{-3}(1+|w|), k_{x}^{\pm}=k_{x}^{s}\pm\delta k")[2], r"k_{x}^{\pm}")
+        self.assertEqual(kinds(r"a_{longer}=b+c; d_{longer}=e-f"), ["first", "rel", "bin", "sep", "rel", "bin"])
+        self.assertEqual(kinds(r"a_{longer}=f(x); g(y)"), ["first", "rel", "comma"])
+        self.assertEqual(kinds(r"b_{kk}^{(1)}=a_{k}-c_{k}\ (k=1,\dots,n),\quad b_{nn}^{(1)}=b_{n+2}=0"),
+                         ["first", "rel", "bin", "sep", "rel", "rel"])
+        # a quad after a label that ends in a colon keeps the label with its equation (lab, the
+        # weakest break, with the quad's gap)
+        self.assertEqual([x[:2] for x in split_pieces("equation", r"\lambda=0:\quad a_{longer}=b,\qquad \lambda=1:\quad c_{longer}=d")],
+                         [("first", 0.0), ("lab", 1.0), ("rel", 0.0), ("sep", 2.0), ("lab", 1.0), ("rel", 0.0)])
         # never inside braces: fractions, scripts, \text
         self.assertEqual(texs(r"\frac{a=b}{c+d}+e_{i,j=1}+x^{k-1,m}+\text{if a, b = c}"),
                          [r"\frac{a=b}{c+d}", "+e_{i,j=1}", "+x^{k-1,m}", r"+\text{if a, b = c}"])

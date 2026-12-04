@@ -266,13 +266,16 @@ One self-contained HTML file, built from the knowledge database alone. Rules it 
   line of a gathered block and each row of an aligned block (without its alignment marks) at its
   top level only: never inside braces (so never inside a fraction, a sub- or superscript or a
   \text), brackets, \left...\right pairs, absolute values or environments such as cases and
-  matrices. Breaks come in three strengths: before a relation, before a binary plus or minus (a
-  sign before a number, as in n-1, stays put, and so does the relation after a short left side such
-  as i), and after a comma or at a \quad or \qquad. The page sets the pieces in a row and breaks at
-  the strongest breaks first: between relations; inside a part between relations only when that
-  part alone is too wide (at its signs); inside a part between signs only when it alone is too wide
-  (at its commas and quads). A line that wraps is set flush left with its continuation lines
-  indented.
+  matrices. Breaks come in four kinds: between equations (a \quad or \qquad, or a comma or
+  semicolon with a relation in the whole clause on each side), before a relation, before a binary
+  plus or minus (a sign before a number, as in n-1, stays put, and so does the relation after a
+  short left side such as i), and after any other comma or at a quad after a label ending in a
+  colon (lambda = 0:), which keeps the label with its equation. A line that does not fit breaks between its
+  equations first: each equation then starts a line of its own, flush left, and stays whole when it
+  fits. Only an equation that alone is too wide breaks inside it: before its relations (its left
+  side starts the line, so a left side never ends a line with its relation on the next), then
+  inside a part between relations that alone is too wide (at its signs), then inside a part
+  between signs that alone is too wide (at its commas). Continuation lines are indented.
 - A block (aligned, gathered, cases) is shown whole while it fits at 85 percent of the surrounding
   size or more, so its alignment stays; only below that does it break line by line as above.
 - An equation that still does not fit (one unbreakable piece wider than the pane, or a table)

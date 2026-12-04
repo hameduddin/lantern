@@ -255,16 +255,23 @@ a.xr:hover { text-decoration: none; background: var(--accent-bg); }
 .eqflow { line-height: 1.5; padding: 6px 0; }
 .eqflow img.eqp { display: inline; }
 .eqflow .eqgap { display: inline-block; }
-.eqflow .eqa, .eqflow .eqb { display: inline-block; white-space: nowrap; text-indent: 0; }
+.eqflow .eqe, .eqflow .eqa, .eqflow .eqb { display: inline-block; white-space: nowrap; text-indent: 0; }
 .eqflow .eqa.brk, .eqflow .eqb.brk { display: inline; white-space: normal; }
+/* measuring: every line on one row; a line too wide (split) sets each equation on lines of its own,
+   flush left, with its continuation lines indented */
+.eqflow .eql.measure { white-space: nowrap; }
+.eqflow .eql.measure wbr { display: none; }
+.eqflow .eql.split { text-align: left; }
+.eqflow .eql.split > .eqgap, .eqflow .eql.split > wbr { display: none; }
+.eqflow .eql.split > .eqe { display: block; padding-left: 2em; text-indent: -2em; }
+.eqflow .eql.split > .eqe.brk { white-space: normal; }
 /* a break opportunity counts only where its part is open (Chromium breaks at wbr even in nowrap) */
 .eqflow wbr { display: none; }
 .eqflow .eql > wbr, .eqflow .brk > wbr { display: inline; }
 .eqflow img.eqw { display: none; }
 .eqflow.whole img.eqw { display: inline; }
 .eqflow.whole .eql { display: none; }
-.eqflow .eql.wrapped { text-align: left; padding-left: 2em; text-indent: -2em; }
-.eqflow.noind .eql.wrapped { padding-left: 0; text-indent: 0; }
+.eqflow.noind .eql.split > .eqe { padding-left: 0; text-indent: 0; }
 .eqflow.eqleft:not(.whole) .eql { text-align: left; }
 .eqflow .eql + .eql { margin-top: .3em; }
 .eqimg.scroll { overflow-x: auto; text-align: left; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
