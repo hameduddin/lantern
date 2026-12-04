@@ -2816,7 +2816,8 @@
   // boxes; a box shows its name (and its second line) only when the text fits inside it with room
   // to spare, measured, not guessed. A box too small for its name shows it on hover.
   var DG = null;
-  var FITS = [["t15", true], ["t15", false], ["t13", true], ["t13", false], ["t12", false]];
+  // from the largest type to the smallest, the last with less room around the name for small boxes
+  var FITS = [["t15", true], ["t15", false], ["t13", true], ["t13", false], ["t12", false], ["t12 tight", false]];
   function setupDiagram(view) {
     DG = null;
     Z.s = 1; Z.x = 0; Z.y = 0; Z.busy = false;
@@ -2833,7 +2834,7 @@
     if (!(W > 0 && H > 0)) return;
     // fit the pane, width and height; scroll only after the reader zooms in
     var b = Math.max(view.all ? 0.05 : 0.3, Math.min(1.15, aw / W, ah / H));
-    DG = { d: d, z: z, svg: svg, lab: lab, W: W, H: H, base: b, nodes: [], view: view, fitS: 1 };
+    DG = { d: d, z: z, svg: svg, lab: lab, W: W, H: H, base: b, nodes: [], view: view, fitS: 1, tight: false };
     svg.removeAttribute("width");
     svg.removeAttribute("height");
     z.style.width = Math.ceil(W * b) + "px";
@@ -2874,15 +2875,21 @@
     layoutLabels();
     fitLabels();
     // a name is never dropped: when a box cannot hold its name even at the smallest size, the diagram
-    // grows (and the pane scrolls) until every box can
-    for (var grow = 0; grow < 12 && DG.nodes.some(function (n) { return !n.fit && !n.el.innerHTML; }) && DG.base < 2.2; grow++) {
-      DG.base *= 1.1;
+    // grows while it still fits the pane; then such a box gets less room around its name; only then
+    // does the diagram grow past the pane (which scrolls) until every box can
+    function unfit() { return DG.nodes.some(function (n) { return !n.fit && !n.el.innerHTML; }); }
+    function grow(cap) {
+      DG.base = Math.min(DG.base * 1.1, cap || Infinity);
       z.style.width = Math.ceil(W * DG.base) + "px";
       z.style.height = Math.ceil(H * DG.base) + "px";
       sizeSvg();
       layoutLabels();
       fitLabels();
     }
+    var paneS = Math.min(aw / W, ah / H);
+    for (var g1 = 0; g1 < 12 && unfit() && DG.base < paneS - 1e-6; g1++) grow(paneS);
+    if (unfit()) { DG.tight = true; fitLabels(); }
+    for (var g2 = 0; g2 < 12 && unfit() && DG.base < 2.2; g2++) grow();
   }
   function scaleNow() { return DG ? DG.base * Z.s : 1; }
   function sizeSvg() {
@@ -2901,7 +2908,8 @@
   }
   function labelHtml(n, sub) {
     var d = n.data;
-    return '<span class="nt">' + esc(d.label) + "</span>" + (sub && d.sub ? '<span class="ns">' + esc(d.sub) + "</span>" : "");
+    // a path or a qualified name may break after a separator, as a title breaks at its spaces
+    return '<span class="nt">' + esc(d.label).replace(/(\/|::)(?=.)/g, "$1<wbr>") + "</span>" + (sub && d.sub ? '<span class="ns">' + esc(d.sub) + "</span>" : "");
   }
   function fitLabels() {
     if (!DG || DG.cv) return;
@@ -2918,15 +2926,19 @@
       for (var i = 0; i < FITS.length; i++) { if (FITS[i][1] && !n.data.sub) continue; if (tryFit(n, i)) return i; }
       return FITS.length;
     });
-    var size = best.filter(function (i) { return i < FITS.length; }).map(function (i) { return FITS[i][0]; })
-      .sort()[0] || "t12";
+    // the tight form is never the diagram's size, only a last resort for one box (DG.tight)
+    var ok = best.filter(function (i) { return i < FITS.length && !/tight/.test(FITS[i][0]); });
+    var size = ok.length ? FITS[Math.max.apply(null, ok)][0] : "t12";
     DG.nodes.forEach(function (n) {
       n.fit = false;
+      var first = -1;
       for (var i = 0; i < FITS.length; i++) {
         if (FITS[i][0] !== size || (FITS[i][1] && !n.data.sub)) continue;
+        if (first < 0) first = i;
         if (tryFit(n, i)) { n.fit = true; break; }
       }
-      if (!n.fit) for (var j = 0; j < FITS.length && !n.fit; j++) { if (FITS[j][0] < size && !(FITS[j][1] && !n.data.sub)) n.fit = tryFit(n, j); }
+      // a box that cannot hold its name at that size tries the smaller ones
+      if (!n.fit) for (var j = Math.max(first, 0) + 1; j < FITS.length && !n.fit; j++) { if (FITS[j][0] !== size && !(FITS[j][1] && !n.data.sub) && (DG.tight || !/tight/.test(FITS[j][0]))) n.fit = tryFit(n, j); }
       if (!n.fit) n.el.innerHTML = "";
     });
   }

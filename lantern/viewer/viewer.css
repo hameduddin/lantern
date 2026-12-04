@@ -188,6 +188,7 @@ p.where { line-height: 1.8; }
 .nl.t15 .nt { font-size: var(--fs-title); }
 .nl.t13 .nt { font-size: var(--fs-body); }
 .nl.t12 .nt { font-size: var(--fs-meta); }
+.nl.tight { padding: 2px 3px; }
 .nl.stub .nt { font-weight: 400; color: var(--text-2); }
 #view.enter-in > * { animation: lz-in .3s ease-out both; }
 #view.enter-out > * { animation: lz-out .3s ease-out both; }
