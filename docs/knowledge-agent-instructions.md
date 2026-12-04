@@ -1,25 +1,27 @@
 # Building a project's knowledge database: instructions for the knowledge agent
 
-Draft 4, 2026-12-03. Generic; written with Sofia Flow as the next project after vesuvius. The agent
-works autonomously: nothing here waits for a person to review or confirm. Every judgement the agent
-makes is backed by evidence and checked by tests it runs itself (sections 5 and 6), and the report
-says what each test gave. Read Lantern's README.md (formats, commands, schema) with this.
+Draft 5, 2026-12-03. Generic; written with Sofia Flow as the next project after vesuvius.
+
+The agent works autonomously; nothing waits for a person. It cannot build the knowledge in one
+pass, and should not try: the work is a sequence of steps, each producing a written artifact that
+the next step reads. The artifacts are the agent's memory and the context it hands to subagents;
+they keep the work on track across sessions and context limits. The first artifacts are a
+skeleton of the code made almost entirely from the index database; everything after is built on
+that skeleton, as it was for vesuvius. Read Lantern's README.md (formats, commands, schema) with
+this.
 
 ## 1. What is built, from what
 
 ```
-project repository (code, build files, docs, math notes, tests, history)
-   -> lantern index     -> index database        facts extracted by tools, no judgement
-   -> the agent         -> knowledge files       judgement, backed by evidence from the index
-   -> lantern build-db  -> knowledge database    index + knowledge + checks, queryable
-   -> lantern build     -> the page
+repository -> lantern index -> index database        facts from tools, no judgement
+index database + documents   -> skeleton (work/)     a map of the code, mostly generated
+skeleton + evidence          -> knowledge files      judgement, step by step, each step checked
+index + knowledge            -> lantern build-db     knowledge database
+knowledge database           -> lantern build        the page
 ```
 
-The index database is the agent's ground truth about the code: which files and symbols exist,
-where each starts and ends, what calls, includes and uses what. The knowledge files add what tools
-cannot know: what the parts mean, how they group into ideas, why they are as they are. Knowledge
-never contradicts the index; when it seems to, the index is right or the index is broken, and
-either way it goes in the report.
+The index database is the ground truth about the code. Knowledge never contradicts it; when it
+seems to, the index is right or the index is broken, and either way it goes in the report.
 
 ## 2. Inputs to consider
 
@@ -28,9 +30,9 @@ Gather all of these before writing anything. Each is evidence for some part of t
 | Input | Where | What it tells you | Used for |
 | --- | --- | --- | --- |
 | Index database | `lantern index` output | files, symbols with extents and signatures, calls, includes, uses, statements | everything: coverage, graphs, regions, checks |
-| Entry points | `main` functions, scripts with a main block, the project's run commands | where execution starts | the order of stages (5.1, signal A) |
+| Entry points | `main` functions, scripts with a main block, the project's run commands | where execution starts | the order of stages (step 4, signal A) |
 | Example runs | case or input files, examples, test inputs, run scripts | which paths real runs take, which options matter | stages, flows, parameters |
-| Build system | CMakeLists, targets, libraries, presets, compile commands | which files are compiled together, as which library or program | groups (signal C), layers |
+| Build system | CMakeLists, targets, libraries, presets, compile commands | which files are compiled together, as which library or program | groups (step 4, signal C), layers |
 | Code text | headers and sources, header comments, docstrings | declared intent, contracts, equation tags | notes, regions |
 | Namespaces and names | the index (qualified names) | the authors' own grouping | groups (signal C) |
 | Folder structure | the file tree | the authors' physical grouping | groups (signal C), the Files view |
@@ -39,7 +41,7 @@ Gather all of these before writing anything. Each is evidence for some part of t
 | Tests and verification | test files, tags, references | what each part must do; which parts are tested together | groups (signal E), notes, facts |
 | Version history | `git log --name-only` | files that change together | groups (signal F) |
 | Written record | decisions, reviews, logs | why things are as they are | notes (cited by id), findings |
-| Project rules | the project's agent instructions | what the agent may touch, independence rules, naming | section 3 |
+| Project rules | the project's agent instructions | what the agent may touch, independence rules, naming | step 0, section 4 |
 | Glossary, parameter lists | the project's documents | vocabulary, inputs with units and ranges | glossary, facts |
 
 ## 3. The index database
@@ -64,7 +66,7 @@ Tables (read with SQLite; schema in Lantern's README):
 What it is used for:
 - Coverage: the list of files and symbols that must have knowledge; `lantern check` compares the
   knowledge with it.
-- Evidence for concepts and layers (section 5): call order from entry points, graphs for
+- Evidence for concepts and layers (steps 2 to 7): call order from entry points, graphs for
   clustering, coupling between candidate groups.
 - Flows: which calls cross between two concepts, and the types in those calls' signatures (what
   data passes).
@@ -87,13 +89,90 @@ what is stale.
   partition's files without restating its expected values. Use nothing from other projects as
   input.
 
-## 5. Concepts: stages, groups and flows
+## 5. How the work is organised
 
-There is no method that is right by construction: concepts are a judgement about what the code is
-for. What can be made reliable is the process: derive candidates from several independent signals,
-choose the structure they support, and accept it only when it passes measurable tests.
+### 5.1 The work folder and the state file
 
-### 5.1 Signals (compute them; most are queries on the index database)
+All step artifacts go in `docs/lantern/work/` on the agent's branch, numbered by step
+(`00-facts.md`, `02-runpaths.md`, ...). Generated tables may be JSON or Markdown; written
+artifacts are Markdown. Scripts that produce artifacts go in `docs/lantern/work/scripts/`, so
+every generated artifact can be regenerated.
+
+`docs/lantern/work/STATE.md` is the running state, updated at the end of every step:
+- the step just finished, its artifacts, and the numbers its checks gave;
+- decisions made and their evidence (one line each, with the artifact that holds the evidence);
+- open questions and findings so far;
+- the next step.
+
+At the start of every session, and before every step, read STATE.md and the artifacts the step
+lists under Reads. Never redo a finished step unless an input it lists has changed (compare the
+hashes recorded in STATE.md).
+
+### 5.2 Every step has the same form
+
+- **Reads**: earlier artifacts and index queries. Nothing else is needed; if something is missing,
+  the earlier step was not finished.
+- **Does**: the work, by script where it can be, by judgement where it must be.
+- **Writes**: the artifact (and knowledge files from step 8 on).
+- **Done when**: checks, run by the agent, recorded in STATE.md. A step whose checks fail is
+  repeated, not passed on.
+
+### 5.3 Context packs for subagents
+
+A subagent gets a context pack assembled from the artifacts, never "the repository": the style
+card (step 9), the skeleton excerpt for its files, each file's concept and layer, its declarations
+and callers and callees from the index, its document and math references, and the exact output
+format. It writes only its own files and reports what it did not check.
+
+## 6. Steps
+
+**Step 0. Project facts.**
+Reads: the project's agent instructions, README, specification, plan. Does: find the commit to
+describe (latest accepted state), the rules for agents, authoritative documents in order,
+citation conventions (equation tags, requirement and decision ids), independence rules, naming
+rules, build configuration and compile commands, languages. Writes: `00-facts.md`. Done when:
+every item has an answer with its source, or "none" with where it was looked for.
+
+**Step 1. Index.**
+Reads: `00-facts.md`. Does: write `docs/lantern/lantern.toml`, run `lantern index`, query
+coverage. Writes: `01-index.md` (files, symbols, relationships per language; files that failed to
+parse; files excluded and why). Done when: every source file that should be indexed is in
+`files`, or listed with the reason it is not.
+
+**Step 2. Skeleton: the generated part** (scripts over the index database; no judgement yet).
+Reads: the index database, `00-facts.md`. Writes:
+- `02-inventory.md`: every file with language, lines, module, folder, build target, number of
+  symbols, and the first sentence of its leading comment.
+- `02-declarations/<path>.md`: per file, its declarations (kind, name, signature, extent, the
+  first sentence of the documentation comment).
+- `02-runpaths.md`: from every entry point, the call tree in call-site order, three to four
+  levels deep, each node with file and line; the large subtrees marked.
+- `02-deps.md`: include and call counts between modules and between folders (matrix and list),
+  strongly connected components.
+- `02-types.md`: types that appear in signatures of calls crossing modules, with who passes them
+  to whom.
+- `02-inputs.md`: where input parameters and run-file keys are read (from facts, the plugin, or
+  string-literal keys in the index), with file and line.
+- `02-docs-map.md`: which document sections, math labels and code tags refer to which files and
+  symbols.
+Done when: every indexed file appears in the inventory and in at least one other artifact, and
+every name in the artifacts exists in the index.
+
+**Step 3. Skeleton: the written part.**
+Reads: all of step 2, the design documents. Does: write the skeleton as the vesuvius one was
+written: an overview of the whole program in five to eight boxes (inputs, the main phases,
+outputs); one flow per program from its run path; a blocks diagram (which module does which job,
+who uses whom, from `02-deps.md`); the main computational path in more detail; a list of the
+non-trivial functions with what each does. Every box names the files and functions that do the
+work. Writes: `03-skeleton.md` (diagrams as Mermaid, each with an id such as F0, F1.1). Done when:
+every box names real symbols (checked against the index), every indexed file is reachable from
+some box, and the program flows agree with `02-runpaths.md`.
+
+**Step 4. Evidence for grouping.**
+Reads: steps 2 and 3, the index, git history. Does: compute the signals below. Writes:
+`04-signals.md` (and data files). Done when: every signal is computed or marked unavailable with
+the reason.
+
 
 - **A. Execution order.** From each entry point, walk the call graph in call-site order (line
   order within each function, depth first, a few levels deep), and also follow one or two example
@@ -112,20 +191,20 @@ choose the structure they support, and accept it only when it passes measurable 
 - **G. Graph clusters.** Community detection (for example Leiden or Louvain) on the file graph
   weighted by calls, includes and uses, with change coupling added: cohesive sets of files.
 
-### 5.2 Procedure
 
-1. Compute the signals and save them (`docs/lantern/evidence/`, generated, not versioned; the
-   scripts are versioned).
-2. Stages from A, named with D's vocabulary. Groups inside each stage from G, cross-checked with C
-   and E. Groups are named for the role they play, not for the folder.
-3. Every file in exactly one leaf concept. Tests, verification and tools in their own stages,
-   joined by flows to what they exercise or generate. Inputs and outputs of the program at the top
-   level beside it.
-4. Flows from B, labelled with the data that passes, one per pair of concepts with substantial
-   traffic.
-5. Write the titles and descriptions only after the structure passes 5.3.
+**Step 5. Concepts: stages, groups, flows.**
+Reads: `03-skeleton.md`, `04-signals.md`, `02-types.md`. Does: stages from the skeleton's
+overview and run paths (signal A), named with the documents' vocabulary; groups inside each stage
+from the clusters (G), checked against the authors' grouping (C) and tests (E); every file in one
+leaf; tests, verification and tools in their own stages joined by flows to what they exercise;
+inputs and outputs beside the program at the top; flows from `02-types.md`, labelled with the data
+that passes. Structure first, titles and descriptions after the tests of step 6 pass. Writes:
+`concepts.json` (draft) and `05-concepts.md` (for each concept: its files and the evidence that
+put them there). Done when: step 6 passes.
 
-### 5.3 Acceptance tests (all automatic; iterate until they pass, report the numbers)
+**Step 6. Acceptance tests for the concepts** (automatic; repeat step 5 until they pass).
+Reads: `concepts.json`, the signals, the file inventory. Writes: `06-concept-tests.md` with the
+numbers.
 
 1. **Coverage.** Every indexed file in one leaf; nothing in "not placed".
 2. **Size.** 2 to 9 children per concept; no concept with a single child; depth at most 4.
@@ -138,83 +217,111 @@ choose the structure they support, and accept it only when it passes measurable 
 6. **Agreement with the authors.** Each stage and group is compared with signals C and D; where
    it departs from them, the reason is written in the report.
 7. **Blind round trip.** A fresh agent that has seen none of your work gets only the concept
-   titles and descriptions and the file notes, and assigns each file to a concept. Agreement with
+   titles and descriptions and, for each file, its inventory line and declarations from step 2
+   (no notes exist yet), and assigns each file to a concept. Agreement with
    your assignment must be at least 90 percent; every disagreement means a description is unclear
    or a file is misplaced; fix and repeat.
 8. **Independent proposal.** A second agent derives a tree from the same evidence without seeing
    yours. Compare the two (adjusted Rand index over the file assignment, and matching of stage
    lists). Differences are resolved by the evidence and the decisions are recorded.
 
-## 6. Layers
 
-From the include and call graphs of the index: collapse strongly connected components, assign
-levels by longest path from the bottom, then merge levels into layers that match the project's
-stated dependency rules (and any tool that enforces them). External libraries as an external layer
-mapped by include prefixes; tests, verification and tools as side layers. Tests: every file in one
-layer; every upward dependency (layer break) listed with its sites, never hidden by reshaping the
-layers; layer count within the size budget; the blind round trip of 5.3 applied to layers too.
+**Step 7. Layers and folders.**
+Reads: `02-deps.md`, `00-facts.md` (stated dependency rules), `concepts.json`. Does: collapse
+strongly connected components, assign levels by longest path from the bottom, merge levels into
+layers that match the stated dependency rules and any tool that enforces them; external libraries
+as an external layer by include prefixes; tests, verification and tools as side layers; folders
+with a title, summary and short description each. Writes: `layers.json`, `folders.json`,
+`07-layers.md` (every layer break with its sites). Done when: every file in one layer, layer count
+within 9, breaks listed (never hidden by reshaping), the blind round trip of step 6 applied to the
+layers passes.
 
-## 7. Notes and regions
+**Step 8. Titles and descriptions for concepts, layers, folders, project.**
+Reads: steps 3 to 7. Writes: the text fields of `project.json`, `concepts.json`, `layers.json`,
+`folders.json`. Done when: the blind round trip passes with the final texts, and section 7's
+language rules hold.
 
-1. **Pilot first.** Take 3 to 5 files of different kinds (a numerical kernel, a program, a header
-   of declarations, a test, a script) through steps 2 to 5, build the page, take screenshots, and
-   judge them against section 8. Fix the instructions given to subagents until the pilot is clean;
-   then scale.
-2. **Folders.** Every folder: title, one-sentence summary, a short description.
-3. **File and symbol notes.** Every indexed file (3 to 6 sentences); every public declaration,
-   program entry point and script function used outside its file (1 to 3 sentences). Use the
-   documentation comments in `symbols`, the math notes, and the call graph (what it is called by,
-   what it calls). Test cases are named by their test-case string and tags.
-4. **Regions.** The abstraction ladder (function, sections that partition the body, groups only in
-   sections over about 8 lines, standard-form single lines from `statements`); no single-child
-   level; flag functions over 250 lines; numerical kernels follow the operation order of the math
-   notes and cite equations. Then `lantern fill-regions` (a second run must change nothing) and a
-   written note for each region it could not fill. Comments extend the region they describe.
-5. **Glossary** from the project's glossary, parameter lists and the notes' terms.
-6. **Facts** through a plugin on the agent's branch: input parameters with type, units, default and
-   range on the code that reads them; equation tags per line from the project's tag tools (read-only);
-   frozen and generated status.
-7. **Cross-checks.** If the math notes map symbols to code names, every code name occurs in the
-   file its section names; every equation tag resolves; every name a note mentions exists in the
-   index. Misses are findings.
-8. **Verification of every written note** by agents that did not write it: each claim against the
-   code and the index (what is computed, inputs and outputs, conventions and signs, error behaviour,
-   libraries, callers and callees). Classify correct, fixed, not verifiable (rewrite to what the
-   code shows); mark `verified`; remove levels that restate their parent.
-9. **Build and look.** `lantern build-db`, `lantern build`, screenshots of every view and level;
-   then a small-model agent crawls the page for sloppy spots. Fix knowledge problems; report page
-   problems.
+**Step 9. Pilot and style card.**
+Reads: everything so far. Does: take 3 to 5 files of different kinds (a numerical kernel, a
+program, a header of declarations, a test, a script) through steps 10, 11 and 14; build the page;
+take screenshots; judge against section 7; revise until clean. Writes: `09-style-card.md`: the
+writing rules distilled to one page with two or three of the pilot's best notes as examples. Every
+later subagent gets this card. Done when: the pilot files pass verification with no fixes and the
+screenshots show no problem.
 
-Coverage targets at the end (checked by `lantern check` against the index): every file in one
-concept, one layer, one folder; every file and public symbol with a written note; every line in a
-region; no region whose note is only generated, except copies of a written symbol note.
+**Step 10. File and symbol notes** (parallel batches of 10 to 20 files by group).
+Reads (context pack): the style card, the skeleton excerpt, each file's concept and layer, its
+declarations, callers and callees, its document and math references. Writes: `files/<path>.json`
+notes. Every indexed file (3 to 6 sentences); every public declaration, entry point and script
+function used outside its file (1 to 3 sentences); keys `name@path` when a name is defined in
+several files; tests named by their test-case string. Done when: coverage of files and public
+symbols is complete in `lantern check`.
 
-## 8. Language
+**Step 11. Code regions** (parallel batches).
+Reads (context pack): the style card, the file's notes, its statements from the index, the math
+notes' operation order for kernels. Does: the abstraction ladder (function, sections that
+partition the body, groups only in sections over about 8 lines, standard-form single lines; no
+single-child level; flag functions over 250 lines; kernels follow the math's operation order and
+cite equations), then `lantern fill-regions` (a second run changes nothing) and a written note for
+every region it could not fill. Comments extend the region they describe. Done when: every line is
+in a region and no region's note is only generated, except copies of written symbol notes.
+
+**Step 12. Glossary and facts.**
+Reads: the project's glossary and parameter lists, `02-inputs.md`, the notes. Writes:
+`glossary.json`; a plugin on the branch that yields facts (input parameters with type, units,
+default, range on the code that reads them; equation tags per line from the project's tag tools,
+run read-only; frozen or generated status). Done when: every term the notes rely on is defined, and
+the plugin's facts load in `build-db`.
+
+**Step 13. Cross-checks.**
+Reads: the knowledge, the index, the math notes. Does: if the math notes map symbols to code
+names, check each occurs in the file its section names; every equation tag resolves; every name a
+note mentions exists in the index; every claim of the form "called by" or "calls" matches the
+index. Writes: `13-crosschecks.md`. Done when: every miss is fixed in the knowledge or recorded as
+a finding about the project.
+
+**Step 14. Verification of every written note** (agents that did not write the notes).
+Reads (context pack): the note, its code, its callers and callees, the style card. Does: check each
+claim; classify correct, fixed, not verifiable (rewrite to what the code shows); mark `verified`;
+remove levels that restate their parent. Writes: `14-verify.md` with counts and examples. Done
+when: every written note is marked.
+
+**Step 15. Build, look, crawl.**
+Reads: all. Does: `lantern build-db`, `lantern build`, screenshots of every view and level, then a
+small-model crawl for sloppy spots. Writes: `15-review.md`. Done when: every knowledge problem found
+is fixed and the page problems are listed for Lantern.
+
+**Step 16. Report.**
+Writes: `docs/lantern/REPORT.md`: the facts of step 0; index coverage; the skeleton; the test
+numbers of steps 6 and 7; coverage; verification counts; findings with file and line; page
+problems; cost per step; what Lantern lacks for this project; what to change in these
+instructions.
+
+## 7. Language
 
 The project's naming and notation rules. Plain, precise technical language for a reader who knows
 the science but not this code; never baby talk, analogies or cute titles; titles say what the part
 does. No em dashes. No quotes around names; write the name or a `[[link]]`. A note never repeats
 the code or its own title.
 
-## 9. Models, batches, provenance, freshness
+## 8. Models and cost
 
-- Strongest model: signals interpretation, concepts, layers, the round-trip and second-proposal
-  comparisons. Mid model: notes, regions, glossary, verification, in parallel batches of 10 to 20
-  files by group, each subagent writing only its files. Small model: extraction and the crawl.
-- Estimate the cost per step before running it; read every subagent's diff and what it says it
-  did not check.
-- Provenance on every item (model, skill and version, date, input hashes); the commit described and
-  the compile commands used in `project.json`.
+- Strongest model: steps 3, 5 to 8, the comparisons in step 6, the final review.
+- Mid model: steps 10, 11, 12 and 14, in parallel batches.
+- Small model: the crawl and mechanical extraction; scripts wherever a step can be generated.
+- Estimate the cost of each step before running it and record it in STATE.md with the actual.
+- Provenance on every knowledge item (model, skill and version, date, input hashes); the commit
+  described and the compile commands in `project.json`.
+- When the code moves on: re-index, `lantern reanchor`, `lantern check`, then rerun only the steps
+  whose inputs changed, for the items that changed.
 
-## 10. Report
+## 9. What Lantern should provide (the agent writes the scripts until it does)
 
-`docs/lantern/REPORT.md` on the branch: the project facts found (commit, rules, authoritative
-documents, independence rules, build configuration); index coverage and parse failures; the
-signals and the acceptance test results of 5.3 and 6 with numbers; coverage; verification counts
-and examples; findings (documents vs code, layer breaks, unclear files), each with file and line;
-page problems; cost per step; what Lantern lacks for this project; what to change here.
+Step 2's generated artifacts (`lantern skeleton`), step 4's signals (`lantern evidence`), and step
+6's measurable tests (`lantern check --concepts`) are the same for every project; the agent writes
+them as scripts in `work/scripts/` and lists them in the report so they can move into Lantern.
 
-## 11. What the vesuvius run taught
+## 10. What the vesuvius run taught
 
 - Concepts first written as the folder tree renamed; they became a real abstraction only with
   inputs, program and outputs at the top and role names. Hence signals A and B and the tests.
