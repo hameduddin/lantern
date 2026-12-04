@@ -1842,7 +1842,7 @@
         var desc = f ? firstLine(f.plain, 600) : flat(x.n.sub || "");
         var meta = [];
         if (f) {
-          meta.push(plural(f.text == null ? 0 : (f.text.match(/\n/g) || []).length + 1, "line"));
+          meta.push(plural(lineCount(f), "line"));  // as the file's header counts
           var nd = (SYMS_BY_FILE[f.i] || []).filter(function (s) { return s.o || s.p; }).length;
           if (nd) meta.push(plural(nd, "definition"));
         }

@@ -270,8 +270,8 @@ class SampleIndex(unittest.TestCase):
 
     def test_exports_round_trip(self):
         # --snapshot, --snapshot-git, --embed-db: lantern extract gives back the tree of the commit,
-        # a bundle that clones to it, and the knowledge database byte for byte
-        from lantern.export import extract
+        # a bundle that clones to it, and the knowledge database with the checkout's root taken out
+        from lantern.export import ExportError, extract
 
         _, html, out, _ = self.build_page("exports.html", dot=False, render_math=False,
                                           exports=["files", "history", "database"])
@@ -296,8 +296,29 @@ class SampleIndex(unittest.TestCase):
             subprocess.run(["git", "clone", "-q", os.path.join(dest, "sample.bundle"), clone], check=True)
             head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=clone, capture_output=True, text=True, check=True)
             self.assertEqual(head.stdout.strip(), self.head)
-            with open(self.kdb_path, "rb") as a, open(os.path.join(dest, os.path.basename(self.kdb_path)), "rb") as b:
-                self.assertEqual(a.read(), b.read())
+            got_db = os.path.join(dest, os.path.basename(self.kdb_path))
+            with open(got_db, "rb") as f:
+                self.assertNotIn(os.path.realpath(self.repo).encode(), f.read())
+            a, b = sqlite3.connect(self.kdb_path), sqlite3.connect(got_db)
+            try:
+                self.assertEqual(b.execute("SELECT root FROM projects").fetchall(), [("",)])
+                tables = a.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
+                virtual = [t for t, sql in tables if sql.upper().startswith("CREATE VIRTUAL")]
+                for t, _ in tables:
+                    if any(t.startswith(v + "_") for v in virtual):
+                        continue  # a full-text index's own tables: merged in the copy
+                    q = 'SELECT count(*) FROM "' + t + '"'
+                    self.assertEqual(a.execute(q).fetchone(), b.execute(q).fetchone(), t)
+                q = "SELECT path, text FROM files ORDER BY path"
+                self.assertEqual(a.execute(q).fetchall(), b.execute(q).fetchall())
+            finally:
+                a.close()
+                b.close()
+            # a folder that is not empty is refused unless --force
+            with self.assertRaises(ExportError) as cm:
+                extract(out, dest, log=lambda m: None)
+            self.assertIn("--force", str(cm.exception))
+            extract(out, dest, log=lambda m: None, force=True)
         finally:
             shutil.rmtree(dest, ignore_errors=True)
         self.exports_are_safe()
@@ -336,12 +357,28 @@ class SampleIndex(unittest.TestCase):
                 extract(crafted, dest, log=lambda m: None)
             self.assertIn("symbolic link", str(cm.exception))
             self.assertEqual(os.listdir(outside), [])
-            # a link that leads out of the folder is refused before anything is written
-            up = b"../../x"
-            with self.assertRaises(ExportError):
-                extract(page([("files/l", 0o120777, up)], [{"path": "l", "mode": "120000", "sha256": sha(up)}]),
-                        dest, log=lambda m: None)
             self.assertEqual(os.listdir(dest), [])
+            # a link that ends outside the folder is not written, also when it gets there through
+            # another link; the log lists it and the rest is written
+            up, deep, via, ok = b"../../x", b"../../..", b"x/y/z/../../..", b"x/y"
+            got, logs = os.path.join(dest, "links"), []
+            extract(page([("files/l", 0o120777, up), ("files/x/y/z", 0o120777, deep), ("files/q", 0o120777, via),
+                          ("files/r", 0o120777, ok)],
+                         [{"path": p, "mode": "120000", "sha256": sha(d)}
+                          for p, d in (("l", up), ("x/y/z", deep), ("q", via), ("r", ok))]),
+                    got, log=logs.append)
+            self.assertTrue(any("files/l, files/q" in m for m in logs), logs)
+            self.assertFalse(os.path.lexists(os.path.join(got, "files", "l")))
+            self.assertFalse(os.path.lexists(os.path.join(got, "files", "q")))
+            self.assertEqual(os.readlink(os.path.join(got, "files", "x", "y", "z")), "../../..")
+            self.assertEqual(os.readlink(os.path.join(got, "files", "r")), "x/y")
+            # two names that differ only in case are refused before anything is written
+            with self.assertRaises(ExportError) as cm:
+                extract(page([("files/A", 0o100644, evil), ("files/a/b", 0o100644, evil)],
+                              [{"path": "A", "sha256": sha(evil)}, {"path": "a/b", "sha256": sha(evil)}]),
+                        os.path.join(dest, "case"), log=lambda m: None)
+            self.assertIn("differ only in case", str(cm.exception))
+            self.assertFalse(os.path.exists(os.path.join(dest, "case")))
             # an entry the manifest does not name, and one whose hash differs, are not written
             for man in ([], [{"path": "b", "sha256": sha(b"other")}]):
                 with self.assertRaises(ExportError):

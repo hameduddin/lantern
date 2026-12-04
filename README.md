@@ -101,7 +101,10 @@ commit, date, and per file its path, size and sha256), offered in the page's Exp
 * `--snapshot-git`: a git bundle of the indexed commit and its history ("Export with history"),
   fetched into a scratch repository without reading every blob. It holds the whole repository,
   also when the project is only a folder of it (the build warns then).
-* `--embed-db`: the knowledge database itself ("Export knowledge database").
+* `--embed-db`: a copy of the knowledge database ("Export knowledge database") with the absolute
+  root of the indexed checkout taken out of every text (`projects.root` is emptied, the config,
+  names and search index lose the `<root>/` prefix) and vacuumed, so no old page still holds it.
+  File texts stay as indexed. A text that cannot be changed is left, and the build log names it.
 * `--snapshot-max-mb N` (default 50): the most the exports may take together. The size is
   estimated first and the build stops before writing anything bigger.
 

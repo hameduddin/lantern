@@ -5,8 +5,8 @@ Three kinds, each one zip with a manifest (commit if any, date, and every file w
             for (--snapshot-worktree): manifest-files.json and files/<path>
   history   a git bundle of the described commit and its history (--snapshot-git):
             manifest-history.json and <project>.bundle; `git clone <project>.bundle` gives the commit
-  database  the knowledge database the page was built from, byte for byte (--embed-db):
-            manifest-database.json and the database file
+  database  a copy of the knowledge database the page was built from, with the absolute root of the
+            indexed checkout taken out (--embed-db): manifest-database.json and the database file
 
 --snapshot never falls back to the working tree: without the commit (a shallow clone, the wrong
 --repo, no commit recorded) it stops. --snapshot-worktree takes the files git does not ignore
@@ -24,8 +24,10 @@ temporary bare repository that fetches only the described commit from it.
 
 `lantern extract` trusts nothing in the page: every entry must be named in its manifest and match
 its hash, every target must be a place inside the output folder reached through real directories
-only, and a symbolic link must point inside the folder; all of this is checked for every export
-before the first file is written. The file mode comes from the manifest, never from the zip.
+only, and no two names may differ only in case; all of this is checked for every export before the
+first file is written. A symbolic link that ends outside the folder, followed through the other
+links as the filesystem would, is left out with a warning. A folder that is not empty is refused
+unless asked (force). The file mode comes from the manifest, never from the zip.
 """
 import base64
 import hashlib
@@ -339,8 +341,7 @@ def make_exports(db_path, kinds, repo=None, max_mb=50, worktree=False, skip=(), 
         z.add(bn, 0o100644, b, deflate=False)
         out.append({"kind": "history", "name": tag + "-history.zip", "data": z.close()})
     if "database" in kinds:
-        with open(db_path, "rb") as f:
-            b = f.read()
+        b = _db_without_root(db_path, info["root"], log)
         dn = os.path.basename(db_path)
         man = _manifest("database", info, None, "database", [{"path": dn, "sha256": _sha(b), "size": len(b)}])
         z = _Zip("database", info["built_at"], budget)
@@ -350,6 +351,62 @@ def make_exports(db_path, kinds, repo=None, max_mb=50, worktree=False, skip=(), 
     for x in out:
         log(f"export {x['kind']}: {x['name']}, {len(x['data']) / 1e6:.2f} MB")
     return out
+
+
+def _db_without_root(db_path, root, log=print):
+    """The bytes of a copy of the knowledge database with the absolute root of the indexed checkout
+    taken out of every text: "<root>/" goes, the bare root becomes ".", projects.root is emptied.
+    File texts (columns named text) stay exactly as indexed, as on the page. The copy is vacuumed, so
+    no old page of the file still holds the root. A text that cannot be changed (it would collide
+    with another key) is left and the log says where."""
+    roots = sorted({r for r in (root, os.path.realpath(root) if root else "") if r and r != "/"}, key=len, reverse=True)
+    with tempfile.TemporaryDirectory(prefix="lantern-db-") as t:
+        p = os.path.join(t, "copy.sqlite")
+        src = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        db = sqlite3.connect(p)
+        try:
+            src.backup(db)
+            src.close()
+            if roots:
+                left = []
+                tables = db.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
+                virtual = {n for n, sql in tables if (sql or "").upper().startswith("CREATE VIRTUAL")}
+                shadow = {n for n, _ in tables for v in virtual if n.startswith(v + "_")}
+                for name, _ in tables:
+                    if name in shadow:
+                        continue
+                    q = '"' + name.replace('"', '""') + '"'
+                    for col in [r[1] for r in db.execute(f"PRAGMA table_xinfo({q})")]:
+                        if col == "text":
+                            continue
+                        c = '"' + col.replace('"', '""') + '"'
+                        for r in roots:
+                            sql = (f"UPDATE {q} SET {c} = replace(replace({c}, ?, ''), ?, '.') "
+                                   f"WHERE typeof({c}) = 'text' AND instr({c}, ?) > 0")
+                            try:
+                                db.execute(sql, (r + "/", r, r))
+                            except sqlite3.IntegrityError:
+                                db.execute(sql.replace("UPDATE", "UPDATE OR IGNORE", 1), (r + "/", r, r))
+                        n = db.execute(f"SELECT count(*) FROM {q} WHERE typeof({c}) = 'text' AND ("
+                                       + " OR ".join(["instr(" + c + ", ?) > 0"] * len(roots)) + ")", roots).fetchone()[0]
+                        if n:
+                            left.append(f"{name}.{col} ({n})")
+                for v in virtual:  # a full-text index keeps the old words until it is merged
+                    qv = '"' + v.replace('"', '""') + '"'
+                    try:
+                        db.execute(f"INSERT INTO {qv}({qv}) VALUES ('optimize')")
+                    except sqlite3.DatabaseError:
+                        left.append(f"{v} (index not merged)")
+                if "projects" in {n for n, _ in tables}:
+                    db.execute("UPDATE projects SET root = ''")
+                if left:
+                    log("warning: --embed-db: the root of the checkout is still in " + ", ".join(left))
+            db.commit()
+            db.execute("VACUUM")
+        finally:
+            db.close()
+        with open(p, "rb") as f:
+            return f.read()
 
 
 def export_tags(exports):
@@ -402,14 +459,63 @@ def _check_target(root, name):
         raise ExportError(f"{name}: {p} is a directory")
 
 
-def _check_link(root, name, data):
-    """Raise unless the symbolic link name, pointing at data, stays inside root."""
+def _link_text(name, data):
     t = data.decode("utf-8", "surrogateescape")
-    if not t or t.startswith("/") or "\0" in t:
-        raise ExportError(f"{name}: a symbolic link to {t!r}, outside the folder")
-    where = os.path.normpath(os.path.join(root, os.path.dirname(name), t))
-    if not (where == root or where.startswith(root + os.sep)):
-        raise ExportError(f"{name}: a symbolic link to {t!r}, outside the folder")
+    if not t or "\0" in t:
+        raise ExportError(f"{name}: a symbolic link with an empty or unsafe target")
+    return t
+
+
+def _resolve(root, path, links, planned):
+    """Where path (relative to root) ends once every symbolic link on the way is followed as the
+    filesystem would: the planned links first, then links already in the folder for parts the
+    extract does not replace. Returns the parts under root, or None when it leaves root (or loops)."""
+    done, todo, hops = [], path.split("/"), 0
+    while todo:
+        p = todo.pop(0)
+        if p in ("", "."):
+            continue
+        if p == "..":
+            if not done:
+                return None
+            done.pop()
+            continue
+        done.append(p)
+        key = "/".join(done)
+        t = links.get(key)
+        if t is None and key not in planned:
+            full = os.path.join(root, *done)
+            if os.path.islink(full):
+                t = os.readlink(full)
+        if t is None:
+            continue
+        hops += 1
+        if hops > 40:
+            return None
+        done.pop()
+        if t.startswith("/"):
+            t = os.path.normpath(t)
+            if not (t == root or t.startswith(root + os.sep)):
+                return None
+            done, t = [], os.path.relpath(t, root)
+        todo = t.split("/") + todo
+    return done
+
+
+def _outside_links(root, entries, planned):
+    """The planned links that end outside root, followed through each other and through the links
+    already in the folder. A link left out can change where another one ends, so this repeats until
+    nothing more leaves."""
+    links = {n: _link_text(n, d) for n, m, d in entries if m == 0o120000}
+    out = []
+    while True:
+        bad = sorted(n for n, t in links.items()
+                     if _resolve(root, "/".join(n.split("/")[:-1] + [t]), links, planned) is None)
+        if not bad:
+            return out
+        out += bad
+        for n in bad:
+            del links[n]
 
 
 def _target(root, name):
@@ -488,22 +594,39 @@ def _plan(x):
     return man, todo
 
 
-def extract(page_path, outdir, log=print):
+def extract(page_path, outdir, log=print, force=False):
     """Write every export in the page to outdir (files under outdir/files, the bundle, the database
     and each manifest beside them). Every entry of every export is checked first (named in its
-    manifest, matching its SHA-256, a safe place to write, a link that stays inside outdir); only
-    then is anything written. Returns the exports."""
+    manifest, matching its SHA-256, a safe place to write, no two names that differ only in case);
+    only then is anything written. A folder that is not empty is refused unless force, and then a
+    file of the same name is replaced. A symbolic link that ends outside outdir, followed through
+    the other links, is not written; the log lists those. Returns the exports."""
     exports = read_exports(page_path)
     if not exports:
         raise ExportError(f"{page_path} carries no exports (build it with --snapshot, --snapshot-worktree, "
                           f"--snapshot-git or --embed-db)")
     if os.path.lexists(outdir) and (os.path.islink(outdir) or not os.path.isdir(outdir)):
         raise ExportError(f"{outdir} is not a directory")
+    if os.path.isdir(outdir) and os.listdir(outdir) and not force:
+        raise ExportError(f"{outdir} is not empty; use --force to write into it (files of the same name are replaced)")
     root = os.path.realpath(outdir)
     plans = [(x, *_plan(x)) for x in exports]
     entries = [(n, mode, data) for _, _, todo in plans for n, mode, data in todo]
     if len({n for n, _, _ in entries}) != len(entries):
         raise ExportError("two exports name the same entry")
+    # every name written, folders included; on a case-insensitive disk two that differ only in case
+    # are one place, so they are refused everywhere
+    planned, folders = {}, set()
+    for n, _, _ in entries:
+        parts = _split(n)
+        for i in range(1, len(parts) + 1):
+            p = "/".join(parts[:i])
+            if i < len(parts):
+                folders.add(p)
+            other = planned.setdefault(p.casefold(), p)
+            if other != p:
+                raise ExportError(f"{n}: {other} and {p} differ only in case")
+    planned = set(planned.values())
     links = {n for n, mode, _ in entries if mode == 0o120000}
     for n, mode, data in entries:
         _check_target(root, n)
@@ -511,11 +634,20 @@ def extract(page_path, outdir, log=print):
         for i in range(1, len(parts)):
             if "/".join(parts[:i]) in links:
                 raise ExportError(f"{n}: its folder {'/'.join(parts[:i])} is a symbolic link; nothing is written through one")
-        if mode == 0o120000:
-            _check_link(root, n, data)
+    for n, _, _ in entries:
+        if n in folders:
+            raise ExportError(f"{n}: both a file and a folder in the exports")
+    skipped = set(_outside_links(root, entries, planned))
+    if skipped:
+        log(f"warning: {len(skipped)} symbolic links end outside {outdir} and are not written: "
+            + ", ".join(sorted(skipped)[:20]) + (", ..." if len(skipped) > 20 else ""))
     os.makedirs(root, exist_ok=True)
     for x, man, todo in plans:
+        n_written = 0
         for n, mode, data in todo:
+            if n in skipped:
+                continue
             _write(_target(root, n), data, mode)
-        log(f"{x['kind']}: {len(todo) - 1} files to {outdir} (commit {(man.get('commit') or 'none')[:12]}, {man.get('date')})")
+            n_written += 1
+        log(f"{x['kind']}: {n_written - 1} files to {outdir} (commit {(man.get('commit') or 'none')[:12]}, {man.get('date')})")
     return exports
