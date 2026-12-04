@@ -44,6 +44,8 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
     lantern build-db --index <name.index.sqlite> --knowledge <repo>/docs/lantern --math <repo>/docs/math
                      --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
     lantern build    --db <name.lantern.sqlite> --out <page.html> [--cache <dir>] [--dot <path>] [--texbin <dir>]
+                     [--snapshot | --snapshot-worktree] [--snapshot-git] [--embed-db] [--snapshot-max-mb N] [--repo <repo>]
+    lantern extract  <page.html> <outdir>                       # writes out what the page embeds
     lantern check    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--math <repo>/docs/math]
     lantern reanchor --knowledge <repo>/docs/lantern --repo <repo> [--index <name.index.sqlite>] [--rev <git rev>] [--dry-run]
     lantern fill-regions --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--dry-run]
@@ -82,6 +84,25 @@ partitions, math labels, `[[references]]`, provenance, and that every sha256 sti
 text) and lists gaps (indexed files without a note, concept or layer) and warnings (a non-empty
 `analogy` field) without failing on them.
 `reanchor` re-attaches knowledge after lines moved (next section but one).
+
+**Exports.** `build` can embed downloads in the page, each a zip with a manifest (kind, project,
+commit, date, and per file its path, size and sha256), offered in the page's Export menu:
+
+* `--snapshot`: the source files at the indexed commit ("Export files"). The repository (`--repo`,
+  default the root recorded in the database) must hold that commit; a missing commit is an error,
+  never a silent fall back to the working tree.
+* `--snapshot-worktree`: the working tree instead, explicitly: the files git does not ignore
+  (`git ls-files -co --exclude-standard`), or every file when the folder is not a git repository.
+  The output page, the equation cache and Lantern's own databases are always left out.
+* `--snapshot-git`: a git bundle of the indexed commit and its history ("Export with history"),
+  fetched into a scratch repository without reading every blob.
+* `--embed-db`: the knowledge database itself ("Export knowledge database").
+* `--snapshot-max-mb N` (default 50): the most the exports may take together. The size is
+  estimated first and the build stops before writing anything bigger.
+
+`lantern extract <page.html> <outdir>` writes what a page embeds back to files. It reads each
+zip's manifest first, refuses entries the manifest does not list, a hash that does not match,
+names that leave the folder and any path through a symbolic link, and only then writes.
 
 `fill-regions` makes the coverage of every indexed C++ file complete and deterministic: each line that
 no region covers (blank lines, and a closing brace right after a covered line, count as covered) is
@@ -134,8 +155,18 @@ time; the script draws text, cards and the code on top.
 * **Code.** The source exactly as indexed. Every region is tinted at rest with a gutter bar offset
   by its nesting, stronger on hover; regions of kind `auto` have a teal bar. The margin holds the
   notes at the height of their first line; `A` shows or hides them.
-* **Data.** `lantern build` reads only the knowledge database given with `--db` (a unit test
-  builds the page with the knowledge directory and the index database moved away).
+* **Data.** The page's content comes only from the knowledge database given with `--db` (a unit
+  test builds the page with the knowledge directory and the index database moved away). Besides
+  it, `build` reads and writes the equation cache, and reads the repository only for the
+  exports above (`--snapshot`, `--snapshot-worktree`, `--snapshot-git`).
+* **Settings** (the gear in the top bar, kept in the browser). Colours: light, dark or follow the
+  system; dark mode has its own value for every colour token, the diagrams included, and printing
+  is always light. Text size: smaller, default, larger or largest, a share of the browser's own
+  text size, so the browser setting still counts. Code: "Fold boilerplate" (on by default) folds
+  the spans the index marks as boilerplate (error checks, logging, includes) into one row each;
+  clicking the row opens it, and a line a link jumps to is never folded.
+* **Focus mode** (`F`, or the Focus button above the code): the outline and the right pane go, so
+  only the middle view shows; Esc or `F` again leaves.
 * **Extension points.** `window.Lantern` has `registerTab` (sheet tabs; the three built-in tabs
   register through it), `registerAction` ("Try it", "Check this" and "Test this" are registered
   and shown disabled: they need the local helper, planned) and `registerBadge` (badges on blocks
@@ -154,13 +185,17 @@ case batches are POSTed there as JSON arrays. One event:
 
 Targets are stable knowledge ids, never DOM ids: `concept:<id>`, `layer:<id>`, `layers`,
 `folder:<path>`, `file:<path>` (`file:<path>:<line>` for a line), `symbol:<qualified name>@<path>`,
-`region:<path>:<a>-<b>`, `eq:<label>`, `edge:<from>><to>`, `top`. Types: `session`, `view` (route change), `switch-view`, `zoom` (a level-of-detail step), `dive` and
-`leave` (zooming into or out of a block), `viewport` (after 300 ms still: visible ids, `centered`,
-`lod`), `code-viewport` (visible line range, centered region, level), `focus_end` (`ms`, `kind`
-centered or hover: when the centered target or a hover of 600 ms or more ends), `click`, `more`,
-`open-in-sheet`, `sheet`, `sheet-tab`, `sheet-dock`, `panel`, `search` (query and result count),
-`search-choice`, `search-none`, `palette`, `drawer`, `minimap`, `toggle`, `code-open`, `code-fold`,
-`code-lines`, `code-level`, `pin`, `stretch`, `equation`, `fit`, `pan`, `escape`, `reset`.
+`region:<path>:<a>-<b>`, `eq:<label>`, `edge:<from>><to>`, `top`. Types:
+
+* `session` (project, `commit`), `view` (a route change, with `level`), `dive` and `leave`
+  (zooming into or out of a box), `search` (the query, `to` the chosen result), `equation`,
+  `copy-path`, `help`, `escape`;
+* `toggle` with `on` (or `layout`): target `panel`, `outline`, `focus`, `notes`, `layout`,
+  `details`, `code-links` or `raw-colours`;
+* `fold` (a fold opened, `<path>:<line>`), `option` (a setting, with `value`; `reset` and
+  `reset-undo`), `export` (the kind downloaded);
+* the lookup sheet: `lookup` (with `from`), `lookup-go`, `lookup-resize` (`h`), `pin` (`on`),
+  `preview`.
 
 
 `lantern serve` still works and serves the older live page (a zoomable module map next to the

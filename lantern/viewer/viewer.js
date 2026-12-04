@@ -742,10 +742,13 @@
   // Text size: every size in the style sheet is in rem, so the root size scales all text (code, math
   // in em, the canvas names); the rest of the layout keeps its size
   var TS_STEPS = { s: 0.875, m: 1, l: 1.15, xl: 1.3 }, TS = 1;
+  // Text size: a share of the browser's own text size, so a reader's browser setting still counts;
+  // TS is the resulting size against 16 px, which the index measures its rows with
   function applyTextSize() {
-    TS = TS_STEPS[vopt("textsize")] || 1;
-    var r = document.documentElement;
-    if (r && r.style) r.style.fontSize = (16 * TS) + "px";
+    var k = TS_STEPS[vopt("textsize")] || 1, r = document.documentElement;
+    if (r && r.style) r.style.fontSize = (100 * k) + "%";
+    var px = r && window.getComputedStyle ? parseFloat(window.getComputedStyle(r).fontSize) : NaN;
+    TS = px > 0 ? px / 16 : k;
   }
   // Dark mode: its own colour set (viewer.css, html.dark), the same tokens with dark values, diagram
   // colours and hues included; "follow the system" tracks the OS setting. Printing is always light.
@@ -2431,10 +2434,6 @@
     placeNotes();
     syncMargin();
     logEv("fold", CODE.f.path + ":" + fd.a);
-  }
-  // open the fold that hides line n (a jump to a line inside it)
-  function foldReveal(n) {
-    (CODE && CODE.folds || []).forEach(function (fd, i) { if (!fd.open && n >= fd.a && n <= fd.b) foldOpen(i); });
   }
   // the margin follows the code's scroll; it folds away while no note is in view, so the code gets
   // the width
