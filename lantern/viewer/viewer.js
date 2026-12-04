@@ -15,6 +15,16 @@
     if (SYMS_BY_FILE[s.f]) SYMS_BY_FILE[s.f].push(s);
   });
   var SINGLE_ROOT = D.roots.length === 1 ? D.roots[0] : null;
+  // Diagram colours: the build writes light colours into the SVG; each known one becomes the CSS
+  // variable of the same name (viewer.css, --g-*), which dark mode sets to its own value
+  var SVG_COLORS = {"#8a94a6": "edge", "#6b7280": "text3", "#4a5568": "text2", "#4a5565": "text2b", "#f3faf3": "symf", "#5d9b62": "symb", "#b4bccb": "faint", "#fffaf0": "filef", "#b08a4a": "fileb", "#ffffff": "white", "#fff": "white3", "#9aa5b5": "escb", "#a0aab8": "stubb", "#eef4ff": "nodef", "#5b7bb0": "nodeb", "#7d8796": "edge2", "#f6f7f9": "stubf", "#c5ccd6": "cluster", "#2f5d9e": "flow", "#f3f6fb": "layerf", "#8fa3c4": "layerb", "#c53030": "brk", "#9b2c2c": "brkt", "#fff5f5": "brkf", "#c0392b": "brk2", "#b42318": "brk3", "#f4f0fb": "extf", "#7b5ea7": "extb", "#a7b0be": "faint2", "#97a1b1": "edge3", "#7a8699": "nodeb2"};
+  function svgThemed(s) {
+    return String(s).replace(/(fill|stroke)="(#[0-9a-fA-F]{3,6})"/g, function (m, a, c) {
+      var n = SVG_COLORS[c.toLowerCase()];
+      return n ? a + '="var(--g-' + n + ')"' : m;
+    });
+  }
+  Object.keys(D.views || {}).forEach(function (k) { var v = D.views[k]; if (v && typeof v.svg === "string") v.svg = svgThemed(v.svg); });
   D.layers = D.layers || {};
   D.layer_order = D.layer_order || [];
   D.layer_breaks = D.layer_breaks || [];
@@ -566,10 +576,9 @@
   // takes its colour among its siblings in their fixed order, the first child keeping the parent's hue,
   // and keeps it everywhere: diagram box, outline, crumbs, panel rows, file cards, lookup, page band.
   // "Colour by layer" gives every box the colour of its structural layer instead. Blue stays the accent.
-  var HUES = [
-    ["#eef4ff", "#5b7bb0", "#24467d"], ["#e6f4f1", "#4c968a", "#1b5a51"], ["#fbf2e2", "#b48a43", "#6b4c12"],
-    ["#f1edfa", "#8370b5", "#463781"], ["#edf5e6", "#6c9850", "#375b20"], ["#fbedf0", "#b56a7b", "#7a3244"],
-    ["#e7f3f8", "#4f8fae", "#1d5874"], ["#f4f3e2", "#969046", "#55501a"]];
+  // The values are CSS variables (viewer.css, --h<n>f, --h<n>b, --h<n>t), one set for light and one
+  // for dark, so every place a hue is used follows the colour mode.
+  var HUES = [0, 1, 2, 3, 4, 5, 6, 7].map(function (i) { return ["var(--h" + i + "f)", "var(--h" + i + "b)", "var(--h" + i + "t)"]; });
   var HUE_MEMO = {};
   function colorBy() { return SET.colorBy === "layer" && HAS_LAYERS ? "layer" : "position"; }
   function layerHue(id) { var i = D.layer_order.indexOf(id); return i < 0 ? 0 : i % HUES.length; }
@@ -660,7 +669,7 @@
       var h = !f ? -1 : colorBy() === "layer" ? (f.layer ? layerHue(f.layer) : -1) : (f.concept ? conceptHue(f.concept) : -1);
       g.classList.add("painted");
       if (h < 0) return;
-      Array.prototype.forEach.call(g.querySelectorAll("polygon, path"), function (s) { s.setAttribute("fill", "#ffffff"); s.setAttribute("stroke", HUES[h][1]); });
+      Array.prototype.forEach.call(g.querySelectorAll("polygon, path"), function (s) { s.setAttribute("fill", "var(--g-white)"); s.setAttribute("stroke", HUES[h][1]); });
     });
     Array.prototype.forEach.call(root.querySelectorAll("svg g.node"), function (g) {
       if (g.classList.contains("allf")) return;
@@ -749,14 +758,18 @@
     var r = document.documentElement;
     if (r && r.style) r.style.fontSize = (16 * TS) + "px";
   }
-  // Dark mode: the light design inverted with its hues kept (see viewer.css), so every colour the
-  // page sets, in diagrams too, keeps its contrast; "follow the system" tracks the OS setting
+  // Dark mode: its own colour set (viewer.css, html.dark), the same tokens with dark values, diagram
+  // colours and hues included; "follow the system" tracks the OS setting. Printing is always light.
   var DARK_MQ = null;
   function applyTheme() {
     var t = vopt("theme"), r = document.documentElement;
     if (!DARK_MQ && window.matchMedia) {
       DARK_MQ = window.matchMedia("(prefers-color-scheme: dark)");
       if (DARK_MQ.addEventListener) DARK_MQ.addEventListener("change", function () { if (vopt("theme") === "auto") applyTheme(); });
+      if (window.addEventListener) {
+        window.addEventListener("beforeprint", function () { if (r && r.classList) r.classList.remove("dark"); });
+        window.addEventListener("afterprint", applyTheme);
+      }
     }
     var dark = t === "dark" || (t === "auto" && !!(DARK_MQ && DARK_MQ.matches));
     if (r && r.classList) r.classList.toggle("dark", dark);
@@ -1715,7 +1728,7 @@
       var L = 7, ux = z[0] - c2[0], uy = z[1] - c2[1], ul = Math.sqrt(ux * ux + uy * uy) || 1;
       ux /= ul; uy /= ul;
       var zz = [z[0] - ux * L, z[1] - uy * L];
-      var col = e.flow ? "#2f5d9e" : "#97a1b1";
+      var col = e.flow ? "var(--g-flow)" : "var(--g-edge3)";
       var g = svgEl("g", { id: "x" + i, "class": "edge escedge escadd" });
       g.appendChild(svgEl("path", { d: "M" + a[0].toFixed(1) + "," + a[1].toFixed(1) + "C" + c1[0].toFixed(1) + "," + c1[1].toFixed(1) + " " +
         (c2[0] - ux * L).toFixed(1) + "," + (c2[1] - uy * L).toFixed(1) + " " + zz[0].toFixed(1) + "," + zz[1].toFixed(1),
@@ -1726,7 +1739,7 @@
     });
     items.forEach(function (it) {
       var g = svgEl("g", { id: it.n.id, "class": "node esc escadd" + (it.n.more ? " more" : "") });
-      var shape = svgEl("path", { d: rrect(it.x, it.y, it.w, it.h, 5), fill: "#ffffff", stroke: "#9aa5b5", "stroke-width": "1" });
+      var shape = svgEl("path", { d: rrect(it.x, it.y, it.w, it.h, 5), fill: "var(--g-white)", stroke: "var(--g-escb)", "stroke-width": "1" });
       if (it.n.href) { var a = svgEl("a", { href: it.n.href }); a.appendChild(shape); g.appendChild(a); } else g.appendChild(shape);
       g0.appendChild(g);
     });
@@ -2109,16 +2122,16 @@
     if (!box || !box.getBoundingClientRect || !F) return;
     var svg = box.querySelector(".afsvg"), R = box.getBoundingClientRect();
     var me = box.querySelector(".afb.me").getBoundingClientRect();
-    var h = '<defs><marker id="afa" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,0L10,5L0,10z" fill="#8a94a6"/></marker>' +
-      '<marker id="afr" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,0L10,5L0,10z" fill="#c0392b"/></marker></defs>';
+    var h = '<defs><marker id="afa" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--g-edge)"/></marker>' +
+      '<marker id="afr" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--g-brk2)"/></marker></defs>';
     function line(a, b, r) {
       var x1 = a.right - R.left, y1 = a.top + a.height / 2 - R.top, x2 = b.left - R.left, y2 = b.top + b.height / 2 - R.top, mx = (x1 + x2) / 2;
-      var col = r.up ? "#c0392b" : "#8a94a6";
+      var col = r.up ? "var(--g-brk2)" : "var(--g-edge)";
       h += '<path d="M' + x1 + "," + y1 + " C" + mx + "," + y1 + " " + mx + "," + y2 + " " + (x2 - 2) + "," + y2 + '" fill="none" stroke="' + col + '" stroke-width="' + (1 + Math.min(2.5, Math.log(1 + depN(r.x)) / 2)).toFixed(2) + '" marker-end="url(#' + (r.up ? "afr" : "afa") + ')"/>';
       // the count sits at the end away from the middle box, where the arrows do not crowd
       var s = String(depN(r.x)), half = (12 + s.length * 7.2) / 2;
       var tx = b === me ? x1 + 8 + half : x2 - 12 - half, ty = b === me ? y1 : y2;
-      h += '<rect x="' + (tx - 6 - s.length * 3.6) + '" y="' + (ty - 10) + '" width="' + (12 + s.length * 7.2) + '" height="20" rx="10" fill="#fff" stroke="' + col + '" stroke-width="0.8"/><text x="' + tx + '" y="' + (ty + 4) + '" text-anchor="middle" font-size="12" fill="' + (r.up ? "#b42318" : "#4a5565") + '">' + s + "</text>";
+      h += '<rect x="' + (tx - 6 - s.length * 3.6) + '" y="' + (ty - 10) + '" width="' + (12 + s.length * 7.2) + '" height="20" rx="10" fill="var(--g-white)" stroke="' + col + '" stroke-width="0.8"/><text x="' + tx + '" y="' + (ty + 4) + '" text-anchor="middle" font-size="12" fill="' + (r.up ? "var(--g-brk3)" : "var(--g-text2b)") + '">' + s + "</text>";
     }
     var ins = box.querySelectorAll(".afcol.in .afb"), outs = box.querySelectorAll(".afcol.out .afb");
     F.ins.forEach(function (r, i) { if (ins[i]) line(ins[i].getBoundingClientRect(), me, r); });

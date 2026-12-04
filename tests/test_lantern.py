@@ -7,6 +7,7 @@ Needs git and the Homebrew LLVM (libclang) under /opt/homebrew/opt/llvm (or inde
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -395,6 +396,13 @@ class SampleIndex(unittest.TestCase):
         self.assertTrue(svg.startswith("<svg"))
         self.assertNotIn('href="#c/app"', svg)  # links that leave the level are listed, not drawn
         self.assertIn('href="#c/geometry.area"', svg)
+        # dark mode: every colour the build writes into a diagram is one the page maps to a theme variable
+        themed = set(json.loads(re.search(r"var SVG_COLORS = (\{.*?\});", html).group(1)))
+        baked = {c.lower() for v in data["views"].values() if v.get("svg")
+                 for c in re.findall(r'(?:fill|stroke)="(#[0-9a-fA-F]{3,6})"', v["svg"])}
+        self.assertTrue(baked)
+        self.assertEqual(baked - themed, set())
+        self.assertNotIn("invert(.92)", html)
         area = data["math"]["geometry.shape:area"]
         # a breakable equation comes as pieces, each its own image on the baseline
         imgs = [p["img"] for p in area["pieces"]] if area.get("pieces") else [area["img"]]
