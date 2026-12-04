@@ -342,6 +342,32 @@ Follow-ups sent to the same agent: line regions only where a template misses the
 are abstraction layers that partition each function; the depth rules above; `[[name]]`
 cross-references resolved by check_content.py.
 
+#### Rules for region notes (notes-quality-2026-12-03)
+
+These hold for written and generated regions alike; `lantern fill-regions` follows rules 2 to 4 itself,
+so they survive regeneration (tests: `test_fill_rules`).
+
+1. Every line stays covered, but a region's note must say something the line does not. It never
+   repeats the code text and never repeats the title. A note that only restates "Includes: <x>",
+   "Macro #define ...", "Comment: ..." or "Opens namespace n" is a defect.
+2. Comment blocks are not regions of their own. Each is attached to the code region it describes by
+   extending that region: normally the next one; a comment directly under a region and followed by a
+   blank line goes to the previous one. A written region is extended the same way, and so are its
+   first or last partition children, so the partition still tiles it.
+3. The file preamble (leading includes, defines, using-declarations, forward declarations, and the
+   comments among them) is one region titled "Preamble", top-level, with a written note: what it
+   pulls in and why, in plain precise terms (for example "Uses the LAPACK C interface, with
+   std::complex as LAPACK's complex type so the C++ code can pass std::complex arrays directly; the
+   rest is the standard library."). Python files get the same for their imports.
+4. Namespace openers join the first region inside, namespace closers and lone closing braces join the
+   region before; blank lines never form regions of their own.
+5. A region still left to `fill-regions` (a function without a note, a declaration group, a test case
+   in a header) gets a real note, 1 to 2 sentences, for a scientist who knows the physics but not the
+   code, from the symbol note, the code and the math notes. Kind `auto` stays only on regions whose
+   note is generated (a copy of the symbol note, or the fallback built by `fill-regions`); a written
+   note gets kind `group` at top level (checks accept it there) and provenance with the model and the
+   skill that wrote it. Notes use plain words, no em dashes, no [[references]] to nothing.
+
 ### Structural layers
 
 ```text

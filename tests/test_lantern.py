@@ -473,6 +473,121 @@ class SampleIndex(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    DEMO_CPP = """// Demo solver file.
+// [IM demo.solve]
+#include "solve.hpp"
+
+#include <cmath>
+#include <vector>
+
+// Everything lives in demo.
+namespace demo {
+
+// Doubles x.
+double twice(double x) {
+  return 2.0 * x;
+}
+// Only used by total.
+
+// Sums the doubled entries.
+double total(const std::vector<double>& v) {
+  double s = 0.0;
+  for (double x : v) {
+    s += twice(x);
+  }
+  return std::sqrt(s * s);
+}
+
+}  // namespace demo
+"""
+
+    def test_fill_rules(self):
+        """Comments, namespace edges and the preamble fold into regions; notes never repeat code or title."""
+        from lantern.fill import run as fill_run, uncovered, _h
+
+        tmp = tempfile.mkdtemp(prefix="lantern-fillrules-")
+        try:
+            repo = os.path.realpath(os.path.join(tmp, "demo"))
+            os.makedirs(os.path.join(repo, "src"))
+            os.makedirs(os.path.join(repo, "include"))
+            os.makedirs(os.path.join(repo, "build"))
+            os.makedirs(os.path.join(repo, "docs", "lantern", "files", "src"))
+            with open(os.path.join(repo, "src", "solve.cpp"), "w") as f:
+                f.write(self.DEMO_CPP)
+            with open(os.path.join(repo, "include", "solve.hpp"), "w") as f:
+                f.write("#pragma once\n#include <vector>\n\nnamespace demo {\ndouble twice(double x);\n"
+                        "double total(const std::vector<double>& v);\n}  // namespace demo\n")
+            with open(os.path.join(repo, "lantern.toml"), "w") as f:
+                f.write('[project]\nname = "demo"\n[index]\nlanguages = ["cpp"]\nindexer = "libclang"\n'
+                        'compdb = "build/compile_commands.json"\n')
+            with open(os.path.join(repo, "build", "compile_commands.json"), "w") as f:
+                json.dump([{"directory": repo + "/build", "file": repo + "/src/solve.cpp",
+                            "arguments": ["clang++", "-std=c++17", "-I" + repo + "/include", "-c",
+                                          repo + "/src/solve.cpp", "-o", "solve.o"]}], f)
+            lines = self.DEMO_CPP.split("\n")[:-1]
+
+            def at(text):
+                return next(i for i, x in enumerate(lines, 1) if x.startswith(text))
+
+            a, e = at("double total"), at("}  // namespace")
+            mid = at("  for (double")
+            cut = [("function", a, e - 2, None, "Sum of doubles"), ("section", a, mid - 1, 0, "Setup"),
+                   ("section", mid, e - 2, 0, "Accumulate")]
+            regs = []
+            for kind, x, y, par, title in cut:
+                sha = _h("\n".join(lines[x - 1:y]))
+                regs.append({"lines": [x, y], "kind": kind, "title": title, "plain": "Adds the doubled entries.",
+                             "math": [], "parent": par, "sha256": sha,
+                             "provenance": {"generated_by": {"model": "test", "prompt": "t", "version": "1", "date": "2026-12-04"},
+                                            "inputs": {f"region:src/solve.cpp:{x}-{y}": sha}, "reviewed": None}})
+            kdir = os.path.join(repo, "docs", "lantern")
+            for name, val in (("project.json", {"name": "demo", "plain": "A demo."}),):
+                with open(os.path.join(kdir, name), "w") as f:
+                    json.dump(val, f)
+            with open(os.path.join(kdir, "files", "src", "solve.cpp.json"), "w") as f:
+                json.dump({"path": "src/solve.cpp", "regions": regs}, f)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "demo")
+            db = os.path.join(tmp, "demo.sqlite")
+            run_index(repo, None, db, log=lambda m: None)
+            fill_run(kdir, db, repo, date="2026-12-04", log=lambda m: None)
+            out = K.read_dir(kdir)["files/src/solve.cpp.json"]["regions"]
+            tops = [r for r in out if r.get("parent") is None]
+            self.assertEqual(uncovered(lines, out)[0], [])
+            # rule 3: one preamble holding the header comment and the includes, with a note that adds something
+            pre = tops[0]
+            self.assertEqual((pre["title"], pre["lines"][0], pre["lines"][1]), ("Preamble", 1, at("#include <vector>")))
+            self.assertIn("own header", pre["plain"])
+            self.assertIn("standard library", pre["plain"])
+            # rules 2 and 4: the comment and the namespace opener join the first region; the trailing comment
+            # joins the previous region; the namespace closer joins the last one
+            twice = tops[1]
+            self.assertEqual(twice["lines"], [at("// Everything lives"), at("// Only used by total.")])
+            total = tops[2]
+            self.assertEqual(total["lines"], [at("// Sums the"), e])
+            self.assertEqual(len(tops), 3)
+            # the written partition follows the extension (first child with the start, last with the end)
+            kids = [r for r in out if r.get("parent") is not None]
+            self.assertEqual((kids[0]["lines"][0], kids[-1]["lines"][1]), tuple(total["lines"]))
+            self.assertEqual(total["sha256"], _h("\n".join(lines[total["lines"][0] - 1:total["lines"][1]])))
+            self.assertEqual(total["kind"], "function")
+            # rule 1: no note repeats its title or opens with the code-echo forms
+            for r in out:
+                self.assertNotIn(r["title"].lower(), r["plain"].lower(), r["title"])
+                for bad in ("Includes", "Preprocessor:", "Comment:", "Opens namespace", "Closes namespace", "Declares:"):
+                    self.assertFalse(r["plain"].startswith(bad), r["plain"])
+                self.assertFalse(r["title"].startswith(("Comment", "Includes", "Namespace", "Macro Preprocessor")), r["title"])
+            errs = []
+            check(kdir, db, repo, SAMPLE_MATH, log=errs.append)
+            self.assertFalse([x for x in errs if x.startswith("ERROR regions")], errs)
+            # a second run changes nothing
+            before = json.dumps(out, sort_keys=True)
+            fill_run(kdir, db, repo, date="2026-12-04", log=lambda m: None)
+            self.assertEqual(json.dumps(K.read_dir(kdir)["files/src/solve.cpp.json"]["regions"], sort_keys=True), before)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_reindex_replaces_commit(self):
         db2 = os.path.join(self.tmp, "again.sqlite")
         run_index(self.repo, None, db2, log=lambda m: None)

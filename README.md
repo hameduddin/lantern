@@ -84,9 +84,14 @@ no region covers (blank lines, and a closing brace right after a covered line, c
 grouped into units taken from the index (includes, namespaces, using-declarations, classes and
 structs, functions, Catch2 test cases, comment blocks, declaration groups) and written as a top-level
 region of kind `auto` with provenance `generated_by "lantern fill-regions"`. A function or class
-takes its symbol note; without one the note is a standard form built from the signature. Written
-regions are never changed; earlier auto regions are replaced, so it can be run again after notes were
-added. `--dry-run` only reports the uncovered lines before and after. The knowledge database and the
+takes its symbol note; without one the note says in words what the signature gives (parameter
+count, whether it returns a value) and that no note is written yet. A note never repeats the code or
+its title. Comment blocks are not regions: a comment extends the region it describes (the next one,
+or the previous one when it trails it and a blank line follows). The leading includes, defines,
+using-declarations and forward declarations form one region titled "Preamble". Namespace openers
+join the next region, namespace closers and lone closing braces the previous one; written regions
+are extended the same way, with their first and last partition children. Written regions keep their
+text; earlier auto regions are replaced, so it can be run again after notes were added. `--dry-run` only reports the uncovered lines before and after. The knowledge database and the
 page read the auto regions like any other region (kind `auto`, role in the region JSON).
 
 Tests: `python3 -m unittest -v` from the repository root. They index the tiny C++ project in

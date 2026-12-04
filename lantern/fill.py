@@ -1,10 +1,23 @@
 """'lantern fill-regions': give every line of every indexed C++ file a region with a note.
 
 Deterministic. For each file the lines not covered by any region are grouped into units taken from
-the index (functions, classes, namespaces, includes, using-declarations, comment blocks, declaration
-groups) and written as top-level regions of kind "auto" into the knowledge file, with provenance
-generated_by "lantern fill-regions". Written regions are never touched; earlier auto regions are
+the index (functions, classes, includes, using-declarations, declaration groups) and written as
+top-level regions of kind "auto" into the knowledge file, with provenance generated_by "lantern
+fill-regions". Written regions keep their text and are never replaced; earlier auto regions are
 replaced on every run, so the command can be repeated after notes were added.
+
+Rules that every run follows (docs/knowledge-pipeline.md, "Code regions"):
+
+1. A note says something the line does not: it never repeats the code text and never repeats the title.
+2. Comment blocks are not regions of their own. A comment joins the region it describes by extending
+   it: normally the next region; a comment that sits directly under a region and is followed by a
+   blank line joins the previous one.
+3. The file preamble (leading includes, defines, using-declarations, forward declarations, the
+   comments among them) is one region titled "Preamble".
+4. Namespace openers join the first region after them, namespace closers and lone closing braces the
+   region before; blank lines never form regions. Written regions are extended the same way (their
+   first or last partition children with them), so a written note keeps its meaning.
+5. A region whose note is still generated has kind "auto"; a written note replaces it with another kind.
 
 Coverage rule used for measuring: a line is covered when a region contains it; blank lines are
 covered; a line holding only closing brackets or braces directly after a covered line is covered.
@@ -201,6 +214,8 @@ def runs_for(ctx, unc, cov):
         key, typ, sym = unit_of(ctx, i, None)
         gap_ok = last is not None and all(
             (ctx.lines[j - 1].strip() == "") for j in range(last + 1, i)) and not any(cov[j] for j in range(last + 1, i))
+        if key[0] == "cmt" and last is not None and last + 1 != i:
+            gap_ok = False  # a comment block ends at a blank line
         if cur and cur["key"] == key and gap_ok and key[0] not in ("ns", "nsline"):
             cur["b"] = i
         else:
@@ -229,17 +244,7 @@ def runs_for(ctx, unc, cov):
                         for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip()):
             r["a"] = merged.pop()["a"]
         merged.append(r)
-    runs = merged
-    # a comment run directly above (no blank line) another run joins it
-    out = []
-    for r in runs:
-        if out and out[-1]["typ"] == "cmt" and r["typ"] not in ("cmt",) and r["a"] == out[-1]["b"] + 1 \
-                and r["typ"] in ("func", "type", "decl", "using", "nsopen", "test"):
-            c = out.pop()
-            r["a"] = c["a"]
-            r["lead_comment"] = True
-        out.append(r)
-    return out
+    return merged
 
 
 def names_in(ctx, a, b, limit=8):
@@ -265,26 +270,147 @@ def type_words(sym):
 
 
 def standard_function_note(sym):
+    """A note for a function without a written one: what the signature says in words, not its text."""
     sig = sym["sig"] or ""
     m = re.match(r"^(.*?)\s*\((.*)\)\s*(const|noexcept|const noexcept)?$", sig)
-    kind = {"method": "Member function", "constructor": "Constructor", "destructor": "Destructor",
-            "function_template": "Function template"}.get(sym["kind"], "Function")
+    kind = {"method": "member function", "constructor": "constructor", "destructor": "destructor",
+            "function_template": "function template"}.get(sym["kind"], "function")
     if not m:
-        return f"{kind} {sym['name']}."
+        return f"A {kind}; it has no written note yet."
     ret, params, _ = m.groups()
     n = len([p for p in re.split(r",(?![^<(]*[>)])", params) if p.strip()]) if params.strip() else 0
-    ptxt = "no parameters" if n == 0 else (f"one parameter ({clean(params)})" if n == 1 else f"{n} parameters ({clean(params)})")
+    takes = "takes no parameters" if n == 0 else ("takes one parameter" if n == 1 else f"takes {n} parameters")
     if sym["kind"] in ("constructor", "destructor") or ret in ("void", ""):
-        return f"{kind} {sym['name']} with {ptxt}; returns nothing."
-    return f"{kind} {sym['name']} with {ptxt}; returns {clean(ret)}."
+        return f"A {kind} that {takes} and returns nothing; it has no written note yet."
+    return f"A {kind} that {takes} and returns a value; it has no written note yet."
+
+
+C_HEADERS = {"math.h", "stdio.h", "stdlib.h", "string.h", "stdint.h", "stddef.h", "assert.h", "errno.h", "limits.h",
+             "float.h", "time.h", "ctype.h", "signal.h", "stdarg.h", "complex.h", "inttypes.h", "unistd.h"}
+LIBS = [(r"^(petsc|slepc)", "PETSc/SLEPc"), (r"^mpi", "MPI"), (r"^Kokkos", "Kokkos"),
+        (r"^(unsupported/)?Eigen/", "Eigen"), (r"^(lapacke|lapack|cblas)", "LAPACK"), (r"^(hdf5|H5)", "HDF5"),
+        (r"^catch2/|^catch\.hpp", "the Catch2 test framework"), (r"^omp\.h", "OpenMP"),
+        (r"^(cuda|cub/|thrust/)", "CUDA")]
+FWD = re.compile(r"^\s*(template\s*<[^>]*>\s*)?(class|struct|union|enum(\s+class)?)\s+[\w:]+(\s*:\s*[\w:\s]+)?\s*;\s*$")
+FWDNS = re.compile(r"^\s*(inline\s+)?namespace\s+[\w:]+\s*\{.*\}\s*$")
+ALIAS = re.compile(r"\s*(typedef\b|using\s+\w+\s*=)")
+
+
+def _join(items):
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def preamble_note(ctx, a, b):
+    """What the leading includes, defines and declarations of a file pull in, in words."""
+    stem = os.path.splitext(os.path.basename(ctx.path))[0]
+    own = project = std = cstd = 0
+    libs, other = [], []
+    ndef = nusing = nfwd = 0
+    last_inc = first_def = None
+    pragma = False
+    for i in range(a, b + 1):
+        s = ctx.lines[i - 1].strip()
+        m = re.match(r'#\s*include\s*([<"])([^>"]+)[>"]', s)
+        if m:
+            q, h = m.groups()
+            last_inc = i
+            if q == '"':
+                if os.path.splitext(os.path.basename(h))[0] == stem:
+                    own += 1
+                else:
+                    project += 1
+                continue
+            lib = next((n for pat, n in LIBS if re.match(pat, h)), None)
+            if lib:
+                if lib not in libs:
+                    libs.append(lib)
+            elif h.startswith("cs/"):
+                project += 1
+            elif h in C_HEADERS:
+                cstd += 1
+            elif "." not in h and "/" not in h:
+                std += 1
+            else:
+                nm = h.split("/")[0].split(".")[0]
+                if nm not in other:
+                    other.append(nm)
+        elif s.startswith("#define"):
+            ndef += 1
+            first_def = first_def or i
+        elif s.startswith("#pragma once"):
+            pragma = True
+        elif re.match(r"using\b", s) and not ALIAS.match(s):
+            nusing += 1
+        elif FWD.match(s) or FWDNS.match(s):
+            nfwd += 1
+    deps = []
+    if own:
+        deps.append("its own header")
+    if project:
+        deps.append("one other project header" if project == 1 else f"{project} other project headers")
+    deps += libs
+    deps += [f"the {n} library" for n in other]
+    if std or cstd:
+        deps.append("the C and C++ standard libraries" if std and cstd else
+                    ("the C++ standard library" if std else "the C standard library"))
+    out = []
+    if deps:
+        out.append("Pulls in " + _join(deps) + ".")
+    if ndef:
+        early = first_def is not None and last_inc is not None and first_def < last_inc
+        out.append(f"Defines {ndef} macro{'s' if ndef != 1 else ''}" +
+                   (" that the headers after them read." if early else "."))
+    if nusing:
+        out.append("Brings names into scope with using-declarations.")
+    if nfwd:
+        out.append(f"Forward-declares {nfwd} type{'s' if nfwd != 1 else ''} so this header need not include their definitions.")
+    if pragma:
+        out.append("The header is read once per translation unit.")
+    return " ".join(out) or "Sets up what the rest of the file uses."
+
+
+def count_words(kinds):
+    names = {"method": "member function", "function": "function", "field": "data member", "variable": "variable",
+             "enumerator": "enumerator", "type_alias": "type alias", "macro": "macro", "constructor": "constructor",
+             "destructor": "destructor", "function_template": "function template", "struct": "struct", "class": "class",
+             "enum": "enum", "typedef": "typedef", "namespace_alias": "namespace alias"}
+    c = {}
+    for k in kinds:
+        c[names.get(k, "name")] = c.get(names.get(k, "name"), 0) + 1
+    return _join([f"{n} {w}{'s' if n != 1 else ''}" for w, n in sorted(c.items(), key=lambda x: -x[1])])
+
+
+def syms_in(ctx, a, b):
+    return [s for s in ctx.syms if a <= s["a"] <= b and s["kind"] not in ("namespace", "parameter")]
+
+
+def decl_like(ctx, a, b, notes):
+    """(title, note) for lines that declare names: the symbols' own notes when written, else counts."""
+    names, more = names_in(ctx, a, b)
+    ss = [s for s in syms_in(ctx, a, b) if s["kind"] in FUNC | TYPE | {"field", "variable", "type_alias", "enumerator", "macro", "typedef"}]
+    if not names and not ss:
+        return None
+    title = (", ".join(names[:3]) + (", ..." if len(names) > 3 or more else "")) if names else "Declarations"
+    had = [notes[s["q"]] for s in ss if s["q"] in notes]
+    if had:
+        return title, " ".join(dict.fromkeys(had[:2]))
+    kmap = {}
+    for i in range(a, b + 1):
+        for n, k in ctx.occ.get(i, []):
+            kmap.setdefault(n, k)
+    tail = f" ({more} more not listed)" if more else ""
+    return title, count_words([kmap.get(n) for n in names]) + " declared here" + tail + "; no written note yet."
 
 
 def describe(ctx, r, notes, first_of_type):
+    """(role, title, note) of a run. The note adds what the lines do not say; it never repeats the code
+    text or the title."""
     typ, sym = r["typ"], r["sym"]
     a, b = r["a"], r["b"]
     lines = ctx.lines
     first = next((lines[i - 1].strip() for i in range(a, b + 1) if lines[i - 1].strip()), "")
-    role = typ
+    if typ == "preamble":
+        return "preamble", "Preamble", preamble_note(ctx, a, b)
     if typ == "func":
         note = notes.get(sym["q"])
         title = sym["q"].replace("(anonymous)::", "")
@@ -294,104 +420,194 @@ def describe(ctx, r, notes, first_of_type):
             plain = "Part of " + sym["name"] + ": " + plain
         return "function", title, plain
     if typ == "test":
-        body = ""
-        for i in range(sym["a"] + 1, b + 1):
-            if ctx.kind[i - 1] == "comment":
-                body = re.sub(r"^(//+|/\*+|\*+)\s*", "", lines[i - 1].strip())
-                j = i + 1
-                while j <= b and ctx.kind[j - 1] == "comment" and not re.search(r"[.:]$", body):
-                    body += " " + re.sub(r"^(//+|\*+)\s*", "", lines[j - 1].strip())
-                    j += 1
-                break
-            if ctx.kind[i - 1] == "code":
-                break
-        tg = f" Tags: {sym['tags']}." if sym["tags"] else ""
-        extra = (" " + clean(body)[:200]) if body else ""
-        return "test", clean(sym["name"])[:80], f"Test case: {clean(sym['name'])}.{tg}{extra}"
+        text = "\n".join(lines[a - 1:b])
+        nchk = len(re.findall(r"\b(?:REQUIRE|CHECK)\w*\s*\(", text))
+        nsec = len(re.findall(r"\bSECTION\s*\(", text))
+        bits = [f"{nchk} check{'s' if nchk != 1 else ''}"] if nchk else []
+        if nsec:
+            bits.append(f"{nsec} section{'s' if nsec != 1 else ''}")
+        tg = f" Run it with the tag filter {sym['tags']}." if sym["tags"] else ""
+        return "test", clean(sym["name"])[:80], "A Catch2 test case" + (" with " + _join(bits) if bits else "") + "." + tg
     if typ == "type":
         words = type_words(sym)
-        if r["a"] <= sym["a"] <= r["b"] or r.get("lead_comment") and r["b"] >= sym["a"]:
+        inner = [s for s in syms_in(ctx, a, b) if s["id"] != sym["id"]]
+        if r["a"] <= sym["a"] <= r["b"]:
             note = notes.get(sym["q"])
-            members, more = names_in(ctx, sym["a"], min(sym["b"], b), 10)
-            members = [m for m in members if m != sym["name"]]
-            plain = note or (f"Defines {words} {sym['name']}" + (f" with members {listing(members, more)}." if members else "."))
+            plain = note or (f"A {words} with " + count_words([s["kind"] for s in inner]) + "; it has no written note yet."
+                             if inner else f"A {words} with no members of its own; it has no written note yet.")
             return "class", f"{words} {sym['name']}", plain
-        names, more = names_in(ctx, a, b)
-        if all(CLOSER.match(lines[i - 1]) for i in range(a, b + 1) if lines[i - 1].strip()):
-            return "members", f"End of {words} {sym['name']}", f"Closes the definition of {words} {sym['name']}."
-        txt = listing(names, more) if names else clean(first)[:60]
-        return "members", f"Members of {sym['name']}", f"Members of {words} {sym['name']}: {txt}."
-    if typ == "inc":
-        items = []
-        for i in range(a, b + 1):
-            m = re.match(r'\s*#\s*include\s*([<"]([^>"]+)[>"])', lines[i - 1])
-            if m:
-                items.append(m.group(1))
-        return "include", "Includes", "Includes: " + clean(", ".join(items)) + "."
+        got = decl_like(ctx, a, b, notes)
+        if got:
+            return "members", got[0], got[1]
+        return "members", f"Members of {sym['name']}", "More of the " + words + "'s body."
     if typ == "pp":
         dirs = [clean(lines[i - 1].strip()) for i in range(a, b + 1) if ctx.pp[i - 1] and lines[i - 1].strip().startswith("#")]
         d0 = dirs[0] if dirs else clean(first)
-        if len(dirs) == 1 and d0.startswith("#pragma once"):
-            return "preprocessor", "Include guard", "Preprocessor: #pragma once, the header is included only once per translation unit."
-        if d0.startswith(("#if", "#endif", "#else", "#elif")) and len(dirs) == 1:
-            return "preprocessor", "Conditional compilation", f"Preprocessor: {d0}, conditional compilation."
+        if d0.startswith(("#if", "#endif", "#else", "#elif")):
+            return "preprocessor", "Conditional compilation", "Selects code by build configuration; only one branch is compiled in a given build."
         if d0.startswith("#define"):
-            return "preprocessor", "Macro", f"Preprocessor: {d0[:90]}"
-        return "preprocessor", "Preprocessor", "Preprocessor: " + "; ".join(dirs[:3])[:140] + "."
-    if typ == "nsopen":
-        mm = next((re.match(r"^(?:inline\s+)?namespace\s*([\w:]*)", lines[i - 1].strip()) for i in range(a, b + 1)
-                   if re.match(r"^(?:inline\s+)?namespace\b", lines[i - 1].strip())), None)
-        nm = mm.group(1) if mm else (sym["q"] if sym else "")
-        return "namespace", f"Namespace {nm}" if nm else "Anonymous namespace", (
-            f"Opens namespace {nm}." if nm else "Opens an anonymous namespace: names inside are private to this file.")
-    if typ == "nsclose" and sym is None:
-        mm = NSCLOSE.match(lines[a - 1])
-        nm = mm.group(1) if mm else ""
-        return "namespace", ("End of namespace " + nm) if nm else "End of anonymous namespace", (
-            f"Closes namespace {nm}." if nm else "Closes an anonymous namespace.")
-    if typ in ("nsopen", "nsclose") or typ.startswith("ns"):
-        nm = sym["q"].replace("cs::(anonymous)", "(anonymous)") if sym else ""
-        anon = sym is None or sym["name"] == "(unnamed)"
-        label = "an anonymous namespace" if anon else f"namespace {sym['q']}"
-        if typ == "nsopen":
-            return "namespace", "Namespace " + (sym["q"] if not anon else "(anonymous)"), f"Opens {label}."
-        if typ == "nsclose":
-            return "namespace", "End of namespace " + (sym["q"] if not anon else "(anonymous)"), f"Closes {label}."
+            m = re.match(r"#define\s+(\w+)(\()?", d0)
+            nm = m.group(1) if m else "macro"
+            return "preprocessor", f"Macro {nm}", (
+                "A function-like macro: the preprocessor pastes its body in before compilation." if m and m.group(2)
+                else "A constant or flag the preprocessor substitutes before compilation.")
+        return "preprocessor", "Preprocessor", "Directives the compiler front end handles before the code is parsed."
     if typ == "using":
-        return "using", "Using declarations", "Declares: " + clean("; ".join(lines[i - 1].strip().rstrip(";") for i in range(a, b + 1) if lines[i - 1].strip())[:160]) + "."
+        return "using", "Using declarations", "Gives names a shorter or local spelling; it adds no new code."
     if typ == "cmt":
-        txt = ""
-        for i in range(a, b + 1):
-            t = re.sub(r"^(/\*+|\*+/?|//+!?<?|\s)+", "", lines[i - 1].strip()).strip(" */-=_#")
-            if t:
-                txt = t
-                break
-        txt = clean(txt) or "separator"
-        return "comment", "Comment: " + (txt[:50] + "..." if len(txt) > 50 else txt), "Comment: " + txt[:160] + ("..." if len(txt) > 160 else "")
+        return "comment", "Comments", "Comment lines with no code beside them."
+    if typ in ("nsopen", "nsclose") or typ.startswith("ns"):
+        return "namespace", "Namespace scope", "Opens or closes a namespace; it carries no behaviour of its own."
     if typ == "decl":
-        names, more = names_in(ctx, a, b)
-        if names:
-            kinds = {}
-            for i in range(a, b + 1):
-                for n, k in ctx.occ.get(i, []):
-                    kinds.setdefault(n, k)
-            words = {"method": "member function", "function": "function", "field": "data member", "variable": "variable",
-                     "enumerator": "enumerator", "type_alias": "type alias", "macro": "macro", "constructor": "constructor",
-                     "destructor": "destructor", "function_template": "function template", "struct": "struct", "class": "class",
-                     "enum": "enum", "typedef": "typedef", "namespace_alias": "namespace alias"}
-            parts = [f"{words.get(kinds.get(n), 'name')} {n}" for n in names]
-            return "declaration", "Declares " + (", ".join(names[:3]) + (", ..." if len(names) > 3 or more else "")), (
-                "Declares " + ", ".join(parts) + (f" and {more} more" if more else "") + ".")
+        got = decl_like(ctx, a, b, notes)
+        if got:
+            return "declaration", got[0], got[1]
     code = next((x.strip() for x in (lines[i - 1] for i in range(a, b + 1)) if x.strip() and not x.strip().startswith(("//", "/*", "*"))), first)
     ms = re.match(r"^(?:template\s*<.*>\s*)?(struct|class|enum class|enum|union)\s+(\w+)\b[^;(]*(\{|$)", code)
     if ms:
         return "class", f"{ms.group(1)} {ms.group(2)}", (
-            f"Defines {ms.group(1)} {ms.group(2)} (a local definition that the index does not resolve); "
-            f"its members follow.")
+            "A local type definition that the index does not resolve; the lines below are its members.")
     m = re.match(r"^(?:template\s*<.*>\s*)?(?:[\w:<>,&*\s]+?[\s&*])?(operator\s*[^\s(\w]+|\w+)\s*\([^;]*$", code)
     if m and not code.startswith(("if", "for", "while", "return", "switch")) and (code.endswith("{") or code.endswith(",") or code.endswith("(")):
-        return "function", m.group(1), f"Function {m.group(1)} defined here (not resolved by the index); signature as written: {clean(code.rstrip('{ '))[:120]}."
-    return "code", "Code: " + clean(code)[:50], "Code: " + clean(code)[:140]
+        return "function", m.group(1), "A function that the index does not resolve, probably a macro-generated or template-dependent definition."
+    n = sum(1 for i in range(a, b + 1) if lines[i - 1].strip())
+    return "code", "Other code", f"{n} line{'s' if n != 1 else ''} the index does not attribute to a function or type, such as a static initializer or a macro use."
+
+
+def _reshape(r, path, lines):
+    """Recompute the hash of a region whose lines changed, and its provenance input."""
+    a, b = r["lines"]
+    sha = _h("\n".join(lines[a - 1:b]))
+    r["sha256"] = sha
+    inp = (r.get("provenance") or {}).get("inputs")
+    if isinstance(inp, dict):
+        keys = [k for k in inp if k.startswith("region:")]
+        if len(keys) == 1:
+            inp.pop(keys[0])
+            inp[f"region:{path}:{a}-{b}"] = sha
+
+
+def extend_start(regs, i, a, path, lines):
+    """Move the first line of region i up to a, with the first partition children that start where it did."""
+    r = regs[i]
+    old = r["lines"][0]
+    if a >= old:
+        return
+    for j, c in enumerate(regs):
+        if c.get("parent") == i and c["lines"][0] == old and c["kind"] != "line":
+            extend_start(regs, j, a, path, lines)
+            break
+    r["lines"][0] = a
+    _reshape(r, path, lines)
+
+
+def extend_end(regs, i, b, path, lines):
+    """Move the last line of region i down to b, with the last partition children that end where it did."""
+    r = regs[i]
+    old = r["lines"][1]
+    if b <= old:
+        return
+    kids = [j for j, c in enumerate(regs) if c.get("parent") == i and c["lines"][1] == old and c["kind"] != "line"]
+    if kids:
+        extend_end(regs, kids[-1], b, path, lines)
+    r["lines"][1] = b
+    _reshape(r, path, lines)
+
+
+def _normalize(ctx, runs):
+    """One-line namespaces that only forward-declare types are declarations, not openers."""
+    for r in runs:
+        if r["typ"] == "nsopen" and FWDNS.match(ctx.lines[r["a"] - 1]) and r["a"] == r["b"]:
+            r["typ"] = "decl"
+    return runs
+
+
+def _pre_ok(ctx, it):
+    body = [ctx.lines[i - 1] for i in range(it["a"], it["b"] + 1) if ctx.lines[i - 1].strip() and ctx.kind[i - 1] != "comment"]
+    if it["typ"] == "decl":
+        return bool(body) and all(FWD.match(x) or FWDNS.match(x) for x in body)
+    if it["typ"] == "using":
+        return not any(ALIAS.match(x) for x in body)
+    return True
+
+
+def structure(ctx, regs, runs):
+    """Fold comments, namespace edges and the file preamble into regions (rules 2 to 4).
+
+    regs are the kept written regions (ordered, modified in place when one is extended); runs are the
+    uncovered units. Returns the units that become auto regions."""
+    lines = ctx.lines
+    items = [{"w": i, "a": r["lines"][0], "b": r["lines"][1]} for i, r in enumerate(regs) if r.get("parent") is None]
+    items += _normalize(ctx, runs)
+    items.sort(key=lambda x: (x["a"], x["b"]))
+    k = 0
+    while k < len(items) and "w" not in items[k] and items[k]["typ"] in ("cmt", "inc", "pp", "using", "decl", "nsopen") \
+            and _pre_ok(ctx, items[k]):
+        k += 1
+    while k and items[k - 1]["typ"] in ("nsopen", "cmt"):
+        k -= 1
+    if any(x["typ"] in ("inc", "pp", "using", "decl") for x in items[:k]):
+        items = [{"typ": "preamble", "sym": None, "a": items[0]["a"], "b": items[k - 1]["b"]}] + items[k:]
+    out, pending = [], []
+    for idx, it in enumerate(items):
+        t = it.get("typ")
+        if t == "nsopen":
+            pending.append(it)
+            continue
+        if t == "cmt":
+            prev = out[-1] if out else None
+            nxt = items[idx + 1] if idx + 1 < len(items) else None
+            if prev and not pending and prev["b"] + 1 == it["a"] and (nxt is None or nxt["a"] > it["b"] + 1):
+                prev["b"] = it["b"]
+            else:
+                pending.append(it)
+            continue
+        closer = t == "nsclose" or (t in ("type", "decl") and all(
+            CLOSER.match(lines[i - 1]) for i in range(it["a"], it["b"] + 1) if lines[i - 1].strip()))
+        if closer and out:
+            out[-1]["b"] = max(out[-1]["b"], it["b"])
+            continue
+        if pending:
+            it["a"] = min(it["a"], pending[0]["a"])
+            pending = []
+        out.append(it)
+    if pending:
+        if out:
+            out[-1]["b"] = max(out[-1]["b"], pending[-1]["b"])
+        else:
+            out.append({"typ": "cmt", "sym": None, "a": pending[0]["a"], "b": pending[-1]["b"]})
+    new = []
+    for it in out:
+        if "w" in it:
+            r = regs[it["w"]]
+            if it["a"] < r["lines"][0]:
+                extend_start(regs, it["w"], it["a"], ctx.path, lines)
+            if it["b"] > r["lines"][1]:
+                extend_end(regs, it["w"], it["b"], ctx.path, lines)
+        else:
+            new.append(it)
+    return new
+
+
+def absorb_closers(ctx, merged):
+    """Namespace closers and lone closing braces after a region join it (explicitly, not by the coverage rule)."""
+    lines = ctx.lines
+    n = len(lines)
+    for i in range(1, n + 1):
+        s = lines[i - 1]
+        if not s.strip() or not (CLOSER.match(s) or NSCLOSE.match(s)):
+            continue
+        j = i - 1
+        while j >= 1 and not lines[j - 1].strip():
+            j -= 1
+        if j < 1:
+            continue
+        tops = [x for x, r in enumerate(merged) if r.get("parent") is None]
+        if any(merged[x]["lines"][0] <= i <= merged[x]["lines"][1] for x in tops):
+            continue
+        hit = [x for x in tops if merged[x]["lines"][0] <= j <= merged[x]["lines"][1]]
+        if hit and merged[hit[0]]["lines"][1] == j:
+            extend_end(merged, hit[0], i, ctx.path, lines)
 
 
 def prov(path, a, b, sha, date):
@@ -450,18 +666,25 @@ def run(knowledge, index, repo, write=True, date=None, log=print):
             if e.get("plain"):
                 notes[key.split("@", 1)[0]] = e["plain"]
         new = []
-        for r in runs_for(ctx, unc, cov):
+        rs = runs_for(ctx, unc, cov)
+        for r in rs:
             while r["a"] < r["b"] and not lines[r["b"] - 1].strip():
                 r["b"] -= 1
             while r["a"] < r["b"] and not lines[r["a"] - 1].strip():
                 r["a"] += 1
+        final = structure(ctx, regs, rs)
+        for r in final:
             kind, title, plain = describe(ctx, r, notes, None)
-            block = "\n".join(lines[r["a"] - 1:r["b"]])
-            sha = _h(block)
             new.append({"lines": [r["a"], r["b"]], "kind": "auto", "role": kind, "title": clean(title), "plain": plain,
-                        "math": [], "parent": None, "sha256": sha, "provenance": prov(path, r["a"], r["b"], sha, date)})
+                        "math": [], "parent": None, "sha256": "", "provenance": None})
             kinds[kind] = kinds.get(kind, 0) + 1
         merged = order_regions(regs + new) if (regs or new) else []
+        absorb_closers(ctx, merged)
+        for r in merged:
+            if _is_auto(r) or (r["kind"] == "auto" and r["provenance"] is None):
+                a, b = r["lines"]
+                r["sha256"] = _h("\n".join(lines[a - 1:b]))
+                r["provenance"] = prov(path, a, b, r["sha256"], date)
         after, _ = uncovered(lines, merged)
         after_total += len(after)
         added += len(new)

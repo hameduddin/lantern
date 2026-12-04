@@ -206,8 +206,8 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print):
             math_ok(w, r.get("math"))
             p = r.get("parent")
             if p is None:
-                if k not in ("function", "fgroup", "auto"):
-                    err(w + ": top-level region must be a function or fgroup")
+                if k not in ("function", "fgroup", "auto", "group"):
+                    err(w + ": top-level region must be a function, fgroup, group or auto")
             elif not (isinstance(p, int) and 0 <= p < i):
                 err(w + ": parent must be an earlier index")
                 continue
@@ -236,7 +236,12 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print):
             is_section = k in LV1 and r.get("parent") is not None and regs[r["parent"]]["kind"] == "function"
             # the size rule counts code lines: comment-only lines (such as [IM] tags) do not make a
             # section long enough to need groups
-            code = sum(1 for x in flines[a - 1:b] if not comment_only(x, f))
+            # blank lines, lone closing braces and namespace openers (which fill-regions folds into the
+            # neighbouring region) do not count either
+            code = sum(1 for x in flines[a - 1:b]
+                       if x.strip() and not comment_only(x, f)
+                       and not re.match(r"\s*(inline\s+)?namespace\b.*\{\s*$", x)
+                       and not re.match(r"\s*[})\]]+[\s;,)]*$", x))
             if k == "function" or (is_section and (code > 8 or ks)):
                 pos = a
                 for c in ks:
