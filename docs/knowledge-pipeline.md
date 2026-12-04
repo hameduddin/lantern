@@ -215,6 +215,17 @@ Purpose: when you look at a part of the code, see which verification runs exerci
 
 A section of the page for the project's own documentation (for vesuvius: README, docs/skeleton, docs/math with its PDF, user guides; for Sofia Flow: its manual and decision records), rendered readably, searchable with the rest, and cross-linked both ways: mentions of code, concepts and equations in the documents become links, and each item's lookup shows the documentation passages about it. Stored in the knowledge database like everything else (documents as sources, passages as items). Hook now: none beyond the mentions table and stable item ids.
 
+## Later: project statistics (owner, 2026-12-03; not built)
+
+Numbers about the codebase, from the index and knowledge databases (computed in build-db, stored as a statistics table, so the page only reads them):
+- size: files and lines per language, folder, layer and concept (code, comment and blank lines separately); largest files and functions;
+- symbols: functions, methods, classes, templates, macros; defined vs declared; inline, constexpr or template (header-only) vs out-of-line (non-inlined) functions; public vs internal;
+- relationships: calls, includes, uses; fan-in and fan-out per function and file (most called, most calling); call depth from each entry point; strongly connected components; layer breaks;
+- tests: test cases, assertions where countable, functions reached by at least one test (static, from the call graph);
+- knowledge: coverage (files, symbols and lines with notes), verified vs unverified notes, stale items, equation tags and labels cited;
+- trends between two indexed commits (growth, churn) when both are in the index.
+Where: a Statistics page (reachable from the overview and the Index tab), plus small figures in context: counts in the right pane of each concept, layer, folder and file, and a one-line summary on the overview. Charts follow the page's palette.
+
 ## What must exist now (hooks), so all of the above stays an extension, not a rewrite
 
 Owner decision (2026-12-03): do not build the items above yet; make sure the structure allows them.
