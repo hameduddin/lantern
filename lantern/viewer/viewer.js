@@ -298,6 +298,133 @@
   var OUTLINE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="6" y1="3" x2="6" y2="13" stroke="currentColor"/></svg>';
   // one line, every place shown whole; when they do not fit, the middle places fold into one "..."
   // button whose menu lists them
+  // ------------------------------------------------------------------ colour
+  // A muted categorical set: fill, border and text of each hue (text on fill passes WCAG AA). An item
+  // takes its colour among its siblings in their fixed order, the first child keeping the parent's hue,
+  // and keeps it everywhere: diagram box, outline, crumbs, panel rows, file cards, lookup, page band.
+  // "Colour by layer" gives every box the colour of its structural layer instead. Blue stays the accent.
+  var HUES = [
+    ["#eef4ff", "#5b7bb0", "#24467d"], ["#e6f4f1", "#4c968a", "#1b5a51"], ["#fbf2e2", "#b48a43", "#6b4c12"],
+    ["#f1edfa", "#8370b5", "#463781"], ["#edf5e6", "#6c9850", "#375b20"], ["#fbedf0", "#b56a7b", "#7a3244"],
+    ["#e7f3f8", "#4f8fae", "#1d5874"], ["#f4f3e2", "#969046", "#55501a"]];
+  var HUE_MEMO = {};
+  function colorBy() { return SET.colorBy === "layer" && HAS_LAYERS ? "layer" : "position"; }
+  function layerHue(id) { var i = D.layer_order.indexOf(id); return i < 0 ? 0 : i % HUES.length; }
+  function conceptFiles(id, out) {
+    var c = D.concepts[id];
+    out = out || [];
+    if (!c) return out;
+    c.members.forEach(function (p) { out.push(p); });
+    c.children.forEach(function (k) { conceptFiles(k, out); });
+    return out;
+  }
+  function conceptHue(id) {
+    var c = D.concepts[id];
+    if (!c) return 0;
+    if (colorBy() === "layer") {
+      var n = {}, best = null;
+      conceptFiles(id).forEach(function (p) { var f = FILES[p]; if (f && f.layer) n[f.layer] = (n[f.layer] || 0) + 1; });
+      Object.keys(n).forEach(function (l) { if (best === null || n[l] > n[best]) best = l; });
+      return best === null ? 0 : layerHue(best);
+    }
+    if (!c.parent) { var r = D.roots.indexOf(id); return r < 0 ? 0 : r % HUES.length; }
+    return (conceptHue(c.parent) + Math.max(0, D.concepts[c.parent].children.indexOf(id))) % HUES.length;
+  }
+  function fileHue(p) {
+    var f = FILES[p];
+    if (!f) return 0;
+    if (colorBy() === "layer") return f.layer ? layerHue(f.layer) : 0;
+    var c = f.concept && D.concepts[f.concept];
+    return c ? (conceptHue(f.concept) + Math.max(0, c.members.indexOf(p))) % HUES.length : 0;
+  }
+  function subFolders(d) {
+    var seen = {}, out = [];
+    D.files.forEach(function (f) {
+      var p = d === "." ? f.path : f.path.indexOf(d + "/") === 0 ? f.path.slice(d.length + 1) : null;
+      if (p === null || p.indexOf("/") < 0) return;
+      var s = (d === "." ? "" : d + "/") + p.slice(0, p.indexOf("/"));
+      if (!seen[s]) { seen[s] = 1; out.push(s); }
+    });
+    return out.sort();
+  }
+  function folderHue(d) {
+    if (!d || d === ".") return 0;
+    var par = dirOf(d) || ".";
+    return (folderHue(par) + Math.max(0, subFolders(par).indexOf(d))) % HUES.length;
+  }
+  // the hue of a lookup key (c:, l:, f:, d:, s:), or -1 for things that have none
+  function hueOf(k) {
+    if (!k) return -1;
+    var memo = colorBy() + k;
+    if (memo in HUE_MEMO) return HUE_MEMO[memo];
+    var a = k.slice(k.indexOf(":") + 1), h = -1;
+    if (k === "top") h = 0;
+    else if (/^c:/.test(k)) h = D.concepts[a] ? conceptHue(a) : -1;
+    else if (/^l:/.test(k)) h = D.layers[a] ? layerHue(a) : -1;
+    else if (/^f:/.test(k)) h = FILES[a] ? fileHue(a) : -1;
+    else if (/^d:/.test(k)) h = folderHue(a);
+    else if (/^s:/.test(k)) { var s = D.symbols[a]; h = s && D.files[s.f] ? fileHue(D.files[s.f].path) : -1; }
+    HUE_MEMO[memo] = h;
+    return h;
+  }
+  function huVars(h) { var x = HUES[h]; return "--hf:" + x[0] + ";--hb:" + x[1] + ";--ht:" + x[2]; }
+  function setHue(el, h) {
+    if (!el || h < 0 || !el.setAttribute) return;
+    el.setAttribute("style", (el.getAttribute("style") || "").replace(/--h[fbt]:[^;]*;?/g, "") + huVars(h));
+    if (el.classList) el.classList.add("hu");
+  }
+  function linkKey(a) {
+    var h = a.getAttribute("xlink:href") || a.getAttribute("href") || "";
+    if (h === "#") return "top";
+    var m = /^#(c|l|f|d|s)\/(.+)$/.exec(h);
+    return m ? m[1] + ":" + decodeURIComponent(m[2]) : null;
+  }
+  // colour what a render left behind under root
+  function paint(root) {
+    if (!root || !root.querySelectorAll) return;
+    Array.prototype.forEach.call(root.querySelectorAll("svg g.node"), function (g) {
+      var a = g.querySelector("a"), k = a && linkKey(a), h = hueOf(k);
+      if (h < 0 || g.classList.contains("stub")) return;
+      Array.prototype.forEach.call(g.querySelectorAll("polygon, path, ellipse"), function (s) {
+        if (s.getAttribute("stroke-dasharray")) return;
+        s.setAttribute("fill", HUES[h][0]);
+        s.setAttribute("stroke", HUES[h][1]);
+      });
+    });
+    // rows of lists: a dot in the item's colour before the link that starts the row
+    Array.prototype.forEach.call(root.querySelectorAll("li > a:first-child, summary > a:first-child, .lkul a.lkl, .cr"), function (a) {
+      if (a.closest && a.closest("svg")) return;
+      var k = a.classList.contains("cur") ? routeKey() : linkKey(a);
+      if (!k || (k === "top" && !a.classList.contains("cr")) || /^s:/.test(k) && !a.classList.contains("cr")) return;
+      setHue(a, hueOf(k));
+    });
+  }
+  // the band of a page head, the cards of a file grid
+  function paintView() {
+    var v = $("view");
+    if (!v || !v.querySelector) return;
+    paint(v);
+    var k = routeKey(), h = hueOf(k);
+    var vh = v.querySelector(".vh");
+    if (vh && h >= 0) { setHue(vh, h); vh.classList.add("band"); }
+    var tiles = v.querySelectorAll(".tiles a.tile");
+    if (tiles.length) {
+      var acc = tiles.length >= 2 && tiles.length <= 8;
+      Array.prototype.forEach.call(tiles, function (t) {
+        if (h >= 0) t.style.borderColor = HUES[h][1];
+        var th = hueOf(linkKey(t));
+        if (acc && th >= 0) { t.style.boxShadow = "inset 4px 0 0 " + HUES[th][1]; t.classList.add("acc"); }
+      });
+    }
+  }
+  function setColorBy(m) {
+    SET.colorBy = m === "layer" ? "layer" : "position";
+    savePrefs();
+    HUE_MEMO = {};
+    buildOutline();
+    render();
+  }
+
   var CRUMBS = null;
   function crumbPath(c, k) {
     // k: how many places after the first are folded
@@ -1389,6 +1516,10 @@
       "<h3>Keys</h3><p><kbd>Esc</kbd> goes up one level, <kbd>/</kbd> jumps to search, <kbd>O</kbd> shows or hides the outline, <kbd>]</kbd> shows or hides this pane, <kbd>A</kbd> shows or hides the notes. The browser's Back and Forward work.</p>" +
       "<h3>Math</h3><p>Equations come from the notes that state the math the code implements; <i>open in the PDF</i> jumps to an equation in the notes.</p>" +
       '<p>Explanations marked <span class="stale">may be out of date</span> were written for an older version of the code.</p>' +
+      (HAS_LAYERS ? '<h3>Colours</h3><p class="small">Colour by: <span class="seg" role="group">' +
+        '<button type="button" data-colorby="position" aria-pressed="' + (colorBy() === "position") + '">position</button>' +
+        '<button type="button" data-colorby="layer" aria-pressed="' + (colorBy() === "layer") + '">layer</button></span> ' +
+        "Position: each box takes its colour among its siblings, the first keeping its parent's colour. Layer: each box takes the colour of its layer in Architecture.</p>" : "") +
       "<h3>Interaction log</h3><p class=\"small\">" + (SET.log ? "On" : "Off") + ": page events (views, searches, zooms) are kept in this browser only, for later analysis. " +
       '<a href="#" data-log="export">Export it</a> &middot; <a href="#" data-log="toggle">' + (SET.log ? "Switch it off" : "Switch it on") + "</a></p>" +
       commitInfo() + (w.length ? "<h3>Build notes (" + w.length + ')</h3><ul class="plain warns">' + w.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul>" : "");
@@ -1498,7 +1629,7 @@
     return Object.keys(by).map(function (k) { return { text: k + (by[k] > 1 ? " " + by[k] : ""), title: "facts of kind " + k + " about " + id }; });
   });
   window.Lantern = { registerTab: registerTab, registerAction: registerAction, registerBadge: registerBadge, factsFor: factsFor, id: tid };
-  function setPanel(href, html) { $("panel").innerHTML = extTop(href) + html + extBottom(href); eqFit($("panel")); }
+  function setPanel(href, html) { $("panel").innerHTML = extTop(href) + html + extBottom(href); eqFit($("panel")); paint($("panel")); }
 
 
   // ------------------------------------------------------------------ text in the diagram boxes
@@ -2102,6 +2233,12 @@
       if (n && n.href && n.href.charAt(0) === "#") { e.preventDefault(); cvDive(n); }
     });
     cvFitNow();
+    // a web font that arrives late changes the text metrics: fit the names again then
+    try {
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () {
+        if (CV && CV.view === view && !CV.anim) { CV.nodes.forEach(function (n) { n.cw = -1; }); cvLabels(); }
+      });
+    } catch (e) { /* no font loading API */ }
     // the box we came from, outlined; it is the selection the sheet keeps clear of
     var prev = lastHash, from = null;
     if (prev) {
@@ -2741,6 +2878,8 @@
         (keyHref(pin) ? '<button type="button" data-lkb="gopin">Go to</button>' : "") + '</div><div class="lk">' + lkView(pin) + "</div></div>" : "") +
       '<div class="lkcol lkmaincol"><div class="lk" data-k="' + esc(cur) + '">' + lkView(cur) + "</div></div></div>";
     p.innerHTML = bar + body;
+    paint(p);
+    Array.prototype.forEach.call(p.querySelectorAll(".lk[data-k] .lkhd"), function (x) { setHue(x, hueOf(lkCur())); });
     lkPlace(p);
     eqFit(p);
   }
@@ -2967,6 +3106,9 @@
     var prev = lastHash;
     lastHash = location.hash || "#";
     afterRender(prev);
+    paintView();
+    paint($("crumbs"));
+    paint($("outline"));
     var sb = $("sheet-btn");
     if (sb && sb.setAttribute) sb.setAttribute("aria-pressed", LK.open && lkCur() === routeKey() ? "true" : "false");
     logEv("view", location.hash || "#", { level: levelName(r) });
@@ -3173,6 +3315,8 @@
         logEv("copy-path", txt);
         return;
       }
+      var cb = t.closest("[data-colorby]");
+      if (cb) { e.preventDefault(); setColorBy(cb.getAttribute("data-colorby")); if (!isCanvas() && $("panel").querySelector(".seg")) $("panel").innerHTML = helpPanel(); return; }
       var rh = t.closest("[data-rawhl]");
       if (rh) { e.preventDefault(); SET.rawhl = SET.rawhl === false; savePrefs(); logEv("toggle", "raw-colours", { on: SET.rawhl }); render(); return; }
       var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit]");

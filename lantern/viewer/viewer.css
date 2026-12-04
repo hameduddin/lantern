@@ -489,3 +489,22 @@ p.loc:hover .copyp, .copyp:focus-visible { opacity: 1; }
 .codebar .tgl[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
 p.hint.cvup { margin: 2px 0 6px; }
 #view.codemode.compact > p.cvup { display: none; }
+
+/* colour: each item's hue (--hf fill, --hb border, --ht text) follows it everywhere */
+a.hu::before, .cr.hu::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--hb);
+  margin-right: 6px; vertical-align: 1px; flex: none; }
+#outline a.hu::before { width: 7px; height: 7px; margin-right: 6px; }
+#outline li.file a.hu::before { border-radius: 2px; width: 6px; height: 6px; opacity: .8; }
+#outline a.cur.hu::before { box-shadow: 0 0 0 1.5px #fff; }
+.cr.cur.hu { background: var(--hf); border: 1px solid var(--hb); color: var(--ht); border-radius: 12px; padding: 1px 10px 1px 8px; }
+.vh.band { background: var(--hf); border-left: 5px solid var(--hb); border-radius: var(--r-sm); padding: 8px 12px; margin-bottom: 6px; }
+.vh.band h1 { color: var(--ht); }
+.cvhead .vh.band { margin-bottom: 4px; }
+.lkhd.hu { border-left: 4px solid var(--hb); padding-left: 8px; }
+.tiles a.tile.acc { padding-left: 18px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; vertical-align: middle; }
+.seg button { border: 0; background: var(--surface); color: var(--text-2); padding: 2px 10px; cursor: pointer; font-size: var(--fs-meta); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+#outline summary a.hu, #outline li.file a.hu { display: inline-flex; align-items: baseline; }
+#outline summary a.hu::before, #outline li.file a.hu::before { transform: translateY(-1px); }
