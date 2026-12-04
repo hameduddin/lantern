@@ -23,8 +23,19 @@ knowledge database               -> render                 -> one self-contained
 
 ## Inputs
 
-The codebase, documentation and help files (README, docs/, run-file key tables), the index
-database, the companion math notes (docs/math, anchors.tsv), and the existing knowledge files.
+Sources (versioned in the project repo):
+- the codebase; documentation and help files (README, docs/, run-file key tables);
+- the companion math notes (docs/math/*.tex, macros.tex, anchors.tsv);
+- the SymPy check scripts (docs/math/sympy), indexed like code: which labels each check covers,
+  and their text for display;
+- the test suite (which tests exist, what they call);
+- the existing knowledge files.
+
+Facts produced by deterministic scripts (regenerated, not versioned):
+- the index database; SymPy results per label; test coverage per function and line; micro test
+  outputs; the [IM] tag table (check_tags.py, trace_table.py).
+
+Per user, local only: the interaction log.
 
 ## Scripts (deterministic, no LLM)
 
