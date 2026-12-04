@@ -1,0 +1,179 @@
+{
+ "concepts": [
+  {
+   "id": "inputs",
+   "title": "What you give it",
+   "plain": "Nothing: the shapes are fixed in the program.",
+   "parent": null,
+   "order": 1,
+   "members": ["README.md"],
+   "analogy": "An empty order form.",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "system",
+   "title": "The sample program",
+   "plain": "Builds a circle and prints the total area.",
+   "parent": null,
+   "order": 2,
+   "members": [],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "outputs",
+   "title": "What you get back",
+   "plain": "Two numbers on the screen.",
+   "parent": null,
+   "order": 3,
+   "members": [],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "geometry",
+   "title": "Shapes and areas",
+   "plain": "The shape types and the area formulas.",
+   "parent": "system",
+   "order": 2,
+   "members": [],
+   "math": ["geometry.shape:area"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "geometry.types",
+   "title": "Shape types",
+   "plain": "The declarations of the shapes.",
+   "parent": "geometry",
+   "order": 1,
+   "members": ["include/geo/shape.hpp"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "geometry.area",
+   "title": "Area formulas",
+   "plain": "How each area is computed.",
+   "parent": "geometry",
+   "order": 2,
+   "members": ["src/shape.cpp"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "app",
+   "title": "The program",
+   "plain": "The main function.",
+   "parent": "system",
+   "order": 1,
+   "members": ["src/main.cpp"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  }
+ ],
+ "flows": [
+  {
+   "from": "inputs",
+   "to": "system",
+   "label": "nothing yet",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "from": "system",
+   "to": "outputs",
+   "label": "the total area",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "from": "app",
+   "to": "geometry",
+   "label": "a list of shapes",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  }
+ ]
+}

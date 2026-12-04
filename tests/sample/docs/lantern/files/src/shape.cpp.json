@@ -1,0 +1,118 @@
+{
+ "path": "src/shape.cpp",
+ "note": {
+  "plain": "The area of a circle and the sum over shapes.",
+  "provenance": {
+   "generated_by": {
+    "model": "hand-written",
+    "prompt": "content",
+    "version": "1",
+    "date": "2026-12-03"
+   },
+   "inputs": {},
+   "reviewed": null
+  }
+ },
+ "symbols": {
+  "geo::total_area": {
+   "plain": "Adds up the areas of all shapes.",
+   "math": ["geometry.shape:area"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  }
+ },
+ "regions": [
+  {
+   "lines": [9, 15],
+   "kind": "function",
+   "title": "Sum the areas",
+   "plain": "Adds up the area of every shape with [[geo::total_area]].",
+   "math": [],
+   "parent": null,
+   "sha256": "9de10d2ab7d88fceb6ad0d17760742d6fc049a2f7f26fa9133597b00c4abca92",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "regions",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {
+     "region:src/shape.cpp:9-15": "9de10d2ab7d88fceb6ad0d17760742d6fc049a2f7f26fa9133597b00c4abca92"
+    },
+    "reviewed": null
+   }
+  },
+  {
+   "lines": [9, 10],
+   "kind": "section",
+   "title": "Start the sum",
+   "plain": "Starts the running sum at zero.",
+   "math": [],
+   "parent": 0,
+   "sha256": "163201ce01d298dd4e9f8b62c942dacc5d8abdb44ebcbc2e98453c863f58e4e4",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "regions",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {
+     "region:src/shape.cpp:9-10": "163201ce01d298dd4e9f8b62c942dacc5d8abdb44ebcbc2e98453c863f58e4e4"
+    },
+    "reviewed": null
+   }
+  },
+  {
+   "lines": [11, 13],
+   "kind": "loop",
+   "title": "Add each shape",
+   "plain": "Adds the area of each shape in turn.",
+   "math": [],
+   "parent": 0,
+   "sha256": "073c87319355d156658f1144485d5872355b4e61544c318f5256a7632cf7c615",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "regions",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {
+     "region:src/shape.cpp:11-13": "073c87319355d156658f1144485d5872355b4e61544c318f5256a7632cf7c615"
+    },
+    "reviewed": null
+   }
+  },
+  {
+   "lines": [14, 15],
+   "kind": "section",
+   "title": "Return the total",
+   "plain": "Returns the sum through `twice`, halved again.",
+   "math": [],
+   "parent": 0,
+   "sha256": "a06265915d7c563077dbf5dbdb4a9c119642d3d18c745ea3f9e228bbf3a6aacf",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "regions",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {
+     "region:src/shape.cpp:14-15": "a06265915d7c563077dbf5dbdb4a9c119642d3d18c745ea3f9e228bbf3a6aacf"
+    },
+    "reviewed": null
+   }
+  }
+ ]
+}

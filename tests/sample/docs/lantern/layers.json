@@ -1,0 +1,94 @@
+{
+ "layers": [
+  {
+   "id": "program",
+   "title": "The program",
+   "order": 0,
+   "plain": "The main function.",
+   "members": ["src/main.cpp"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "layers",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "types",
+   "title": "Shape types",
+   "order": 1,
+   "plain": "The declarations of the shapes.",
+   "members": ["include/geo/shape.hpp"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "layers",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "formulas",
+   "title": "Area formulas",
+   "order": 2,
+   "plain": "The area formulas. They use the shape types above them, which is a layer break on purpose.",
+   "members": ["src/shape.cpp"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "layers",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "external",
+   "title": "Outside libraries",
+   "order": 3,
+   "plain": "The C and C++ standard libraries.",
+   "members": [],
+   "external": {
+    "C library": ["cstdio"],
+    "Containers": ["vector"]
+   },
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "layers",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  },
+  {
+   "id": "docs",
+   "title": "Documents",
+   "order": 4,
+   "side": true,
+   "plain": "The README.",
+   "members": ["README.md"],
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "layers",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {},
+    "reviewed": null
+   }
+  }
+ ]
+}

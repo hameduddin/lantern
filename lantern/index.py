@@ -9,8 +9,9 @@ import subprocess
 import time
 
 from lantern import backends, plugins
-from lantern.config import load_config
-from lantern.model import RelRec
+from lantern.backends import python_backend
+from lantern.config import CXX, load_config
+from lantern.model import IndexData, RelRec
 
 SCHEMA = os.path.join(os.path.dirname(__file__), "schema.sql")
 
@@ -61,10 +62,17 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
     plugin = plugins.load(cfg.plugin, repo, os.path.dirname(cfg.source) if cfg.source else None)
     files = collect_files(repo, cfg)
     log(f"{len(files)} files to store")
-    backend = backends.choose(cfg, log)
-    log(f"indexer: {backend.name}")
     t0 = time.time()
-    data = backend.run(repo, cfg, files, log)
+    data = None
+    if any(lang in CXX for lang in cfg.languages):
+        backend = backends.choose(cfg, log)
+        log(f"indexer: {backend.name}")
+        data = backend.run(repo, cfg, [p for p in files if cfg.language_of(p) in CXX], log)
+    if "python" in cfg.languages:
+        py = python_backend.run(repo, cfg, [p for p in files if cfg.language_of(p) == "python"], log)
+        data = py if data is None else merge(data, py)
+    if data is None:
+        data = IndexData(indexer="none")
     for w in data.warnings[:20]:
         log("warning: " + w)
     if len(data.warnings) > 20:
@@ -101,6 +109,18 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
     log(f"commit {head or '(no git)'}" + (f", {dirty} files differ from it" if dirty else ""))
     log("loaded: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + f" in {time.time() - t0:.0f}s")
     return counts
+
+
+def merge(a, b):
+    """One IndexData from two backends (C++ and Python): their keys never collide."""
+    a.indexer = f"{a.indexer} + {b.indexer}"
+    a.symbols.update(b.symbols)
+    a.occurrences |= b.occurrences
+    a.relationships |= b.relationships
+    a.paths |= b.paths
+    a.warnings += b.warnings
+    a.statements.update(b.statements)
+    return a
 
 
 def load(db, commit_id, repo, cfg, plugin, files, blobs, data):

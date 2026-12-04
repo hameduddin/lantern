@@ -1,8 +1,8 @@
 """'lantern build': write one self-contained HTML file that explains a code base by levels.
 
-Inputs: a Lantern database (lantern index), a content file with the conceptual layers and the plain
-explanations (README, "content.json"), and optionally a directory of LaTeX notes whose equation
-labels the code cites as [IM label]. Output: one HTML file with inline CSS, JS and SVG.
+Input: a knowledge database (lantern build-db), which holds the index, the conceptual layers and
+plain explanations (the knowledge files), and the LaTeX notes whose equation labels the code cites
+as [IM label]. Nothing else is read. Output: one HTML file with inline CSS, JS and SVG.
 
 Diagrams are laid out here with Graphviz 'dot'; equations are rendered here with latex and
 dvisvgm. Either tool may be missing: the page then lists nodes and links instead of drawing them,
@@ -38,7 +38,7 @@ def sha256_text(s):
 
 
 # ---------------------------------------------------------------------------------------------
-# content.json: the conceptual layers
+# the knowledge: conceptual layers (read from the knowledge database)
 
 
 class Content:
@@ -86,7 +86,7 @@ class Content:
             host = "system" if "system" in self.concepts else (self.roots[0] if len(self.roots) == 1 else None)
             self.concepts[UNPLACED] = {
                 "id": UNPLACED, "title": "Not placed yet", "analogy": "", "parent": host, "order": 10 ** 6,
-                "plain": "Indexed files that content.json does not place in any concept yet.",
+                "plain": "Indexed files that the knowledge files do not place in any concept yet.",
                 "members": unplaced, "math": [], "children": []}
             if host is None:
                 self.roots.append(UNPLACED)
@@ -109,7 +109,7 @@ class Content:
         self.files = data.get("files") or {}
         self.symbols = data.get("symbols") or {}
         self.regions = data.get("regions") or {}
-        # facts about targets by stable id (content.json "facts": [{target, kind, payload}]); the page
+        # facts about targets by stable id ("facts": [{target, kind, payload}]); the page
         # shows them as badges; nothing produces them yet
         self.facts = defaultdict(list)
         for x in data.get("facts") or []:
@@ -144,7 +144,7 @@ class Content:
         if left:
             warn(f"{len(left)} indexed files are in no layer; they go to 'Not in a layer yet'")
             self.layers[UNLAYERED] = {
-                "id": UNLAYERED, "title": "Not in a layer yet", "plain": "Indexed files that content.json does "
+                "id": UNLAYERED, "title": "Not in a layer yet", "plain": "Indexed files that the knowledge files do "
                 "not place in any layer yet.", "analogy": "", "order": 10 ** 6, "side": True,
                 "members": left, "external": {}}
             for p in left:
@@ -348,18 +348,10 @@ def _subst_refs(body, aux):
     return re.sub(r"\\ref\{([^}]+)\}", lambda m: aux.get(m.group(1), {}).get("number", "?"), body)
 
 
-def build_math(math_dir, labels, pdf, cache_dir, texbin, log, render=True):
-    """Records for the labels the page uses: the rendered SVG (a data URI) or the LaTeX text."""
-    tex = read_tex(math_dir)
-    aux = {}
-    for n in sorted(os.listdir(math_dir)):
-        if n.endswith(".aux"):
-            aux.update(read_aux(os.path.join(math_dir, n)))
-    macros = ""
-    mp = os.path.join(math_dir, "macros.tex")
-    if os.path.exists(mp):
-        with open(mp, encoding="utf-8") as f:
-            macros = f.read()
+def build_math(math, labels, cache_dir, texbin, log, render=True):
+    """Records for the labels the page uses: the rendered SVG (a data URI) or the LaTeX text.
+    math: the notes as read from the knowledge database (kdb.read_math)."""
+    tex, aux, macros = math["tex"], math["aux"], math["macros"]
 
     def resolve(lab):
         # a check of one part of an equation adds a suffix after a dot: physics.x:div_stress.x
@@ -389,8 +381,7 @@ def build_math(math_dir, labels, pdf, cache_dir, texbin, log, render=True):
             w, h = _svg_size(svg)
             eqs[lab]["img"] = "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode()
             eqs[lab]["w"], eqs[lab]["h"] = w, h
-    pdf_url = "file://" + os.path.abspath(pdf) if pdf and os.path.exists(pdf) else ""
-    return eqs, pdf_url
+    return eqs
 
 
 # ---------------------------------------------------------------------------------------------
@@ -553,7 +544,7 @@ def _safe(s):
 
 
 def _symbol_hashes(s, lines):
-    """Hashes a content.json sha256 for a symbol may hold: the index's code_hash (the extent text),
+    """Hashes a symbol note's sha256 may hold: the index's code_hash (the extent text),
     or its full source lines, with or without the final newline."""
     out = {s["code_hash"]} if s["code_hash"] else set()
     if s["start_line"] and s["end_line"]:
@@ -1068,7 +1059,7 @@ class Builder:
                 "codelinks": sum(1 for e in edges if e.get("codelink"))}
 
     def sym_content(self, s):
-        """The content.json entry for a symbol: keyed 'qualified name@file' or 'qualified name'
+        """The symbol note for a symbol: keyed 'qualified name@file' or 'qualified name'
         (then its 'file', when given, must be the symbol's file unless no symbol of that name lives there)."""
         path = self.file_by_id[s["file_id"]]["path"]
         e = self.C.symbols.get(f"{s['qualified_name']}@{path}")
@@ -1142,31 +1133,48 @@ class Builder:
 # ---------------------------------------------------------------------------------------------
 
 
-def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None, cache_dir=None,
-          dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print):
-    """Write the page to out_path and return the data embedded in it. dot=False skips the diagrams
-    (lists instead); render_math=False shows every equation as its LaTeX source."""
+def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print):
+    """Write the page for a knowledge database to out_path and return the data embedded in it.
+    dot=False skips the diagrams (lists instead); render_math=False shows every equation as its
+    LaTeX source."""
+    if cache_dir is None:
+        cache_dir = os.path.join(os.path.dirname(os.path.abspath(out_path)), ".lantern-cache", "math")
+    data = page_data(db_path, cache_dir=cache_dir, dot=dot, texbin=texbin, render_math=render_math, log=log)
+    page = render_page(data)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(page)
+    log(f"wrote {out_path} ({len(page) / 1e6:.1f} MB): {len(data['concepts'])} concepts, {len(data['layers'])} layers, "
+        f"{len(data['layer_breaks'])} layer breaks, {len(data['files'])} files, {len(data['views'])} views, "
+        f"{sum(1 for e in data['math'].values() if e.get('img'))} of {len(data['math'])} equations rendered")
+    return data
+
+
+def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print):
+    """The data the page embeds, read from the knowledge database only."""
+    from lantern import kdb
+
     warnings = []
 
     def warn(msg):
         warnings.append(msg)
         log("warning: " + msg)
 
-    st = Store(db_path, commit)
-    with open(content_path, encoding="utf-8") as f:
-        raw = json.load(f)
+    st = Store(db_path)
+    try:
+        raw = kdb.read_content(st.db())
+    except sqlite3.OperationalError:
+        raise SystemExit(f"{db_path} is not a knowledge database: run lantern build-db first")
+    M = kdb.read_math(st.db())
+    stored = kdb.read_extra(st.db())
     root = st.commit["root"]
     paths = {r["path"] for r in st.q("SELECT path FROM files WHERE commit_id=?", st.cid)}
     C = Content(raw, paths, warn)
-    # members that are not indexed (README.md, scripts in other languages): shown as text from the working copy
+    # members that are not indexed (README.md, scripts in other languages): their text as build-db read it
     extra = {}
     for p in sorted(set(C.file_concept) | set(C.file_layer)):
         if p not in paths:
-            try:
-                with open(os.path.join(root, p), encoding="utf-8", errors="replace", newline="") as fh:
-                    extra[p] = fh.read()
-            except OSError:
-                extra[p] = None
+            extra[p] = stored.get(p)
+            if extra[p] is None:
                 warn(f"{p} is a concept or layer member but is neither indexed nor readable under {root}")
     B = Builder(st, C, extra)
 
@@ -1206,7 +1214,7 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
     labels = set()
     for c in C.concepts.values():
         labels.update(c["math"])
-    anchors = read_anchors(os.path.join(math_dir, "anchors.tsv")) if math_dir else []
+    anchors = M["anchors"]
     anchor_by_file, anchor_by_sym = defaultdict(list), defaultdict(list)
     for a in anchors:
         labels.add(a["label"])
@@ -1256,7 +1264,7 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
         sym_out[s["id"]] = rec
     unused = [k for k in C.symbols if k not in used]
     if unused:
-        warn(f"{len(unused)} symbols in content.json match nothing in the index, e.g. {unused[:3]}")
+        warn(f"{len(unused)} symbol notes match nothing in the index, e.g. {unused[:3]}")
 
     occ = defaultdict(list)
     for r in st.db().execute("SELECT file_id, start_line, start_col, end_col, symbol_id, role FROM occurrences "
@@ -1265,7 +1273,7 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
         occ[r[0]].append([r[1], r[2], r[3], r[4], r[5][0]])
 
     def regions_of(path, text):
-        """The written regions of one file (content.json "regions"): line ranges with a kind, a title
+        """The written regions of one file: line ranges with a kind, a title
         and plain text, nested by "parent"; a range whose sha256 no longer matches is marked stale."""
         out = []
         raw = C.regions.get(path) or []
@@ -1327,12 +1335,8 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
             rec["stale"] = 1
         files_out.append(rec)
 
-    if math_dir and pdf is None:
-        cand = os.path.join(math_dir, "implemented_math.pdf")
-        pdf = cand if os.path.exists(cand) else None
-    if cache_dir is None:
-        cache_dir = os.path.join(os.path.dirname(os.path.abspath(out_path)), ".lantern-cache", "math")
-    eqs, pdf_url = build_math(math_dir, labels, pdf, cache_dir, texbin, log, render_math) if math_dir else ({}, "")
+    eqs = build_math(M, labels, cache_dir, texbin, log, render_math) if M["present"] else {}
+    pdf_url = M["pdf_url"]
     missing = [k for k, e in eqs.items() if e.get("missing")]
     if missing:
         warn(f"{len(missing)} math labels are not in the notes, e.g. {missing[:3]}")
@@ -1376,12 +1380,7 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
         "ext_use": {p: u for p, u in getattr(B, "ext_use", {}).items()},
         "xref": xref, "mentions": mentions, "facts": dict(C.facts),
     }
-    page = render_page(data)
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(page)
-    log(f"wrote {out_path} ({len(page) / 1e6:.1f} MB): {len(C.concepts)} concepts, {len(C.layers)} layers, "
-        f"{len(getattr(B, 'breaks', []))} layer breaks, {len(files_out)} files, "
-        f"{len(views)} views, {sum(1 for e in eqs.values() if e.get('img'))} of {len(eqs)} equations rendered")
+    st.close()
     return data
 
 
@@ -1465,7 +1464,7 @@ def resolve_refs(C, B, sym_out, files_out, eqs, warn):
             if link and link != src and src not in mentions[link]:
                 mentions[link].append(src)
     if missing:
-        warn(f"{len(missing)} [[references]] in content.json resolve to nothing and show as text, e.g. {sorted(missing)[:3]}")
+        warn(f"{len(missing)} [[references]] in the knowledge resolve to nothing and show as text, e.g. {sorted(missing)[:3]}")
     return xref, dict(mentions)
 
 

@@ -16,9 +16,14 @@ import urllib.request
 
 from lantern import globs
 from lantern.backends import libclang_backend, scip_backend
+from lantern import knowledge as K
+from lantern.backends import python_backend
 from lantern.build import Builder, build
+from lantern.check import check
 from lantern.config import load_config
 from lantern.index import run_index
+from lantern.kdb import build_db
+from lantern.reanchor import reanchor
 from lantern.server import Store, dispatch, make_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -62,6 +67,9 @@ class SampleIndex(unittest.TestCase):
         cls.counts = run_index(cls.repo, None, cls.db_path, log=cls.log.append)
         cls.db = sqlite3.connect(cls.db_path)
         cls.db.row_factory = sqlite3.Row
+        cls.knowledge = os.path.join(cls.repo, "docs", "lantern")
+        cls.kdb_path = os.path.join(cls.tmp, "sample.lantern.sqlite")
+        cls.kcounts = build_db(cls.db_path, cls.knowledge, cls.kdb_path, math_dir=SAMPLE_MATH, log=lambda m: None)
 
     @classmethod
     def tearDownClass(cls):
@@ -221,8 +229,7 @@ class SampleIndex(unittest.TestCase):
     def build_page(self, name, **kw):
         out = os.path.join(self.tmp, name)
         log = []
-        data = build(self.db_path, os.path.join(self.repo, "content.json"), out, math_dir=SAMPLE_MATH,
-                     cache_dir=os.path.join(self.tmp, "cache"), log=log.append, **kw)
+        data = build(self.kdb_path, out, cache_dir=os.path.join(self.tmp, "cache"), log=log.append, **kw)
         with open(out, encoding="utf-8") as f:
             html = f.read()
         return data, html, out, log
@@ -305,9 +312,103 @@ class SampleIndex(unittest.TestCase):
         self.assertIn("undefinedmacro", broken["tex"])
         # cached: a second build renders nothing
         log2 = []
-        build(self.db_path, os.path.join(self.repo, "content.json"), os.path.join(self.tmp, "again.html"),
-              math_dir=SAMPLE_MATH, cache_dir=os.path.join(self.tmp, "cache"), dot=DOT, texbin=TEXBIN, log=log2.append)
+        build(self.kdb_path, os.path.join(self.tmp, "again.html"), cache_dir=os.path.join(self.tmp, "cache"),
+              dot=DOT, texbin=TEXBIN, log=log2.append)
         self.assertFalse(any("rendering" in m for m in log2))
+
+    # ------------------------------------------------------------------------------------------
+    # knowledge files and the knowledge database
+
+    def test_knowledge_roundtrip(self):
+        parts = K.read_dir(self.knowledge)
+        content = K.join(parts)
+        self.assertEqual(K.join(K.split(content)), content)
+        self.assertEqual(set(parts), {"project.json", "concepts.json", "layers.json",
+                                      "files/src/main.cpp.json", "files/src/shape.cpp.json"})
+        self.assertEqual(content["symbols"]["geo::total_area"]["file"], "src/shape.cpp")  # implied by its file
+        for kind, target, item in K.items(content):
+            self.assertIn("reviewed", item[K.PROV], target)
+            self.assertTrue(item[K.PROV]["generated_by"]["model"], target)
+
+    def test_knowledge_db(self):
+        k = sqlite3.connect(self.kdb_path)
+        one = lambda sql, *a: k.execute(sql, a).fetchone()
+        # the index tables come along, one commit, the plugin's facts renamed
+        self.assertEqual(one("SELECT COUNT(*) FROM symbols")[0], self.counts["symbols"])
+        self.assertEqual(one("SELECT COUNT(*) FROM commits")[0], 1)
+        self.assertGreater(one("SELECT COUNT(*) FROM plugin_facts")[0], 0)
+        self.assertEqual(one("SELECT COUNT(*) FROM facts WHERE source != 'knowledge'")[0],
+                         one("SELECT COUNT(*) FROM plugin_facts")[0])
+        self.assertEqual(one("SELECT COUNT(*) FROM concepts")[0], 7)
+        self.assertEqual(one("SELECT path FROM concept_members WHERE concept_id='geometry.area'")[0], "src/shape.cpp")
+        self.assertEqual(one("SELECT COUNT(*) FROM regions WHERE path='src/shape.cpp'")[0], 4)
+        self.assertEqual(one("SELECT text IS NOT NULL FROM extra_files WHERE path='README.md'")[0], 1)
+        # provenance on every item; none reviewed
+        self.assertEqual(one("SELECT COUNT(*) FROM provenance")[0], 24)
+        self.assertEqual(one("SELECT COUNT(*) FROM unreviewed_items")[0], 24)
+        # views: main.cpp's note and main's note are stale (sample written that way); regions are not
+        stale = {r[0] for r in k.execute("SELECT target FROM stale_items")}
+        self.assertIn("file:src/main.cpp", stale)
+        self.assertIn("symbol:main@src/main.cpp", stale)
+        self.assertFalse(any(t.startswith("region:") for t in stale))
+        nofn = {r[0] for r in k.execute("SELECT qualified_name FROM functions_without_regions")}
+        self.assertIn("geo::Circle::area", nofn)
+        self.assertNotIn("geo::total_area", nofn)
+        # links: the [[reference]] and the backticked name in the regions resolve to stable ids
+        links = {(r[1], r[2], r[3]) for r in k.execute("SELECT * FROM links")}
+        self.assertIn(("geo::total_area", "symbol:geo::total_area@src/shape.cpp", "ref"), links)
+        self.assertIn(("twice", "symbol:geo::twice@include/geo/shape.hpp", "auto"), links)
+        self.assertEqual(one("SELECT COUNT(*) FROM unresolved_links")[0], 0)
+        # math: labels from the .tex, numbers from the .aux, [IM] tags from the code
+        self.assertEqual(one("SELECT kind FROM math_labels WHERE label='geometry.shape:area'")[0], "equation")
+        self.assertEqual(one("SELECT number FROM math_aux WHERE label='geometry.shape:area'")[0], "1")
+        self.assertEqual(one("SELECT path FROM im_tags WHERE label='geometry.shape:area'")[0], "src/shape.cpp")
+        # full-text search over notes, regions, math and code
+        hits = {r[0] for r in k.execute("SELECT target FROM search WHERE search MATCH 'running'")}
+        self.assertIn("region:src/shape.cpp:9-10", hits)
+        hits = {r[0] for r in k.execute("SELECT target FROM search WHERE search MATCH 'GEO_SCALE'")}
+        self.assertIn("file:src/shape.cpp", hits)
+        k.close()
+
+    def test_check(self):
+        out = []
+        errors = check(self.knowledge, self.db_path, self.repo, SAMPLE_MATH, log=out.append)
+        # the sample's stale notes are reported; nothing else is wrong
+        self.assertTrue(errors)
+        self.assertTrue(all("sha256 does not match" in e or "incomplete" in e for e in errors), errors)
+
+    def test_reanchor(self):
+        tmp = tempfile.mkdtemp(prefix="lantern-reanchor-")
+        try:
+            repo = os.path.join(tmp, "sample")
+            shutil.copytree(self.repo, repo)
+            path = os.path.join(repo, "src", "shape.cpp")
+            with open(path) as f:
+                lines = f.read().split("\n")
+            # a tag above the function and one inside the loop: everything below moves
+            lines.insert(10, "        // [IM geometry.shape:area]")
+            lines.insert(7, "// [IM geometry.shape]")
+            with open(path, "w") as f:
+                f.write("\n".join(lines))
+            git(repo, "commit", "-q", "-am", "tags")
+            kdir = os.path.join(repo, "docs", "lantern")
+            out = []
+            rep = reanchor(kdir, repo, write=True, log=out.append, today="2026-12-04")
+            self.assertEqual(rep["failed"], [])
+            # the start section and the return move as they are; the function and the loop take the tag in
+            self.assertEqual((rep["exact"], rep["comments"]), (2, 2))
+            regs = K.load(kdir)["regions"]["src/shape.cpp"]
+            self.assertEqual([r["lines"] for r in regs], [[10, 17], [10, 11], [12, 15], [16, 17]])
+            self.assertEqual(regs[2]["provenance"]["reanchored"]["from"], [11, 13])
+            self.assertEqual(regs[2]["provenance"]["reanchored"]["method"], "comments")
+            # the moved regions pass the checks (hashes, partition)
+            db = os.path.join(tmp, "i.sqlite")
+            run_index(repo, None, db, log=lambda m: None)
+            errs = []
+            check(kdir, db, repo, SAMPLE_MATH, log=errs.append)
+            self.assertFalse([e for e in errs if e.startswith("ERROR regions")], errs)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_reindex_replaces_commit(self):
         db2 = os.path.join(self.tmp, "again.sqlite")
@@ -343,6 +444,43 @@ def _field(num, value):
 
 def _packed(num, ints):
     return _field(num, b"".join(_varint(i) for i in ints))
+
+
+class PythonIndex(unittest.TestCase):
+    def test_python_backend(self):
+        tmp = tempfile.mkdtemp(prefix="lantern-py-")
+        try:
+            os.makedirs(os.path.join(tmp, "tools"))
+            with open(os.path.join(tmp, "tools", "util.py"), "w") as f:
+                f.write('"""Helpers."""\n\n\ndef square(x):\n    """x squared."""\n    return x * x\n\n\n'
+                        'class Box:\n    def __init__(self, s):\n        self.s = s\n\n'
+                        '    def area(self):\n        return square(self.s)\n')
+            with open(os.path.join(tmp, "tools", "main.py"), "w") as f:
+                f.write('import util\nfrom util import Box as B\n\n\ndef main():\n'
+                        '    print(util.square(2), B(3).area())\n\n\nif __name__ == "__main__":\n    main()\n')
+            data = python_backend.run(tmp, None, ["tools/main.py", "tools/util.py"], lambda m: None)
+            syms = {s.qualified_name: s for s in data.symbols.values()}
+            self.assertEqual(set(syms), {"util.square", "util.Box", "util.Box.__init__", "util.Box.area", "main.main"})
+            self.assertEqual(syms["util.Box.area"].kind, "method")
+            self.assertEqual(syms["util.square"].documentation, "x squared.")
+            self.assertEqual(syms["util.square"].signature, "def square(x)")
+            self.assertEqual((syms["util.square"].start, syms["util.square"].end), ((4, 1), (6, 17)))
+            calls = {(r.src_key, r.dst_key) for r in data.relationships if r.kind == "calls"}
+            self.assertIn(("py:tools/main.py:main", "py:tools/util.py:square"), calls)  # util.square()
+            self.assertIn(("py:tools/main.py:main", "py:tools/util.py:Box"), calls)  # B(3), imported under a new name
+            self.assertIn(("py:tools/util.py:Box.area", "py:tools/util.py:square"), calls)
+            inc = {(r.src_path, r.dst_path) for r in data.relationships if r.kind == "includes"}
+            self.assertEqual(inc, {("tools/main.py", "tools/util.py")})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_python_paths_in_config(self):
+        from lantern.config import Config, apply
+        cfg = Config()
+        apply(cfg, {"index": {"languages": ["cpp", "python"], "python": {"paths": ["tools/*.py"]}}})
+        self.assertTrue(cfg.wanted("tools/x.py"))
+        self.assertFalse(cfg.wanted("scripts/y.py"))
+        self.assertTrue(cfg.wanted("src/a.cpp"))
 
 
 class ScipReader(unittest.TestCase):

@@ -51,9 +51,20 @@ class Store:
     def q(self, sql, *args):
         return [dict(r) for r in self.db().execute(sql, args)]
 
+    def close(self):
+        c = getattr(self.local, "db", None)
+        if c is not None:
+            c.close()
+            self.local.db = None
+
     # ------------------------------------------------------------------------------------------
     def meta(self):
-        counts = {t: self.db().execute(f"SELECT COUNT(*) FROM {t} WHERE commit_id=?", (self.cid,)).fetchone()[0]
+        db = self.db()
+        have = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        # in a knowledge database (lantern build-db) the plugin's facts are in plugin_facts
+        facts = "plugin_facts" if "plugin_facts" in have else "facts"
+        counts = {t: db.execute(f"SELECT COUNT(*) FROM {facts if t == 'facts' else t} WHERE commit_id=?",
+                                (self.cid,)).fetchone()[0]
                   for t in ("modules", "files", "symbols", "occurrences", "relationships", "facts")}
         c = self.commit
         return {"project": c["project"], "root": c["root"], "commit": c["hash"], "branch": c["branch"],

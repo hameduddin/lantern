@@ -1,6 +1,7 @@
 """Project configuration: lantern.toml.
 
-Looked up in this order: --config on the command line, <repo>/lantern.toml, built-in defaults.
+Looked up in this order: --config on the command line, <repo>/lantern.toml,
+<repo>/docs/lantern/lantern.toml, built-in defaults.
 Command-line options (--compdb) override the file. See README.md for the format.
 """
 
@@ -14,7 +15,9 @@ from lantern.globs import match_any
 LANGUAGE_EXTENSIONS = {
     "cpp": [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h", ".ipp", ".tpp", ".inl", ".cu", ".cuh"],
     "c": [".c"],
+    "python": [".py"],
 }
+CXX = ("cpp", "c")
 
 DEFAULT_EXCLUDE = [
     "third_party/**", "thirdparty/**", "external/**", "extern/**", "vendor/**",
@@ -38,6 +41,7 @@ class Config:
     scip_clang: str = "scip-clang"  # executable used when indexer is scip-clang or auto
     llvm_prefix: str = "/opt/homebrew/opt/llvm"  # where libclang and its python bindings live
     jobs: int = 0  # parallel parse workers, 0 = cpu count
+    language_paths: dict = field(default_factory=dict)  # language -> globs that limit which files of it are indexed
     include: list = field(default_factory=list)  # extra file globs to store (no symbols)
     exclude: list = field(default_factory=lambda: list(DEFAULT_EXCLUDE))
     modules: list = field(default_factory=list)  # list of Module, first match wins
@@ -67,7 +71,9 @@ class Config:
         if self.excluded(rel):
             return False
         if os.path.splitext(rel)[1].lower() in self.extensions():
-            return True
+            limit = self.language_paths.get(self.language_of(rel))
+            if limit is None or match_any(rel, limit):
+                return True
         return bool(self.include) and match_any(rel, self.include)
 
     def module_of(self, rel):
@@ -87,7 +93,9 @@ class Config:
 
 def load_config(repo, config_path=None, compdb=None):
     cfg = Config(name=os.path.basename(os.path.abspath(repo)))
-    path = config_path or os.path.join(repo, "lantern.toml")
+    path = config_path or next((p for p in (os.path.join(repo, "lantern.toml"),
+                                            os.path.join(repo, "docs", "lantern", "lantern.toml"))
+                                if os.path.exists(p)), os.path.join(repo, "lantern.toml"))
     if os.path.exists(path):
         with open(path, "rb") as f:
             data = tomllib.load(f)
@@ -111,6 +119,12 @@ def apply(cfg, data):
     for key in ("languages", "indexer", "compdb", "extra_args", "scip_clang", "llvm_prefix", "jobs"):
         if key in i:
             setattr(cfg, key, i[key])
+    for lang in LANGUAGE_EXTENSIONS:  # [index.python] paths = [...]: index only these files of the language
+        if isinstance(i.get(lang), dict) and "paths" in i[lang]:
+            cfg.language_paths[lang] = list(i[lang]["paths"])
+    unknown = set(cfg.languages) - set(LANGUAGE_EXTENSIONS)
+    if unknown:
+        raise SystemExit(f"lantern.toml: unknown languages {sorted(unknown)}; known: {sorted(LANGUAGE_EXTENSIONS)}")
     paths = data.get("paths", {})
     if "exclude" in paths:
         cfg.exclude = list(paths["exclude"]) + (DEFAULT_EXCLUDE if paths.get("keep_default_exclude", True) else [])

@@ -1,0 +1,266 @@
+"""'lantern check': validate the knowledge files against the index, the working copy and the math.
+
+Errors (exit 1): concept tree, flows, layers, unknown math labels, symbol notes that match no
+indexed symbol, region rules (lines in range, nesting, partitions, depth), [[references]] that
+resolve to nothing, sha256 that no longer match the text (file notes, symbol notes, regions),
+items without provenance, em or en dashes.
+Gaps (printed, not errors): indexed files without a note, a concept or a layer.
+
+The sha256 rule is the same everywhere (build-db, build, reanchor, here): a file note holds the
+sha256 of the file's bytes; a symbol note or a region holds the sha256 of its lines joined with
+newlines (with or without a final newline), and a symbol note may instead hold the index's code_hash.
+Files are read as bytes and decoded as UTF-8 without newline translation, as the indexer does.
+"""
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+
+from lantern import knowledge as K
+from lantern.build import read_anchors
+from lantern.reanchor import comment_only
+
+RKINDS = {"fgroup", "function", "section", "math", "check", "loop", "group", "line"}
+LV1 = {"section", "loop", "check", "math"}
+LV2 = {"group", "loop", "check", "math"}
+
+
+def _h(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def check(knowledge_dir, index, repo, math_dir=None, log=print):
+    data = K.load(knowledge_dir)
+    con = sqlite3.connect(index)
+    cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
+    indexed = {r[0]: r[1] for r in con.execute("SELECT path, sha256 FROM files WHERE commit_id=?", (cid,))}
+    symrows = con.execute("SELECT s.qualified_name, f.path, s.start_line, s.end_line, s.code_hash FROM symbols s "
+                          "JOIN files f ON f.id=s.file_id WHERE s.commit_id=?", (cid,)).fetchall()
+    names = {r[0] for r in symrows}
+    anchors = read_anchors(os.path.join(math_dir, "anchors.tsv")) if math_dir else []
+    labels = {a["label"] for a in anchors}
+    errors, gaps = [], []
+    err = errors.append
+    texts = {}
+
+    def lines_of(path):
+        if path not in texts:
+            try:
+                with open(os.path.join(repo, path), "rb") as f:
+                    texts[path] = f.read().decode("utf-8", "replace").split("\n")
+            except OSError:
+                texts[path] = None
+        return texts[path]
+
+    def math_ok(where, ms):
+        if math_dir:
+            for m in ms or []:
+                if m not in labels:
+                    err(f"{where}: unknown math label {m}")
+
+    concepts, children = {}, {}
+    for c in data.get("concepts", []):
+        if c["id"] in concepts:
+            err("duplicate concept id " + c["id"])
+        concepts[c["id"]] = c
+    for c in concepts.values():
+        p = c.get("parent")
+        if p is not None and p not in concepts:
+            err(f"concept {c['id']} has unknown parent {p}")
+        children.setdefault(p, []).append(c["id"])
+        if not c.get("plain") or not c.get("title"):
+            err(f"concept {c['id']} lacks title or plain")
+        math_ok("concept " + c["id"], c.get("math"))
+    owner = {}
+    for c in concepts.values():
+        if c["id"] in children and c.get("members"):
+            err(f"non-leaf concept {c['id']} has members")
+        for f in c.get("members", []):
+            if f in owner:
+                err(f"file {f} in two concepts: {owner[f]} and {c['id']}")
+            owner[f] = c["id"]
+            if f not in indexed and lines_of(f) is None:
+                err(f"member {f} is neither indexed nor in the repo")
+    gaps += ["indexed file in no leaf concept: " + f for f in sorted(set(indexed) - set(owner))]
+    for fl in data.get("flows", []):
+        for k in ("from", "to"):
+            if fl.get(k) not in concepts:
+                err(f"flow endpoint missing: {fl.get(k)}")
+        if not fl.get("label"):
+            err(f"flow without label: {fl.get('from')} -> {fl.get('to')}")
+    layers, layer_of = {}, {}
+    for l in data.get("layers", []):
+        lid = l.get("id")
+        if not lid or lid in layers:
+            err(f"layer without id or duplicate: {lid!r}")
+            continue
+        layers[lid] = l
+        if not l.get("title") or not l.get("plain"):
+            err(f"layer {lid} lacks title or plain")
+        if not isinstance(l.get("order"), (int, float)):
+            err(f"layer {lid}: order must be a number")
+        if "side" in l and not isinstance(l["side"], bool):
+            err(f"layer {lid}: side must be true or false")
+        ext = l.get("external", {})
+        if not isinstance(ext, dict) or any(not isinstance(v, list) or not v for v in ext.values()):
+            err(f"layer {lid}: external must map a library name to a list of include prefixes")
+        if ext and l.get("members"):
+            err(f"layer {lid} has both members and external libraries")
+        for f in l.get("members", []):
+            if f in layer_of:
+                err(f"file {f} in two layers: {layer_of[f]} and {lid}")
+            layer_of[f] = lid
+            if f not in indexed and lines_of(f) is None:
+                err(f"layer member {f} is neither indexed nor in the repo")
+    main_orders = [l["order"] for l in layers.values() if not l.get("side") and isinstance(l.get("order"), (int, float))]
+    if len(main_orders) != len(set(main_orders)):
+        err("two layers of the stack share an order")
+    if layers:
+        gaps += ["indexed file in no layer: " + f for f in sorted(set(indexed) - set(layer_of))]
+    breaks = []
+    if layers:
+        q = ("SELECT fa.path, fb.path FROM relationships r JOIN files fa ON fa.id = r.src_file_id "
+             "JOIN files fb ON fb.id = r.dst_file_id WHERE r.kind = 'includes' AND r.commit_id=?1 UNION ALL "
+             "SELECT fa.path, fb.path FROM relationships r JOIN symbols sa ON sa.id = r.src_symbol_id "
+             "JOIN symbols sb ON sb.id = r.dst_symbol_id JOIN files fa ON fa.id = coalesce(r.site_file_id, sa.file_id) "
+             "JOIN files fb ON fb.id = sb.file_id WHERE r.kind IN ('calls', 'uses') AND r.commit_id=?1")
+        seen = set()
+        for a, b in con.execute(q, (cid,)):
+            la, lb = layers.get(layer_of.get(a)), layers.get(layer_of.get(b))
+            if a == b or not la or not lb or la.get("side") or lb.get("side") or (a, b) in seen:
+                continue
+            if la["order"] > lb["order"]:
+                seen.add((a, b))
+                breaks.append(f"{a} ({la['id']}) uses {b} ({lb['id']})")
+    for f, v in data.get("files", {}).items():
+        if f not in indexed:
+            err("file note for a file that is not indexed: " + f)
+        elif v.get("sha256") and v["sha256"] != indexed[f]:
+            err(f"file note {f}: sha256 does not match the indexed file")
+        if not v.get("plain") or not v.get("sha256"):
+            err("file note incomplete: " + f)
+        math_ok("file " + f, v.get("math"))
+    gaps += ["indexed file without a note: " + f for f in sorted(set(indexed) - set(data.get("files", {})))]
+    by_q = {}
+    for r in symrows:
+        by_q.setdefault(r[0], []).append(r)
+    for key, v in data.get("symbols", {}).items():
+        q, _, at = key.partition("@")
+        path = at or v.get("file")
+        if q not in names:
+            err("symbol note matches no indexed symbol: " + key)
+            continue
+        if path not in indexed:
+            err(f"symbol {key}: file not indexed: {path}")
+        if not v.get("plain") or not v.get("sha256"):
+            err("symbol note incomplete: " + key)
+        cands = [r for r in by_q[q] if r[1] == path] or by_q[q]
+        hs = set()
+        for _, p, a, b, ch in cands:
+            hs.add(ch)
+            ls = lines_of(p) or []
+            block = "\n".join(ls[a - 1:b])
+            hs |= {_h(block), _h(block + "\n")}
+        if v.get("sha256") and v["sha256"] not in hs:
+            err(f"symbol note {key}: sha256 does not match the symbol's lines")
+        math_ok("symbol " + key, v.get("math"))
+    refs = names | set(indexed) | set(concepts) | set(layers) | labels | set(data.get("symbols", {}))
+    nreg = 0
+
+    def check_refs(where, txt):
+        for ref in re.findall(r"\[\[([^\]]+)\]\]", txt or ""):
+            if ref.split("|")[0] not in refs:
+                err(f"{where}: unresolved [[{ref}]]")
+
+    for group in (concepts.values(), data.get("files", {}).values(), data.get("symbols", {}).values(),
+                  data.get("layers", [])):
+        for v in group:
+            check_refs("plain of " + str(v.get("id") or v.get("title") or v.get("file")), v.get("plain", ""))
+    for f, regs in data.get("regions", {}).items():
+        flines = lines_of(f)
+        if flines is None:
+            err("regions: file not in the repo: " + f)
+            continue
+        n = len(flines) - (1 if flines and flines[-1] == "" else 0)
+        kids = {}
+        for i, r in enumerate(regs):
+            nreg += 1
+            w = f"regions {f} #{i}"
+            a, b = r["lines"]
+            k = r.get("kind")
+            if not (1 <= a <= b <= n):
+                err(w + ": lines out of range")
+                continue
+            if k not in RKINDS:
+                err(w + ": bad kind")
+            if not r.get("title") or not r.get("plain"):
+                err(w + ": lacks title or plain")
+            check_refs(w, r.get("plain", "") + " " + r.get("title", ""))
+            block = "\n".join(flines[a - 1:b])
+            if r.get("sha256") not in (_h(block), _h(block + "\n")):
+                err(w + f": sha256 mismatch (lines {a}-{b})")
+            math_ok(w, r.get("math"))
+            p = r.get("parent")
+            if p is None:
+                if k not in ("function", "fgroup"):
+                    err(w + ": top-level region must be a function or fgroup")
+            elif not (isinstance(p, int) and 0 <= p < i):
+                err(w + ": parent must be an earlier index")
+                continue
+            else:
+                pk = regs[p]["kind"]
+                pa, pb = regs[p]["lines"]
+                if not (pa <= a and b <= pb):
+                    err(w + ": lines outside parent")
+                kids.setdefault(p, []).append(r)
+                if k != "line":
+                    if pk == "fgroup" and k != "function":
+                        err(w + ": fgroup children must be functions")
+                    elif pk == "function" and k not in LV1:
+                        err(w + ": under a function only section/loop/check/math")
+                    elif pk in LV1 and k not in LV2:
+                        err(w + ": under a section only group/loop/check/math")
+                    elif (pk in LV2 and pk not in LV1) or (pk in LV1 and regs[p].get("parent") is not None
+                                                          and regs[regs[p]["parent"]]["kind"] in LV1):
+                        err(w + ": too deep (function > section > group)")
+            if k == "line" and a != b:
+                err(w + ": line region spans lines")
+        for i, r in enumerate(regs):
+            a, b = r["lines"]
+            k = r.get("kind")
+            ks = sorted((c for c in kids.get(i, []) if c["kind"] != "line"), key=lambda c: c["lines"][0])
+            is_section = k in LV1 and r.get("parent") is not None and regs[r["parent"]]["kind"] == "function"
+            # the size rule counts code lines: comment-only lines (such as [IM] tags) do not make a
+            # section long enough to need groups
+            code = sum(1 for x in flines[a - 1:b] if not comment_only(x, f))
+            if k == "function" or (is_section and (code > 8 or ks)):
+                pos = a
+                for c in ks:
+                    if c["lines"][0] != pos:
+                        err(f"regions {f} #{i} ({a}-{b}): partition gap or overlap before line {c['lines'][0]}")
+                    pos = c["lines"][1] + 1
+                if pos != b + 1:
+                    err(f"regions {f} #{i} ({a}-{b}): partition does not reach the end")
+                if len(ks) < 2:
+                    err(f"regions {f} #{i} ({a}-{b}): needs at least 2 partition children")
+    for kind, target, item in K.items(data):
+        p = item.get(K.PROV)
+        if not isinstance(p, dict) or not (p.get("generated_by") or {}).get("model") or "reviewed" not in p:
+            err(f"{target}: no provenance (generated_by.model and reviewed)")
+    text = json.dumps(data, ensure_ascii=False)
+    if chr(0x2014) in text or chr(0x2013) in text:
+        err("em or en dash present")
+    tops = [c for c in concepts.values() if c.get("parent") is None]
+    log(f"regions {nreg}")
+    log(f"concepts {len(concepts)} (top {len(tops)}), flows {len(data.get('flows', []))}, layers {len(layers)}, "
+        f"files {len(data.get('files', {}))}, symbols {len(data.get('symbols', {}))}")
+    for b in sorted(breaks):
+        log("layer break: " + b)
+    for g in gaps:
+        log("gap: " + g)
+    for e in errors:
+        log("ERROR " + e)
+    log(f"{len(errors)} errors, {len(gaps)} gaps")
+    return errors

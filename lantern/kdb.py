@@ -1,0 +1,358 @@
+"""'lantern build-db': the knowledge database.
+
+index database (lantern index) + knowledge files (docs/lantern) + math notes (docs/math)
+-> one SQLite file that 'lantern build' renders from and that can be queried for staleness,
+coverage, review state and text (FTS5). See lantern/knowledge_schema.sql for the tables.
+"""
+
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+from collections import defaultdict
+
+from lantern import knowledge as K
+
+SCHEMA = os.path.join(os.path.dirname(__file__), "knowledge_schema.sql")
+FUNCTION_KINDS = ("function", "method", "constructor", "destructor")
+
+
+def sha256_text(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def _j(v):
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+def _item(x):
+    return _j({k: v for k, v in x.items() if k != K.PROV})
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def line_hashes(lines, a, b):
+    """The hashes a knowledge item may hold for lines a..b: joined with newlines, with or without a
+    final newline (the same rule in the build, check and reanchor)."""
+    block = "\n".join(lines[a - 1:b])
+    return sha256_text(block), sha256_text(block + "\n")
+
+
+def _keep_one_commit(db, commit):
+    q = "SELECT id FROM commits " + ("WHERE hash LIKE ? " if commit else "") + "ORDER BY id DESC LIMIT 1"
+    row = db.execute(q, (commit + "%",) if commit else ()).fetchone()
+    if row is None:
+        raise SystemExit("the index holds no indexed commit" + (f" matching {commit}" if commit else ""))
+    db.execute("DELETE FROM commits WHERE id != ?", (row[0],))
+    return row[0]
+
+
+def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commit=None, log=print):
+    """Write the knowledge database to out_path. Returns counts per table."""
+    from lantern import build as B  # the math readers and the link resolver live with the renderer
+
+    if os.path.abspath(index_path) == os.path.abspath(out_path):
+        raise SystemExit("--out must differ from --index")
+    tmp = out_path + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    shutil.copyfile(index_path, tmp)
+    db = sqlite3.connect(tmp)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    cid = _keep_one_commit(db, commit)
+    db.execute("ALTER TABLE facts RENAME TO plugin_facts")
+    with open(SCHEMA, encoding="utf-8") as f:
+        db.executescript(f.read())
+
+    content = K.load(knowledge_dir)
+    root = db.execute("SELECT p.root FROM commits c JOIN projects p ON p.id=c.project_id WHERE c.id=?",
+                      (cid,)).fetchone()[0]
+    files = {r["path"]: r for r in db.execute("SELECT id, path, sha256, text FROM files WHERE commit_id=?", (cid,))}
+    lines_of = {p: r["text"].split("\n") for p, r in files.items()}
+    meta = {"format": str(K.FORMAT), "built_at": _now(), "knowledge_dir": os.path.abspath(knowledge_dir),
+            "index": os.path.abspath(index_path), "math_dir": os.path.abspath(math_dir) if math_dir else "",
+            "commit_id": str(cid)}
+
+    # ---- provenance
+    prov_rows = []
+    for kind, target, item in K.items(content):
+        p = item.get(K.PROV) or {}
+        g = p.get("generated_by") or {}
+        r = p.get("reviewed") or {}
+        extra = {k: v for k, v in p.items() if k not in ("generated_by", "inputs", "reviewed")}
+        prov_rows.append((target, kind, g.get("model"), g.get("prompt"), g.get("version"), g.get("date"),
+                          _j(p.get("inputs") or {}), r.get("by"), r.get("date"), _j(extra) if extra else None))
+    db.executemany("INSERT INTO provenance VALUES (?,?,?,?,?,?,?,?,?,?)", prov_rows)
+
+    # ---- project, concepts, flows, layers
+    proj = content.get("project") or {}
+    db.execute("INSERT INTO project_note VALUES ('top',?,?,?)", (proj.get("title"), proj.get("plain"), _item(proj)))
+    meta["settings"] = _j(content.get("settings") or {})
+    for i, c in enumerate(content.get("concepts") or []):
+        db.execute("INSERT INTO concepts VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   ("concept:" + str(c.get("id")), c.get("id"), i, c.get("parent"), c.get("title"), c.get("plain"),
+                    c.get("analogy"), c.get("order"), _j(c.get("math") or []), _item(c)))
+        db.executemany("INSERT INTO concept_members VALUES (?,?,?)",
+                       [(c.get("id"), m, j) for j, m in enumerate(c.get("members") or [])])
+    for i, f in enumerate(content.get("flows") or []):
+        db.execute("INSERT INTO flows VALUES (?,?,?,?,?,?)",
+                   (f"flow:{f.get('from')}>{f.get('to')}", i, f.get("from"), f.get("to"), f.get("label"), _item(f)))
+    meta["has_layers"] = "1" if "layers" in content else "0"
+    for i, l in enumerate(content.get("layers") or []):
+        db.execute("INSERT INTO layers VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   ("layer:" + str(l.get("id")), l.get("id"), i, l.get("title"), l.get("plain"), l.get("analogy"),
+                    l.get("order"), 1 if l.get("side") else 0, _j(l.get("external") or {}), _item(l)))
+        db.executemany("INSERT INTO layer_members VALUES (?,?,?)",
+                       [(l.get("id"), m, j) for j, m in enumerate(l.get("members") or [])])
+
+    # ---- members that are not indexed: their text, read now from the working copy
+    members = {m for c in content.get("concepts") or [] for m in c.get("members") or []}
+    members |= {m for l in content.get("layers") or [] for m in l.get("members") or []}
+    extra = {}
+    for p in sorted(members - set(files)):
+        try:
+            with open(os.path.join(root, p), encoding="utf-8", errors="replace", newline="") as fh:
+                extra[p] = fh.read()
+        except OSError:
+            extra[p] = None
+        db.execute("INSERT INTO extra_files VALUES (?,?,?)",
+                   (p, sha256_text(extra[p]) if extra[p] is not None else None, extra[p]))
+
+    # ---- file notes
+    for path, e in (content.get("files") or {}).items():
+        if path in files:
+            cur = files[path]["sha256"]
+        elif extra.get(path) is not None:
+            cur = sha256_text(extra[path])
+        else:
+            cur = None
+        stale = 1 if e.get("sha256") and cur and e["sha256"] != cur else 0
+        db.execute("INSERT INTO file_notes VALUES (?,?,?,?,?,?,?,?)",
+                   ("file:" + path, path, e.get("plain"), _j(e.get("math") or []), e.get("sha256"), cur, stale, _item(e)))
+
+    # ---- symbol notes: matched to indexed symbols as the renderer does (name@path, or name and file)
+    syms = db.execute("SELECT s.id, s.qualified_name, s.start_line, s.end_line, s.code_hash, f.path "
+                      "FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.commit_id=?", (cid,)).fetchall()
+    by_q = defaultdict(list)
+    for s in syms:
+        by_q[s["qualified_name"]].append(s)
+    for key, e in (content.get("symbols") or {}).items():
+        q, _, at = key.partition("@")
+        cands = by_q.get(q, [])
+        if at:
+            cands = [s for s in cands if s["path"] == at]
+        elif e.get("file") and any(s["path"] == e["file"] for s in cands):
+            cands = [s for s in cands if s["path"] == e["file"]]
+        hashes = set()
+        for s in cands:
+            if s["code_hash"]:
+                hashes.add(s["code_hash"])
+            if s["start_line"] and s["end_line"]:
+                hashes |= set(line_hashes(lines_of[s["path"]], s["start_line"], s["end_line"]))
+        stale = 1 if e.get("sha256") and cands and e["sha256"] not in hashes else 0
+        path = at or e.get("file") or (cands[0]["path"] if cands else None)
+        db.execute("INSERT INTO symbol_notes VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (K.symbol_target(key, path), key, q, path, cands[0]["id"] if cands else None, e.get("plain"),
+                    _j(e.get("math") or []), e.get("sha256"), stale, _item(e)))
+
+    # ---- regions
+    rows = []
+    for path, regs in (content.get("regions") or {}).items():
+        text = files[path]["text"] if path in files else extra.get(path)
+        lines = (text or "").split("\n")
+        for i, r in enumerate(regs):
+            try:
+                a, b = int(r["lines"][0]), int(r["lines"][1])
+            except (KeyError, TypeError, ValueError, IndexError):
+                a = b = None
+            cur = line_hashes(lines, a, b)[0] if a and b and 1 <= a <= b <= len(lines) else None
+            ok = cur is not None and r.get("sha256") in line_hashes(lines, a, b)
+            stale = 0 if ok or not r.get("sha256") else 1
+            rows.append((f"region:{path}:{a}-{b}", path, i, a, b, r.get("kind"), r.get("title"), r.get("plain"),
+                         _j(r.get("math") or []), r.get("parent"), r.get("sha256"), cur, stale, _item(r)))
+    db.executemany("INSERT INTO regions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+
+    # ---- math
+    if math_dir:
+        tex = B.read_tex(math_dir)
+        db.executemany("INSERT INTO math_labels VALUES (?,?,?,?,?,?,?)",
+                       [(lab, t["kind"], t.get("env"), t.get("body"), t.get("title"), t.get("section"), t.get("tex"))
+                        for lab, t in tex.items()])
+        aux = {}
+        for n in sorted(os.listdir(math_dir)):
+            if n.endswith(".aux"):
+                aux.update(B.read_aux(os.path.join(math_dir, n)))
+        db.executemany("INSERT INTO math_aux VALUES (?,?,?,?)",
+                       [(lab, a["number"], a["page"], a["dest"]) for lab, a in aux.items()])
+        anchors = B.read_anchors(os.path.join(math_dir, "anchors.tsv"))
+        db.executemany("INSERT INTO math_anchors VALUES (?,?,?,?,?)",
+                       [(i, a["label"], _j(a["symbols"]), a["file"], a["note"]) for i, a in enumerate(anchors)])
+        mp = os.path.join(math_dir, "macros.tex")
+        if os.path.exists(mp):
+            with open(mp, encoding="utf-8") as f:
+                meta["math_macros"] = f.read()
+        if pdf is None:
+            cand = os.path.join(math_dir, "implemented_math.pdf")
+            pdf = cand if os.path.exists(cand) else None
+    meta["pdf_url"] = "file://" + os.path.abspath(pdf) if pdf and os.path.exists(pdf) else ""
+    tags = []
+    for path, text in [(p, r["text"]) for p, r in files.items()] + list(extra.items()):
+        for n, line in enumerate((text or "").split("\n"), 1):
+            for lab in B.IM_TAG.findall(line):
+                tags.append((lab, path, n))
+    db.executemany("INSERT INTO im_tags VALUES (?,?,?)", tags)
+
+    # ---- facts: from the knowledge files and from the index plugin
+    frows = [(x["target"], x["kind"], _j(x.get("payload")), x.get("source") or "knowledge", x.get("produced_at"),
+              x.get("input_sha256")) for x in content.get("facts") or []
+             if isinstance(x, dict) and x.get("target") and x.get("kind")]
+    for r in db.execute("SELECT f.kind, f.value, f.source, f.line, s.qualified_name, sf.path AS spath, ff.path AS fpath "
+                        "FROM plugin_facts f LEFT JOIN symbols s ON s.id=f.symbol_id LEFT JOIN files sf ON sf.id=s.file_id "
+                        "LEFT JOIN files ff ON ff.id=f.file_id WHERE f.commit_id=?", (cid,)).fetchall():
+        if r["qualified_name"]:
+            target = f"symbol:{r['qualified_name']}@{r['spath']}"
+        elif r["fpath"]:
+            target = f"file:{r['fpath']}" + (f":{r['line']}" if r["line"] else "")
+        else:
+            target = "top"
+        frows.append((target, r["kind"], r["value"], r["source"] or "plugin", None, None))
+    db.executemany("INSERT INTO facts (target, kind, payload, source, produced_at, input_sha256) VALUES (?,?,?,?,?,?)",
+                   frows)
+
+    db.executemany("INSERT INTO knowledge_meta VALUES (?,?)", sorted(meta.items()))
+    db.commit()
+
+    # ---- links: resolve the references with the renderer's own resolver, on the page data
+    data = B.page_data(tmp, dot=False, render_math=False, log=lambda m: None)
+    _links(db, data, content)
+    _search(db, cid)
+    db.commit()
+    db.execute("VACUUM")
+    db.close()
+    os.replace(tmp, out_path)
+    db = sqlite3.connect(out_path)
+    counts = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in (
+        "files", "symbols", "concepts", "flows", "layers", "file_notes", "symbol_notes", "regions", "statements",
+        "links", "math_labels", "im_tags", "provenance", "facts", "search", "stale_items", "unreviewed_items",
+        "functions_without_regions", "unresolved_links")}
+    db.close()
+    log(f"wrote {out_path}: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+    return counts
+
+
+def _stable(link, data):
+    """A page link (#c/id, #s/12, ...) as a stable target id."""
+    kind, _, rest = link[1:].partition("/")
+    if kind == "s":
+        s = data["symbols"].get(int(rest)) or data["symbols"].get(rest)
+        return f"symbol:{s['q']}@{data['files'][s['f']]['path']}" if s else None
+    return {"c": "concept:", "l": "layer:", "f": "file:", "d": "folder:", "eq": "eq:"}.get(kind, kind + ":") + rest
+
+
+def _links(db, data, content):
+    from lantern import build as B
+
+    class C:
+        concepts = data["concepts"]
+        layers = data["layers"]
+    resolve = B.ref_resolver(C, None, data["symbols"], data["files"], data["math"])
+    texts = [("top", (content.get("project") or {}).get("plain", ""))]
+    for c in content.get("concepts") or []:
+        texts.append(("concept:" + str(c.get("id")), (c.get("plain") or "") + " " + (c.get("analogy") or "")))
+    for f in content.get("flows") or []:
+        texts.append((f"flow:{f.get('from')}>{f.get('to')}", f.get("label") or ""))
+    for l in content.get("layers") or []:
+        texts.append(("layer:" + str(l.get("id")), (l.get("plain") or "") + " " + (l.get("analogy") or "")))
+    for p, e in (content.get("files") or {}).items():
+        texts.append(("file:" + p, e.get("plain") or ""))
+    for k, e in (content.get("symbols") or {}).items():
+        texts.append((K.symbol_target(k, K.symbol_file(k, e)), e.get("plain") or ""))
+    for p, regs in (content.get("regions") or {}).items():
+        for r in regs:
+            if isinstance(r, dict) and r.get("lines"):
+                texts.append((K.region_target(p, r), (r.get("title") or "") + " " + (r.get("plain") or "")))
+    rows, seen = [], set()
+    for src, t in texts:
+        for m in B.REF.finditer(t or ""):
+            name = (m.group(1) or m.group(2)).split("|")[0]
+            kind = "ref" if m.group(1) else "auto"
+            link = resolve(name)
+            if link is None and kind == "auto":
+                continue
+            row = (src, name, _stable(link, data) if link else None, kind)
+            if row not in seen:
+                seen.add(row)
+                rows.append(row)
+    db.executemany("INSERT INTO links VALUES (?,?,?,?)", rows)
+
+
+def _search(db, cid):
+    ins = "INSERT INTO search (target, kind, title, body) "
+    db.execute(ins + "SELECT 'top', 'project', title, plain FROM project_note")
+    db.execute(ins + "SELECT target, 'concept', title, coalesce(plain,'') || ' ' || coalesce(analogy,'') FROM concepts")
+    db.execute(ins + "SELECT target, 'flow', src || ' > ' || dst, label FROM flows")
+    db.execute(ins + "SELECT target, 'layer', title, coalesce(plain,'') || ' ' || coalesce(analogy,'') FROM layers")
+    db.execute(ins + "SELECT target, 'file_note', path, plain FROM file_notes")
+    db.execute(ins + "SELECT target, 'symbol_note', key, plain FROM symbol_notes")
+    db.execute(ins + "SELECT target, 'region', title, plain FROM regions")
+    db.execute(ins + "SELECT 'eq:' || label, 'math', coalesce(title, section, label), coalesce(body, '') FROM math_labels")
+    db.execute(ins + "SELECT 'file:' || path, 'code', path, text FROM files WHERE commit_id=?", (cid,))
+    db.execute(ins + "SELECT 'file:' || path, 'text', path, coalesce(text, '') FROM extra_files")
+    db.execute(ins + "SELECT 'symbol:' || s.qualified_name || '@' || f.path, 'symbol', s.qualified_name, "
+               "coalesce(s.signature, '') || ' ' || coalesce(s.documentation, '') FROM symbols s "
+               "JOIN files f ON f.id=s.file_id WHERE s.commit_id=? AND s.kind != 'namespace'", (cid,))
+
+
+# ---------------------------------------------------------------------------------------------
+# reading it back (the renderer)
+
+
+def read_content(db):
+    """The content dict as the renderer reads it, rebuilt from the item columns."""
+    one = lambda sql: [json.loads(r[0]) for r in db.execute(sql)]
+    proj = one("SELECT item FROM project_note")
+    c = {"project": proj[0] if proj else {}, "concepts": one("SELECT item FROM concepts ORDER BY seq"),
+         "flows": one("SELECT item FROM flows ORDER BY seq")}
+    if (meta(db).get("has_layers") or "0") == "1":
+        c["layers"] = one("SELECT item FROM layers ORDER BY seq")
+    c["files"] = {p: json.loads(i) for p, i in db.execute("SELECT path, item FROM file_notes ORDER BY path")}
+    c["symbols"] = {k: json.loads(i) for k, i in db.execute("SELECT key, item FROM symbol_notes ORDER BY path, key")}
+    regs = defaultdict(list)
+    for p, i in db.execute("SELECT path, item FROM regions ORDER BY path, seq"):
+        regs[p].append(json.loads(i))
+    c["regions"] = dict(regs)
+    facts = [{"target": t, "kind": k, "payload": json.loads(p) if p else None}
+             for t, k, p in db.execute("SELECT target, kind, payload FROM facts WHERE source='knowledge' ORDER BY id")]
+    if facts:
+        c["facts"] = facts
+    return c
+
+
+def meta(db):
+    return {k: v for k, v in db.execute("SELECT key, value FROM knowledge_meta")}
+
+
+def read_math(db):
+    tex = {}
+    for r in db.execute("SELECT label, kind, env, body, title, section, tex_file FROM math_labels"):
+        t = {"kind": r[1], "tex": r[6]}
+        if r[1] == "equation":
+            t.update({"env": r[2], "body": r[3], "section": r[5]})
+        else:
+            t["title"] = r[4]
+        tex[r[0]] = t
+    aux = {r[0]: {"number": r[1], "page": r[2], "dest": r[3]} for r in db.execute("SELECT * FROM math_aux")}
+    anchors = [{"label": r[0], "symbols": json.loads(r[1] or "[]"), "file": r[2], "note": r[3]}
+               for r in db.execute("SELECT label, symbols, path, note FROM math_anchors ORDER BY seq")]
+    m = meta(db)
+    return {"tex": tex, "aux": aux, "anchors": anchors, "macros": m.get("math_macros", ""),
+            "pdf_url": m.get("pdf_url", ""), "present": bool(m.get("math_dir"))}
+
+
+def read_extra(db):
+    return {p: t for p, t in db.execute("SELECT path, text FROM extra_files ORDER BY path")}

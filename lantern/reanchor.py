@@ -1,0 +1,314 @@
+"""'lantern reanchor': re-attach knowledge to the code after lines moved.
+
+For every region whose sha256 no longer matches its lines, find the text it described and move the
+region there: first the exact text (anywhere in the current file, nearest to the old place), then the
+same text with added comment-only lines inside it (such as [IM label] tags). The old text comes from
+git: the given revisions, else the file's recent history, taking the version whose lines hash to the
+stored sha256. When the file has no such version, an exact window of the same length with the same
+hash is looked for in the current file. Regions that cannot be re-attached are reported, not changed.
+
+After moving, comment-only lines that fall between a region's partition children (or between its
+start and its first child) are given to the following child, so sections still tile their function.
+
+File and symbol notes: when the current file differs from the version the note was written against
+only by added comment-only lines, the note's sha256 is refreshed (symbol notes need --index for the
+current extents). Every change is recorded in the item's provenance under "reanchored".
+"""
+
+import datetime
+import hashlib
+import os
+import sqlite3
+import subprocess
+from collections import defaultdict
+
+from lantern import knowledge as K
+
+
+def _h(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def line_hashes(lines, a, b):
+    block = "\n".join(lines[a - 1:b])
+    return _h(block), _h(block + "\n")
+
+
+def comment_only(line, path):
+    s = line.strip()
+    if not s:
+        return False
+    if path.endswith(".py"):
+        return s.startswith("#")
+    return s.startswith("//") or (s.startswith("/*") and s.endswith("*/"))
+
+
+def _git(repo, *args):
+    try:
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+class History:
+    """Old versions of a file: (revision, raw bytes), the given revisions first, then the history."""
+
+    def __init__(self, repo, revs, depth=40):
+        self.repo, self.revs, self.depth = repo, list(revs), depth
+        self.cache = {}
+
+    def versions(self, path):
+        if path in self.cache:
+            return self.cache[path]
+        out, seen = [], set()
+        log = _git(self.repo, "log", "--format=%H", f"-n{self.depth}", "--", path) or b""
+        for rev in self.revs + log.decode().split():
+            raw = _git(self.repo, "show", f"{rev}:{path}")
+            if raw is None or raw in seen:
+                continue
+            seen.add(raw)
+            out.append((rev, raw))
+        self.cache[path] = out
+        return out
+
+
+def walk_match(old, cur, i, path):
+    """Match the old lines against the current ones from cur[i], skipping comment-only current lines
+    between them. Returns the index after the last matched line, or None."""
+    j, k = 0, i
+    while j < len(old):
+        if k < len(cur) and cur[k] == old[j]:
+            j += 1
+            k += 1
+        elif k < len(cur) and j > 0 and comment_only(cur[k], path):
+            k += 1
+        else:
+            return None
+    return k
+
+
+def align(old, cur, path):
+    """When cur is old plus added comment-only lines: {new line number: old line number} for the lines
+    kept (1-based); otherwise None."""
+    m, j, k = {}, 0, 0
+    while j < len(old) or k < len(cur):
+        if j < len(old) and k < len(cur) and cur[k] == old[j]:
+            m[k + 1] = j + 1
+            j += 1
+            k += 1
+        elif k < len(cur) and comment_only(cur[k], path):
+            k += 1
+        else:
+            return None
+    return m
+
+
+def find_block(old_block, cur, near, path):
+    """(start, end, method) of old_block in cur (1-based, inclusive), nearest to line near."""
+    n = len(old_block)
+    exact = [i for i in range(len(cur) - n + 1) if cur[i] == old_block[0] and cur[i:i + n] == old_block]
+    if exact:
+        i = min(exact, key=lambda x: (abs(x + 1 - near), x))
+        return i + 1, i + n, "exact"
+    hits = []
+    for i in range(len(cur)):
+        if cur[i] == old_block[0]:
+            k = walk_match(old_block, cur, i, path)
+            if k is not None:
+                hits.append((i, k))
+    if hits:
+        i, k = min(hits, key=lambda x: (abs(x[0] + 1 - near), x[0]))
+        return i + 1, k, "comments"
+    return None
+
+
+def _fix_partitions(regs, cur, path, moved):
+    """Give comment-only gap lines inside a region to the following partition child."""
+    kids = defaultdict(list)
+    for i, r in enumerate(regs):
+        p = r.get("parent")
+        if isinstance(p, int) and 0 <= p < len(regs) and r.get("kind") != "line":
+            kids[p].append(i)
+    for p in range(len(regs)):
+        ks = sorted(kids.get(p, []), key=lambda i: regs[i]["lines"][0])
+        if not ks:
+            continue
+        pos = regs[p]["lines"][0]
+        for i in ks:
+            a, b = regs[i]["lines"]
+            if a > pos and all(comment_only(cur[x - 1], path) for x in range(pos, a)):
+                regs[i]["lines"] = [pos, b]
+                moved[i] = "comments" if i in moved else "absorbed"
+            pos = regs[i]["lines"][1] + 1
+        last = ks[-1]
+        a, b = regs[last]["lines"]
+        end = regs[p]["lines"][1]
+        if b < end and all(comment_only(cur[x - 1], path) for x in range(b + 1, end + 1)):
+            regs[last]["lines"] = [a, end]
+            moved[last] = "comments" if last in moved else "absorbed"
+
+
+def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, today=None):
+    today = today or datetime.date.today().isoformat()
+    head = (_git(repo, "rev-parse", "HEAD") or b"").decode().strip()
+    parts = K.read_dir(knowledge_dir)
+    hist = History(repo, revs)
+    rep = {"regions": 0, "ok": 0, "exact": 0, "comments": 0, "absorbed": 0, "window": 0, "failed": [],
+           "file_notes_refreshed": 0, "file_notes_stale": [], "symbol_notes_refreshed": 0, "symbol_notes_stale": []}
+    syms = defaultdict(list)
+    if index:
+        db = sqlite3.connect(index)
+        cid = db.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
+        for q, p, a, b, h in db.execute("SELECT s.qualified_name, f.path, s.start_line, s.end_line, s.code_hash "
+                                        "FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.commit_id=?", (cid,)):
+            syms[q].append((p, a, b, h))
+        db.close()
+
+    def stamp(item, frm, method, target, sha):
+        p = item.setdefault(K.PROV, {})
+        p["inputs"] = {target: sha}
+        p["reanchored"] = {"date": today, "commit": head, "from": frm, "method": method}
+
+    changed = set()
+    for rel in sorted(k for k in parts if k.startswith("files/")):
+        doc = parts[rel]
+        path = doc.get("path") or rel[6:-5]
+        try:
+            with open(os.path.join(repo, path), "rb") as f:
+                raw = f.read()
+        except OSError:
+            for i, r in enumerate(doc.get("regions") or []):
+                rep["regions"] += 1
+                rep["failed"].append((path, i, r.get("lines"), "the file is gone"))
+            continue
+        cur = raw.decode("utf-8", "replace").split("\n")
+        versions = None
+        inverses = {}
+
+        def inverse(rev, old):
+            """{old line: new line} when the current file is this version plus comment lines, else None."""
+            if rev not in inverses:
+                m = align(old, cur, path)
+                inverses[rev] = {o: n for n, o in m.items()} if m is not None else None
+            return inverses[rev]
+
+        def old_versions():
+            nonlocal versions
+            if versions is None:
+                versions = [(rev, b.decode("utf-8", "replace").split("\n"), b) for rev, b in hist.versions(path)]
+            return versions
+
+        # ---- regions
+        regs = doc.get("regions") or []
+        orig = [list(r["lines"]) for r in regs]
+        moved = {}
+        for i, r in enumerate(regs):
+            rep["regions"] += 1
+            a, b = r["lines"]
+            sha = r.get("sha256")
+            if 1 <= a <= b <= len(cur) and sha in line_hashes(cur, a, b):
+                rep["ok"] += 1
+                continue
+            old_block, inv = None, None
+            for rev, old, _ in old_versions():
+                if 1 <= a <= b <= len(old) and sha in line_hashes(old, a, b):
+                    old_block = old[a - 1:b]
+                    inv = inverse(rev, old)
+                    break
+            hit = None
+            if inv and a in inv and b in inv:
+                # the whole file is the old one plus comment lines: map the ends through the alignment
+                na, nb = inv[a], inv[b]
+                hit = (na, nb, "exact" if nb - na == b - a else "comments")
+            elif old_block is not None:
+                # search near the old place, inside the parent's new range when it has one
+                p = r.get("parent")
+                lo, hi = (regs[p]["lines"] if isinstance(p, int) and 0 <= p < i else (1, len(cur)))
+                found = find_block(old_block, cur[lo - 1:hi], a - lo + 1, path)
+                if found:
+                    hit = (found[0] + lo - 1, found[1] + lo - 1, found[2])
+            else:
+                n = b - a + 1
+                wins = [i0 for i0 in range(1, len(cur) - n + 2) if sha in line_hashes(cur, i0, i0 + n - 1)]
+                if wins:
+                    i0 = min(wins, key=lambda x: (abs(x - a), x))
+                    hit = (i0, i0 + n - 1, "window")
+            if hit is None:
+                why = "the old text is not in the file's history" if old_block is None else "the text changed"
+                rep["failed"].append((path, i, [a, b], why))
+                continue
+            r["lines"] = [hit[0], hit[1]]
+            moved[i] = hit[2]
+        _fix_partitions(regs, cur, path, moved)
+        for i, method in sorted(moved.items()):
+            r = regs[i]
+            rep[method] += 1
+            r["sha256"] = line_hashes(cur, *r["lines"])[0]
+            stamp(r, orig[i], method, K.region_target(path, r), r["sha256"])
+            changed.add(rel)
+
+        # ---- the version the notes were written against, and whether only comments were added since
+        note = doc.get("note")
+        file_sha = hashlib.sha256(raw).hexdigest()
+        base = None
+        if note and note.get("sha256") and note["sha256"] != file_sha:
+            base = next((v for v in old_versions() if hashlib.sha256(v[2]).hexdigest() == note["sha256"]), None)
+            amap = align(base[1], cur, path) if base else None
+            if amap is not None:
+                old_sha = note["sha256"]
+                note["sha256"] = file_sha
+                stamp(note, old_sha, "comments", "file:" + path, file_sha)
+                rep["file_notes_refreshed"] += 1
+                changed.add(rel)
+            else:
+                rep["file_notes_stale"].append(path)
+        # ---- symbol notes: the current extent, minus added comment lines, hashes as before
+        for key, e in (doc.get("symbols") or {}).items():
+            q, _, at = key.partition("@")
+            cands = [s for s in syms.get(q, []) if s[0] == path]
+            if not index or not cands or not e.get("sha256"):
+                continue
+            hashes = {s[3] for s in cands} | {h for s in cands for h in line_hashes(cur, s[1], s[2])}
+            if e["sha256"] in hashes:
+                continue
+            done = False
+            for rev, old, _ in old_versions():
+                amap = align(old, cur, path)
+                if amap is None:
+                    continue
+                for p_, s0, s1, _h0 in cands:
+                    kept = [amap[n] for n in range(s0, s1 + 1) if n in amap]
+                    if kept and kept == list(range(kept[0], kept[-1] + 1)) and \
+                            e["sha256"] in line_hashes(old, kept[0], kept[-1]):
+                        new_sha = line_hashes(cur, s0, s1)[0]
+                        old_sha = e["sha256"]
+                        e["sha256"] = new_sha
+                        stamp(e, old_sha, "comments", K.symbol_target(key, path), new_sha)
+                        done = True
+                        break
+                if done:
+                    break
+            if done:
+                rep["symbol_notes_refreshed"] += 1
+                changed.add(rel)
+            else:
+                rep["symbol_notes_stale"].append(key)
+
+    if write:
+        for rel in sorted(changed):
+            with open(os.path.join(knowledge_dir, rel), "w", encoding="utf-8") as f:
+                f.write(K.dumps(parts[rel]))
+    log(f"regions: {rep['regions']}, already in place {rep['ok']}, moved: exact {rep['exact']}, "
+        f"with added comment lines {rep['comments']}, by hash window {rep['window']}, "
+        f"widened over comment lines {rep['absorbed']}; not re-attached {len(rep['failed'])}")
+    for path, i, lines, why in rep["failed"][:50]:
+        log(f"  not re-attached: {path} region {i} lines {lines}: {why}")
+    log(f"file notes refreshed {rep['file_notes_refreshed']}, still stale {len(rep['file_notes_stale'])}; "
+        f"symbol notes refreshed {rep['symbol_notes_refreshed']}, still stale {len(rep['symbol_notes_stale'])}")
+    for p in rep["file_notes_stale"][:30]:
+        log(f"  file note stale (code changed): {p}")
+    for k in rep["symbol_notes_stale"][:30]:
+        log(f"  symbol note stale (code changed): {k}")
+    if write:
+        log(f"wrote {len(changed)} knowledge files")
+    return rep

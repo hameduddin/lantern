@@ -1,0 +1,18 @@
+{
+ "format": 1,
+ "project": {
+  "title": "sample",
+  "plain": "A tiny program that adds up the areas of shapes. It is the test project for Lantern.",
+  "provenance": {
+   "generated_by": {
+    "model": "hand-written",
+    "prompt": "content",
+    "version": "1",
+    "date": "2026-12-03"
+   },
+   "inputs": {},
+   "reviewed": null
+  }
+ },
+ "settings": {}
+}

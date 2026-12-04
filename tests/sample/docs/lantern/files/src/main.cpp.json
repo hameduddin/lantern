@@ -1,0 +1,37 @@
+{
+ "path": "src/main.cpp",
+ "note": {
+  "plain": "Makes a circle and prints the sum of the areas.",
+  "sha256": "0000",
+  "provenance": {
+   "generated_by": {
+    "model": "hand-written",
+    "prompt": "content",
+    "version": "1",
+    "date": "2026-12-03"
+   },
+   "inputs": {
+    "file:src/main.cpp": "0000"
+   },
+   "reviewed": null
+  }
+ },
+ "symbols": {
+  "main": {
+   "plain": "The program entry.",
+   "sha256": "0000",
+   "provenance": {
+    "generated_by": {
+     "model": "hand-written",
+     "prompt": "content",
+     "version": "1",
+     "date": "2026-12-03"
+    },
+    "inputs": {
+     "symbol:main@src/main.cpp": "0000"
+    },
+    "reviewed": null
+   }
+  }
+ }
+}

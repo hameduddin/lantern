@@ -1,4 +1,4 @@
-"""Command line: lantern index | build | serve | info."""
+"""Command line: lantern index | build-db | build | reanchor | check | serve | info."""
 
 import argparse
 import os
@@ -23,16 +23,34 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--commit", help="commit hash prefix to show (default: the latest indexed)")
 
-    p = sub.add_parser("build", help="write one self-contained HTML file to open in a browser")
-    p.add_argument("--db", required=True)
-    p.add_argument("--content", required=True, help="content.json: conceptual layers and plain explanations")
+    p = sub.add_parser("build-db", help="index database + knowledge files + math notes -> knowledge database")
+    p.add_argument("--index", required=True, help="index database (lantern index)")
+    p.add_argument("--knowledge", required=True, help="knowledge directory (<repo>/docs/lantern)")
     p.add_argument("--math", help="directory with the LaTeX notes (.tex, macros.tex, anchors.tsv, the .aux of the PDF)")
     p.add_argument("--pdf", help="the notes PDF to link to (default: <math>/implemented_math.pdf when present)")
+    p.add_argument("--out", required=True, help="knowledge database to write")
+    p.add_argument("--commit", help="commit hash prefix to take from the index (default: the latest indexed)")
+
+    p = sub.add_parser("build", help="write one self-contained HTML file from a knowledge database")
+    p.add_argument("--db", required=True, help="knowledge database (lantern build-db)")
     p.add_argument("--out", required=True, help="HTML file to write")
-    p.add_argument("--commit", help="commit hash prefix to show (default: the latest indexed)")
     p.add_argument("--cache", help="cache directory for rendered equations (default: .lantern-cache/math next to --out)")
     p.add_argument("--dot", help="Graphviz dot binary (default: dot on PATH, then /opt/homebrew/bin/dot)")
     p.add_argument("--texbin", default="/Library/TeX/texbin", help="directory searched first for latex and dvisvgm")
+
+    p = sub.add_parser("reanchor", help="move regions and refresh hashes after line shifts")
+    p.add_argument("--knowledge", required=True, help="knowledge directory (<repo>/docs/lantern)")
+    p.add_argument("--repo", required=True, help="repository whose working copy the knowledge describes")
+    p.add_argument("--index", help="index database of the current code (for symbol notes)")
+    p.add_argument("--rev", action="append", default=[], help="git revision that holds the old text (repeatable; "
+                   "default: the file's recent history)")
+    p.add_argument("--dry-run", action="store_true", help="report only; write nothing")
+
+    p = sub.add_parser("check", help="validate knowledge files against an index and the math anchors")
+    p.add_argument("--knowledge", required=True)
+    p.add_argument("--index", required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--math", help="directory with anchors.tsv")
 
     p = sub.add_parser("info", help="print counts for an index")
     p.add_argument("--db", required=True)
@@ -51,17 +69,35 @@ def main(argv=None):
             sys.exit(f"no such database: {a.db}")
         serve(a.db, a.host, a.port, a.commit)
         return 0
+    if a.cmd == "build-db":
+        from lantern.kdb import build_db
+
+        if not os.path.exists(a.index):
+            sys.exit(f"no such database: {a.index}")
+        for d in (a.knowledge, a.math):
+            if d and not os.path.isdir(d):
+                sys.exit(f"no such directory: {d}")
+        build_db(a.index, a.knowledge, a.out, math_dir=a.math, pdf=a.pdf, commit=a.commit,
+                 log=lambda m: print(m, flush=True))
+        return 0
     if a.cmd == "build":
         from lantern.build import build
 
-        for path, what in ((a.db, "database"), (a.content, "content file")):
-            if not os.path.exists(path):
-                sys.exit(f"no such {what}: {path}")
-        if a.math and not os.path.isdir(a.math):
-            sys.exit(f"no such directory: {a.math}")
-        build(a.db, a.content, a.out, math_dir=a.math, pdf=a.pdf, commit=a.commit, cache_dir=a.cache,
-              dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True))
+        if not os.path.exists(a.db):
+            sys.exit(f"no such database: {a.db}")
+        build(a.db, a.out, cache_dir=a.cache, dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True))
         return 0
+    if a.cmd == "reanchor":
+        from lantern.reanchor import reanchor
+
+        rep = reanchor(a.knowledge, a.repo, index=a.index, revs=a.rev, write=not a.dry_run,
+                       log=lambda m: print(m, flush=True))
+        return 0 if not rep["failed"] else 2
+    if a.cmd == "check":
+        from lantern.check import check
+
+        errors = check(a.knowledge, a.index, a.repo, a.math, log=lambda m: print(m, flush=True))
+        return 1 if errors else 0
     if a.cmd == "info":
         from lantern.index import connect
 
