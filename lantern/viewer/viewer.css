@@ -557,3 +557,27 @@ g.edge.allx:not(.hot) path, g.edge.allx:not(.hot) polygon { opacity: 0.45; }
 .vh .hsub { font-size: var(--fs-title); color: var(--text-2); }
 @media (max-width: 1300px) { #top #commit { display: none; } }
 #top button, #top .modes a, #top .toggle { white-space: nowrap; }
+
+/* the index: a toolbar and one long list, drawn only where it is in view */
+#view.ixmode { display: flex; flex-direction: column; overflow: hidden; }
+#view.ixmode > * { flex: none; }
+.ixbar { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 10px; }
+#ixq { width: 100%; max-width: 640px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); font: var(--fs-text) var(--font); }
+.ixkinds { flex-wrap: wrap; align-self: flex-start; }
+.ixkinds button { padding: 3px 10px; }
+.ixsel { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: var(--fs-body); color: var(--text-2); }
+.ixsel select { margin-left: 4px; font: var(--fs-body) var(--font); padding: 2px 4px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); max-width: 220px; }
+#ixcount { margin-left: auto; }
+.ixlist { flex: 1 1 0 !important; min-height: 200px; position: relative; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.ixsp { width: 1px; }
+.ixrows { position: absolute; left: 0; right: 0; top: 0; }
+.ixr { position: absolute; left: 0; right: 0; padding: 8px 16px; border-bottom: 1px solid var(--line-2); cursor: pointer; overflow: hidden; }
+.ixr:hover { background: var(--accent-bg); }
+.ixh { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; line-height: 20px; }
+.ixn { font-weight: 600; color: var(--accent); font-size: 14px; overflow-wrap: anywhere; }
+.ixn.mono { font-family: var(--mono); font-size: 13px; }
+.ixk { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+.ixl { font-size: 12px; color: var(--text-3); font-family: var(--mono); overflow-wrap: anywhere; }
+.ixt { font-size: 13px; line-height: 19px; color: var(--text-2); }
+#outline ul.ixo li { display: flex; justify-content: space-between; padding: 2px 0; }
+#view.ixmode.cvdoc { padding: var(--sp4) 20px 16px; }

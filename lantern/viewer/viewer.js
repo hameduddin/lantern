@@ -166,6 +166,7 @@
     if (!h || h === "/") return SINGLE_ROOT ? { t: "concept", id: SINGLE_ROOT } : { t: "top" };
     if ((m = /^c\/(.+)$/.exec(h)) && D.concepts[m[1]]) return { t: "concept", id: m[1] };
     if (h === "L" && HAS_LAYERS) return { t: "layers" };
+    if (h === "I") return { t: "index" };
     if ((m = /^l\/(.+)$/.exec(h)) && D.layers[m[1]] && HAS_LAYERS) return { t: "layer", id: m[1] };
     if ((m = /^f\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "file", path: m[1] };
     if ((m = /^code\/(.+?)(?::(\d+))?$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +(m[2] || 0) };
@@ -177,6 +178,7 @@
   function modeOf(r) {
     if (r.t === "layers" || r.t === "layer") return "build";
     if (r.t === "folder") return "files";
+    if (r.t === "index") return "index";
     if (r.t === "top" || r.t === "concept" || r.t === "missing") return "flow";
     if (MODE === "files") return "files";
     return HAS_LAYERS ? MODE : "flow";
@@ -202,6 +204,7 @@
     if (r.t === "file" || r.t === "code" || r.t === "raw") { file = FILES[r.path]; cid = file.concept; }
     if (r.t === "symbol") { sym = D.symbols[r.id]; file = D.files[sym.f]; cid = file.concept; }
     if (r.t === "folder") return folderChain(r.path);
+    if (r.t === "index") return [{ label: "Index", href: "#I", level: "index" }];
     if (modeOf(r) === "files" && file) {
       out = folderChain(dirOf(file.path));
     } else if (modeOf(r) === "build") {
@@ -305,13 +308,208 @@
     return h;
   }
 
+  // ------------------------------------------------------------------ index
+  // every described item in one list: search, filter by kind, stage, layer and folder, sort by name or
+  // path; the list draws only the rows in view, so it stays quick with tens of thousands of rows
+  var IX = { all: null, rows: [], kind: "all", stage: "", layer: "", folder: "", sort: "name", q: "", h: null, top: null, colW: 0 };
+  var IX_KINDS = [["all", "Everything"], ["file", "Files"], ["folder", "Folders"], ["function", "Functions"], ["class", "Classes and types"],
+    ["test", "Tests"], ["eq", "Equations"], ["term", "Glossary terms"], ["concept", "Stages and groups"], ["layer", "Layers"], ["other", "Other code"]];
+  function stageOf(cid) {
+    var p = cid ? conceptPath(cid) : [];
+    if (SINGLE_ROOT && p[0] === SINGLE_ROOT) p = p.slice(1);
+    return p[0] || "";
+  }
+  function ixBuild() {
+    if (IX.all) return IX.all;
+    var out = [];
+    function add(r) { r.hay = (r.n + " " + r.loc + " " + r.txt).toLowerCase(); out.push(r); }
+    D.files.forEach(function (f) {
+      if (!f.plain) return;
+      add({ n: base(f.path), kind: "file", kl: "File", loc: f.path, txt: firstSentence(flat(f.plain)), key: "f:" + f.path, stage: stageOf(f.concept), layer: f.layer || "", folder: dirOf(f.path), path: f.path });
+    });
+    Object.keys(D.folders || {}).forEach(function (d) {
+      var m = D.folders[d];
+      if (!m.summary && !m.description) return;
+      add({ n: (d || ".") + "/", kind: "folder", kl: "Folder", loc: m.title || "", txt: firstSentence(m.summary || m.description), key: "d:" + d, stage: "", layer: "", folder: d, path: d + "/" });
+    });
+    var FN = { "function": 1, method: 1, constructor: 1, destructor: 1, function_template: 1, macro: 1 };
+    var CL = { "class": 1, struct: 1, "enum": 1, class_template: 1, type_alias: 1, namespace: 1, namespace_alias: 1 };
+    Object.keys(D.symbols).forEach(function (id) {
+      var s = D.symbols[id];
+      if (!s.p) return;
+      var f = D.files[s.f];
+      var kind = s.tc ? "test" : FN[s.k] ? "function" : CL[s.k] ? "class" : "other";
+      add({ n: s.q, kind: kind, kl: s.tc ? "Test" : kindName(s), loc: f.path + ":" + s.l, txt: firstSentence(flat(s.p)), key: "s:" + id,
+        stage: stageOf(f.concept), layer: f.layer || "", folder: dirOf(f.path), path: f.path + ":" + ("00000" + s.l).slice(-6) });
+    });
+    Object.keys(D.math || {}).forEach(function (l) {
+      var e = D.math[l];
+      if (!e || e.missing || e.kind !== "equation") return;
+      add({ n: eqName(l), kind: "eq", kl: "Equation", loc: "[IM " + l + "]", txt: "In the notes: " + (e.section || e.tex_file || l) + ".", key: "eq:" + l, stage: "", layer: "", folder: "", path: "~" + l });
+    });
+    Object.keys(D.glossary || {}).forEach(function (id) {
+      var gx = D.glossary[id];
+      add({ n: gx.t, kind: "term", kl: "Term", loc: "glossary", txt: firstSentence(flat(gx.p)), key: "g:" + id, stage: "", layer: "", folder: "", path: "~~" + gx.t });
+    });
+    Object.keys(D.concepts).forEach(function (id) {
+      var c = D.concepts[id];
+      if (!c.plain) return;
+      add({ n: c.title, kind: "concept", kl: conceptLevel(id), loc: conceptPath(id).map(function (x) { return D.concepts[x].title; }).slice(0, -1).join(" > ") || "top", txt: firstSentence(flat(c.plain)), key: "c:" + id, stage: stageOf(id), layer: "", folder: "", path: "~c" + id });
+    });
+    (D.layer_order || []).forEach(function (id) {
+      var l = D.layers[id];
+      if (!l || !l.plain) return;
+      add({ n: l.title, kind: "layer", kl: "Layer", loc: "architecture", txt: firstSentence(flat(l.plain)), key: "l:" + id, stage: "", layer: id, folder: "", path: "~l" + id });
+    });
+    IX.all = out;
+    return out;
+  }
+  function ixKinds() {
+    var all = ixBuild(), n = {};
+    all.forEach(function (r) { n[r.kind] = (n[r.kind] || 0) + 1; });
+    return IX_KINDS.filter(function (k) { return k[0] === "all" || n[k[0]]; }).map(function (k) { return { id: k[0], label: k[1], n: k[0] === "all" ? all.length : n[k[0]] }; });
+  }
+  function ixFilter() {
+    var q = IX.q.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    var rows = ixBuild().filter(function (r) {
+      if (IX.kind !== "all" && r.kind !== IX.kind) return false;
+      if (IX.stage && r.stage !== IX.stage) return false;
+      if (IX.layer && r.layer !== IX.layer) return false;
+      if (IX.folder && r.folder !== IX.folder && r.folder.indexOf(IX.folder + "/") !== 0) return false;
+      for (var i = 0; i < q.length; i++) if (r.hay.indexOf(q[i]) < 0) return false;
+      return true;
+    });
+    var by = IX.sort === "path" ? "path" : "n";
+    rows.sort(function (a, b) { var x = a[by].toLowerCase(), y = b[by].toLowerCase(); return x < y ? -1 : x > y ? 1 : 0; });
+    IX.rows = rows;
+    IX.h = null;
+  }
+  var IXM = null;
+  function ixMeasure(s, px, bold) {
+    if (!IXM) {
+      try { IXM = document.createElement("canvas").getContext("2d"); } catch (e) { IXM = null; }
+      IXM = IXM && IXM.measureText ? { c: IXM, fam: (window.getComputedStyle ? window.getComputedStyle(document.body).fontFamily : "") || "system-ui, sans-serif", f: "" } : { c: null };
+    }
+    if (!IXM.c) return s.length * px * 0.56;
+    var f = (bold ? "600 " : "") + px + "px " + IXM.fam;
+    if (IXM.f !== f) { IXM.c.font = f; IXM.f = f; }
+    return IXM.c.measureText(s).width;
+  }
+  // row heights from the text widths: a head line (name, kind, place; it wraps when long) and the
+  // sentence, both wrapped at the list's width
+  function ixHeights(w) {
+    var rows = IX.rows, n = rows.length, top = new Float64Array(n + 1), tw = Math.max(120, w - 32);
+    for (var i = 0; i < n; i++) {
+      var r = rows[i];
+      var head = ixMeasure(r.n, 14, true) + ixMeasure(r.kl, 11) + 24 + ixMeasure(r.loc, 12) + 12;
+      var hl = Math.max(1, Math.ceil(head / tw));
+      var tl = r.txt ? Math.max(1, Math.ceil((ixMeasure(r.txt, 13) + 8) / tw)) : 0;
+      top[i + 1] = top[i] + 16 + hl * 20 + tl * 19;
+    }
+    IX.top = top;
+    IX.colW = w;
+  }
+  function ixDraw() {
+    var box = $("ixlist");
+    if (!box || !box.querySelector) return;
+    var w = box.clientWidth || 600;
+    if (!IX.top || Math.abs(IX.colW - w) > 1 || IX.top.length !== IX.rows.length + 1) ixHeights(w);
+    var top = IX.top, n = IX.rows.length, sp = box.querySelector(".ixsp");
+    sp.style.height = top[n] + "px";
+    var y0 = box.scrollTop - 300, y1 = box.scrollTop + (box.clientHeight || 600) + 300;
+    var lo = 0, hi = n;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (top[mid + 1] < y0) lo = mid + 1; else hi = mid; }
+    var h = "";
+    for (var i = lo; i < n && top[i] < y1; i++) {
+      var r = IX.rows[i];
+      h += '<div class="ixr" data-ixk="' + esc(r.key) + '" style="top:' + top[i] + "px;height:" + (top[i + 1] - top[i]) + 'px"><div class="ixh"><span class="ixn' +
+        (r.kind === "function" || r.kind === "class" || r.kind === "other" || r.kind === "test" || r.kind === "file" || r.kind === "folder" ? " mono" : "") + '">' + esc(r.n) +
+        '</span><span class="ixk">' + esc(r.kl) + '</span><span class="ixl">' + esc(r.loc) + "</span></div>" + (r.txt ? '<div class="ixt">' + esc(r.txt) + "</div>" : "") + "</div>";
+    }
+    var rowsEl = box.querySelector(".ixrows");
+    rowsEl.innerHTML = h;
+    var c = $("ixcount");
+    if (c) c.textContent = plural(n, "item") + (n === IX.all.length ? "" : " of " + IX.all.length);
+  }
+  function ixRefresh() { ixFilter(); var b = $("ixlist"); if (b) b.scrollTop = 0; ixDraw(); }
+  function ixOptions(list, cur, none) {
+    return '<option value="">' + esc(none) + "</option>" + list.map(function (x) {
+      return '<option value="' + esc(x[0]) + '"' + (x[0] === cur ? " selected" : "") + ">" + esc(x[1]) + "</option>";
+    }).join("");
+  }
+  function renderIndex() {
+    ixBuild();
+    var stages = [];
+    (SINGLE_ROOT ? D.concepts[SINGLE_ROOT].children : D.roots).forEach(function (id) { stages.push([id, D.concepts[id].title]); });
+    var layers = (D.layer_order || []).map(function (id) { return [id, D.layers[id].title]; });
+    var folders = Object.keys(D.views).filter(function (k) { return /^d\/./.test(k); }).map(function (k) { return [k.slice(2), k.slice(2) + "/"]; }).sort();
+    var h = head("Index", "Everything described", "") +
+      '<p class="lede">Every file, folder, function, class, test, equation and glossary term that has a written description. Click a row to look it up.</p>' +
+      '<div class="ixbar"><input id="ixq" type="search" placeholder="Filter by words in the name, place or description" value="' + esc(IX.q) + '" aria-label="Filter the index">' +
+      '<div class="seg ixkinds" role="group" aria-label="Kind">' + ixKinds().map(function (k) {
+        return '<button type="button" data-ixkind="' + esc(k.id) + '" aria-pressed="' + (IX.kind === k.id) + '">' + esc(k.label) + ' <span class="muted">' + k.n + "</span></button>";
+      }).join("") + "</div>" +
+      '<div class="ixsel"><label>Stage <select data-ixf="stage">' + ixOptions(stages, IX.stage, "Any") + "</select></label>" +
+      (layers.length ? '<label>Layer <select data-ixf="layer">' + ixOptions(layers, IX.layer, "Any") + "</select></label>" : "") +
+      '<label>Folder <select data-ixf="folder">' + ixOptions(folders, IX.folder, "Any") + "</select></label>" +
+      '<label>Sort <select data-ixf="sort"><option value="name"' + (IX.sort === "name" ? " selected" : "") + '>by name</option><option value="path"' + (IX.sort === "path" ? " selected" : "") + ">by path</option></select></label>" +
+      '<span id="ixcount" class="muted"></span></div></div>' +
+      '<div id="ixlist" class="ixlist" tabindex="0"><div class="ixsp"></div><div class="ixrows"></div></div>';
+    var v = $("view");
+    if (v.classList) { v.classList.remove("codemode", "dmode"); v.classList.add("ixmode"); v.classList.toggle("cvdoc", isCanvas()); }
+    v.innerHTML = h;
+    CODE = null; DG = null;
+    var box = $("ixlist"), q = $("ixq");
+    if (box && box.addEventListener) {
+      var raf = 0;
+      box.addEventListener("scroll", function () { if (!raf) raf = (window.requestAnimationFrame || setTimeout)(function () { raf = 0; ixDraw(); }); });
+      box.addEventListener("click", function (e) {
+        var r = e.target.closest && e.target.closest(".ixr");
+        if (r) lkOpen(r.getAttribute("data-ixk"));
+      });
+    }
+    if (q && q.addEventListener) {
+      var tq = 0;
+      q.addEventListener("input", function () { clearTimeout(tq); tq = setTimeout(function () { IX.q = q.value; ixRefresh(); }, 60); });
+    }
+    Array.prototype.forEach.call(v.querySelectorAll ? v.querySelectorAll("select[data-ixf]") : [], function (s) {
+      s.addEventListener("change", function () { IX[s.getAttribute("data-ixf")] = s.value; ixRefresh(); });
+    });
+    ixFilter();
+    ixDraw();
+    setPanel("#I", '<h3>The index</h3><p>One row per described item: its name, its kind, where it lives and the first sentence of its description.</p>' +
+      "<p>Type to filter by words; pick a kind above or in the outline; narrow by stage, layer or folder. A click opens the item in the lookup pane without leaving the list.</p>" +
+      '<h3>Counts</h3><ul class="plain">' + ixKinds().map(function (k) { return "<li>" + esc(k.label) + ' <span class="muted">' + k.n + "</span></li>"; }).join("") + "</ul>");
+  }
+  function ixSetKind(k) {
+    IX.kind = k;
+    if (parse(location.hash).t !== "index") { go("#I"); return; }
+    Array.prototype.forEach.call(document.querySelectorAll("[data-ixkind]"), function (b) {
+      if (b.tagName === "BUTTON") b.setAttribute("aria-pressed", b.getAttribute("data-ixkind") === k ? "true" : "false");
+      else b.classList.toggle("cur", b.getAttribute("data-ixkind") === k);
+    });
+    ixRefresh();
+  }
+  // a stress check: the index with n rows (copies of the real ones); returns the milliseconds to
+  // filter, measure and draw
+  window.LanternIndexStress = function (n) {
+    var base0 = ixBuild().slice(), t0 = Date.now(), out = [];
+    for (var i = 0; out.length < n; i++) { var r = base0[i % base0.length], c = {}; for (var k in r) c[k] = r[k]; c.n = r.n + (i >= base0.length ? " " + Math.floor(i / base0.length) : ""); c.hay = c.n.toLowerCase() + " " + r.hay; out.push(c); }
+    IX.all = out;
+    var t1 = Date.now();
+    ixRefresh();
+    var t2 = Date.now();
+    return { rows: IX.rows.length, build: t1 - t0, filterDraw: t2 - t1, drawn: document.querySelectorAll(".ixr").length };
+  };
+
   // ------------------------------------------------------------------ frame
   // the navigation guide: the outline switch, the breadcrumb, the ladder of levels with the current
   // one marked, and a small map of the level above with the current block highlighted
   var LADDER = {
     flow: ["Overview", "Stage", "Group", "File", "Function"],
     build: ["Layers", "Layer", "File", "Function"],
-    files: ["Root", "Folder", "File", "Function"]
+    files: ["Root", "Folder", "File", "Function"],
+    index: ["Index"]
   };
   function levelName(r) {
     if (r.t === "top") return "Overview";
@@ -321,6 +519,7 @@
     if (r.t === "symbol") return kindName(D.symbols[r.id]);
     if (r.t === "missing") return "";
     if (r.t === "folder") return r.path ? "Folder" : "Root";
+    if (r.t === "index") return "Index";
     return "File";
   }
   // the level name of a symbol page: Function for functions, otherwise its own kind (Class, Struct, ...)
@@ -757,6 +956,14 @@
         "</span></summary><ul>" + l.members.map(fileLi).join("") + "</ul></details></li>";
     }
     outlineMode = MODE;
+    if (MODE === "index") {
+      var ks = ixKinds();
+      $("outline").innerHTML = '<p class="ohead">Index: kinds of item</p><ul class="ixo">' + ks.map(function (x) {
+        return '<li><a href="#I" data-ixkind="' + esc(x.id) + '"' + (IX.kind === x.id ? ' class="cur"' : "") + ">" + esc(x.label) +
+          '</a><span class="count">' + x.n + "</span></li>";
+      }).join("") + "</ul>";
+      return;
+    }
     if (MODE === "files") {
       var folderLi = function (d) {
         var v = D.views["d/" + d];
@@ -3573,12 +3780,13 @@
     $("view").scrollTop = 0;
     $("panel").scrollTop = 0;
     CV = null;
-    if ($("view").classList) $("view").classList.remove("cvmode", "cvdoc");
+    if ($("view").classList) $("view").classList.remove("cvmode", "cvdoc", "ixmode");
     if (r.t === "top") renderTop();
     else if (r.t === "layers") renderLayers();
     else if (r.t === "layer") renderLayer(r.id);
     else if (r.t === "concept") renderConcept(r.id);
     else if (r.t === "folder") renderFolder(r.path);
+    else if (r.t === "index") renderIndex();
     else if (r.t === "file" || r.t === "code" || r.t === "raw") {
       renderCode(FILES[r.path], r.t === "code" ? r.line : 0, null, r.t === "raw");
       setPanel("#f/" + r.path, filePanel(FILES[r.path]));
@@ -3827,7 +4035,7 @@
       if (!t.closest("#vopt")) voptToggle(false);
       var rh = t.closest("[data-rawhl]");
       if (rh) { e.preventDefault(); SET.rawhl = SET.rawhl === false; savePrefs(); logEv("toggle", "raw-colours", { on: SET.rawhl }); render(); return; }
-      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit]");
+      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind]");
       if (!a) return;
       if (a.hasAttribute("data-layout")) { e.preventDefault(); setLayout(a.getAttribute("data-layout")); return; }
       if (a.hasAttribute("data-sheet")) { e.preventDefault(); toggleSheet(); return; }
@@ -3848,6 +4056,7 @@
       }
       if (a.hasAttribute("data-imlabels")) { e.preventDefault(); setLabels(!SET.imlabels); return; }
       if (a.hasAttribute("data-zoom")) { e.preventDefault(); zoomAt(null, null, +a.getAttribute("data-zoom")); return; }
+      if (a.hasAttribute("data-ixkind")) { e.preventDefault(); ixSetKind(a.getAttribute("data-ixkind")); return; }
       if (a.hasAttribute("data-mode")) {
         // on a file, code or symbol page, switch the view it belongs to and stay on it
         var cur = parse(location.hash);
