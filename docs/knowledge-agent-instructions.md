@@ -198,7 +198,8 @@ overview and run paths (signal A), named with the documents' vocabulary; groups 
 from the clusters (G), checked against the authors' grouping (C) and tests (E); every file in one
 leaf; tests, verification and tools in their own stages joined by flows to what they exercise;
 inputs and outputs beside the program at the top; flows from `02-types.md`, labelled with the data
-that passes. Structure first, titles and descriptions after the tests of step 6 pass. Writes:
+that passes. Structure first, with working titles and a one-line description per concept (enough for the
+round trip of step 6); full titles and descriptions come in step 8. Writes:
 `concepts.json` (draft) and `05-concepts.md` (for each concept: its files and the evidence that
 put them there). Done when: step 6 passes.
 
