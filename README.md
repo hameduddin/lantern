@@ -1,7 +1,8 @@
 # Lantern
 
 Lantern explains a code base by levels in one HTML file that you open with a double click. It
-indexes the code into one SQLite file, then `lantern build` writes a self-contained page (inline
+indexes the code into SQLite, joins the index with the project's knowledge files into a knowledge
+database, then `lantern build` writes from that database alone a self-contained page (inline
 CSS, JS and SVG, no network) that goes from the big picture down to every line:
 
     How it works:    overview  >  concepts (any depth)  >  group of files  >  file  >  code
@@ -11,8 +12,8 @@ Each level is one view; clicking a box (or zooming into it) goes into it and the
 The two views are two ways into the same files: "How it works" follows the pipeline (what goes in,
 the stages, what comes out), "How it is built" stacks the code in layers from the programs you run
 down to the outside libraries, with the dependency arrows that go the wrong way drawn in red. The concepts, the
-plain-language explanations and the flows between parts come from a content file
-(`content.json`, below), which is Lantern's format for conceptual layers. The math comes from LaTeX
+plain-language explanations and the flows between parts come from the knowledge files, kept in the
+project's own repository (`docs/lantern`, below), which are Lantern's format for conceptual layers. The math comes from LaTeX
 notes whose equation labels the code cites as `[IM label]`.
 
 It is meant as an audit tool as much as a guide. The deepest level is always the actual file, every
@@ -36,34 +37,51 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
 
 ## Commands
 
-    lantern index <repo> --compdb <compile_commands.json> --db <file.sqlite> [--config lantern.toml] [--jobs N]
-    lantern build --db <file.sqlite> --content <content.json> --out <page.html> [--math <notes dir>] [--pdf <notes.pdf>]
-                  [--commit <hash prefix>] [--cache <dir>] [--dot <path>] [--texbin <dir>]
-    lantern info  --db <file.sqlite>
-    lantern serve --db <file.sqlite> [--port 8765]      # the older live page, see below
+    lantern index    <repo> --db <name.index.sqlite> [--compdb <compile_commands.json>] [--config lantern.toml] [--jobs N]
+    lantern build-db --index <name.index.sqlite> --knowledge <repo>/docs/lantern --math <repo>/docs/math
+                     --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
+    lantern build    --db <name.lantern.sqlite> --out <page.html> [--cache <dir>] [--dot <path>] [--texbin <dir>]
+    lantern check    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--math <repo>/docs/math]
+    lantern reanchor --knowledge <repo>/docs/lantern --repo <repo> [--index <name.index.sqlite>] [--rev <git rev>] [--dry-run]
+    lantern info     --db <file.sqlite>
+    lantern serve    --db <name.index.sqlite> [--port 8765]      # the older live page, see below
 
-For vesuvius (its config and content live in this repo so the vesuvius tree is not touched):
+The pipeline: `index` reads the code (the index database, rebuildable); `build-db` adds the
+knowledge files and the math notes (the knowledge database); `build` renders the page from the
+knowledge database only, without an LLM, in seconds. Both databases are generated and stay out of
+git; the knowledge files are versioned with the code they describe.
 
-    bin/lantern index ~/Developer/vesuvius --config examples/vesuvius.toml \
-        --compdb ~/Developer/vesuvius/build-check/compile_commands.json --db vesuvius.sqlite
-    bin/lantern build --db vesuvius.sqlite --content examples/vesuvius/content.json \
-        --math ~/Developer/vesuvius/docs/math --out vesuvius.html
+For vesuvius (config and knowledge in `docs/lantern` of the vesuvius repo):
+
+    V=~/Developer/vesuvius
+    bin/lantern index $V --db vesuvius.index.sqlite          # finds $V/docs/lantern/lantern.toml
+    bin/lantern build-db --index vesuvius.index.sqlite --knowledge $V/docs/lantern --math $V/docs/math \
+        --out vesuvius.lantern.sqlite
+    bin/lantern build --db vesuvius.lantern.sqlite --out vesuvius.html
+    bin/lantern check --knowledge $V/docs/lantern --index vesuvius.index.sqlite --repo $V --math $V/docs/math
     open vesuvius.html
 
 `--math` is a directory with the `.tex` notes, `macros.tex`, `anchors.tsv` and, when the PDF has been
 built there, its `.aux` (for equation numbers and PDF links) and `implemented_math.pdf`. Rendered
 equations are cached by a hash of their source in `.lantern-cache/math` next to the output (or
 `--cache`), so a rebuild only renders what changed. An equation that fails to render is shown as
-LaTeX source; it never stops the build. Problems (files in no concept, unknown labels, symbols in
-content.json that match nothing) are printed as warnings and listed in the page under
+LaTeX source; it never stops the build. Problems (files in no concept, unknown labels, symbol
+notes that match nothing) are printed as warnings and listed in the page under
 "How to read this page".
 
-Indexing the same commit again replaces it; other commits stay in the database, and `build` and
-`serve` use the latest unless `--commit` picks one.
+Indexing the same commit again replaces it; other commits stay in the index database, and
+`build-db` and `serve` use the latest unless `--commit` picks one. The knowledge database holds
+one commit.
+
+`check` validates the knowledge files (the concept tree, flows, layers, regions and their
+partitions, math labels, `[[references]]`, provenance, and that every sha256 still matches its
+text) and lists gaps (indexed files without a note, concept or layer) without failing on them.
+`reanchor` re-attaches knowledge after lines moved (next section but one).
 
 Tests: `python3 -m unittest -v` from the repository root. They index the tiny C++ project in
-`tests/sample` (copied to a temporary git repository), build its page from
-`tests/sample/content.json` and `tests/sample_math`, check the database, the page data and, when
+`tests/sample` (copied to a temporary git repository), build its knowledge database from
+`tests/sample/docs/lantern` and `tests/sample_math` and its page from that, re-anchor its regions
+after inserting comment lines, index a small Python package, check the database, the page data and, when
 node is installed, run the page script against a minimal fake DOM over every route
 (`tests/viewer_smoke.js`). The Graphviz and LaTeX test is skipped when those are missing.
 
@@ -103,7 +121,7 @@ time; the script draws text, cards and the code on top.
   then a function's numbered sections, then groups, then statements in a standard form ("Loop over
   k (12 lines): calls refine and check; may throw"), then the real lines. Opening one card unfolds
   only that step. Levels with a single child are skipped and a function has at most three
-  abstract levels. Written regions from content.json (purple, "Lantern note") override the
+  abstract levels. Written regions from the knowledge files (purple, "Lantern note") override the
   sections built from the syntax tree (teal, "standard form", from the `statements` table); notes
   from the index (amber, "from the index") cover callees, `[IM]` equations and named options.
   Hovering a line shows the innermost note in the right margin; `A` cycles notes on hover, all,
@@ -151,11 +169,38 @@ centered or hover: when the centered target or a hover of 600 ms or more ends), 
 
 `lantern serve` still works and serves the older live page (a zoomable module map next to the
 code). It loads Cytoscape.js, elkjs and CodeMirror from a CDN, so it needs network access; it does
-not read content.json. `build` is the supported way to look at a project.
+not read the knowledge. `build` is the supported way to look at a project.
 
-## content.json: conceptual layers
+## Knowledge files (docs/lantern): conceptual layers
 
-Lantern's format for the layers above the code. Every key except `concepts` is optional.
+Lantern's format for the layers above the code, kept in the project's repository next to the code
+it describes (vesuvius: `docs/lantern/`). One directory:
+
+    project.json               {"format": 1, "project": {...}, "settings": {...}}
+    concepts.json              {"concepts": [...], "flows": [...]}
+    layers.json                {"layers": [...]}
+    files/<source path>.json   one per source file: {"path": "src/problem.cpp", "note": {...},
+                               "symbols": {"<key>": {...}}, "regions": [...], "facts": [...]}
+    lantern.toml               the index configuration (found by lantern index when not at the repo root)
+
+Split per source file so that a change to one file touches one knowledge file. In memory (and
+below) the directory reads as one content object; `lantern/knowledge.py` has `load`, `split`
+and `join`, and `tools/split_content.py` turns an old single `content.json` into a directory and
+checks that it reads back unchanged. A symbol note in `files/<path>.json` belongs to that file
+(its `file` is implied).
+
+**Provenance.** Every item (the project, each concept, flow, layer, file note, symbol note and
+region) carries
+
+    "provenance": {"generated_by": {"model": "claude-sonnet-5-5", "prompt": "content", "version": "draft-1", "date": "2026-12-03"},
+                   "inputs": {"file:src/problem.cpp": "<sha256 of that input>"},
+                   "reviewed": null,                       // or {"by": "<name>", "date": "<date>"}
+                   "reanchored": {"date": ..., "commit": ..., "from": [a, b] or "<old sha256>", "method": "exact|comments|window|absorbed"}}
+
+`reanchored` is added by `lantern reanchor`. The knowledge database lists the items nobody has
+reviewed (view `unreviewed_items`).
+
+The content object (each item may also hold its provenance; every key except `concepts` is optional):
 
     {
       "project": {"title": "vesuvius", "plain": "3-6 plain sentences: what it computes, for whom, inputs, outputs"},
@@ -217,23 +262,65 @@ Lantern's format for the layers above the code. Every key except `concepts` is o
   layer, folder, file, symbol (`name` or `name@path`) or equation label; a backticked name links
   when it resolves to exactly one place.
 * **Facts** (`"facts": [{"target": "<stable id>", "kind": "...", "payload": {...}}]`) are shown as
-  badges on the target. Nothing produces them yet.
+  badges on the target. In the directory they sit in the file their target belongs to.
+
+## Knowledge database (lantern build-db)
+
+One SQLite file: the index tables copied from the index database (one commit; the plugin's facts
+renamed `plugin_facts`) plus the tables of `lantern/knowledge_schema.sql`. Every row names its
+target by a stable id: `top`, `concept:<id>`, `flow:<from>><to>`, `layer:<id>`, `folder:<path>`,
+`file:<path>`, `symbol:<qualified name>@<path>`, `region:<path>:<a>-<b>`, `eq:<label>`.
+
+| Table or view | What it holds |
+|---|---|
+| knowledge_meta | where it came from, when, the math macros, the PDF link |
+| project_note, concepts, concept_members, flows, layers, layer_members | the conceptual layers; `item` holds each item as written (JSON) |
+| file_notes, symbol_notes, regions | notes and regions with `sha256`, the hash of the text now (`current_sha256`) and `stale` |
+| extra_files | concept and layer members that are not indexed, with their text |
+| math_labels, math_aux, math_anchors, im_tags | equations and sections from the .tex files, numbers from the .aux, anchors.tsv, and the `[IM label]` tags found in the code |
+| links | `[[name]]` references (kind `ref`) and backticked names that resolve (`auto`), source and target as stable ids; target NULL when unresolved |
+| provenance | per item: model, prompt, version, date, input hashes, reviewer and date |
+| facts | any producer's facts about any target: target, kind, payload JSON, source, produced_at, input sha256 (the knowledge files and the plugin today; SymPy results, coverage, review findings later) |
+| search | FTS5 over every text: notes, regions, flows, math, file text, symbol signatures and docs |
+| stale_items, unreviewed_items, functions_without_regions, unresolved_links | views for the audit |
+
+Examples: `SELECT target FROM search WHERE search MATCH 'shift invert'`,
+`SELECT * FROM functions_without_regions WHERE lines > 15`.
+
+**One hash rule** (build-db, build, check, reanchor): a file note holds the sha256 of the file's
+bytes (as the indexer stores it); a symbol note or a region holds the sha256 of its lines joined
+with newlines, with or without a final newline; a symbol note may instead hold the index's
+`code_hash` (the exact extent, by columns). Files are read as bytes without newline translation.
+
+## Re-attaching knowledge after lines move (lantern reanchor)
+
+For each region whose sha256 no longer matches its lines, `reanchor` takes the old text from git
+(the `--rev` revisions, else the file's recent history: the version whose lines hash to the stored
+sha256) and finds it in the current file: when the file is the old one plus comment-only lines,
+through that alignment; otherwise the exact text near the old place (inside the parent region's new
+range), then the same text with added comment-only lines (such as `[IM]` tags). Comment lines that
+end up between partition children go to the following child, so sections still tile their
+function. File and symbol notes (symbols need `--index`) get their hash refreshed when only comment
+lines were added. What cannot be re-attached is listed and left unchanged.
 
 ## Configuration: lantern.toml
 
-Read from `--config`, else `<repo>/lantern.toml`, else defaults. Every key is optional.
+Read from `--config`, else `<repo>/lantern.toml`, else `<repo>/docs/lantern/lantern.toml`, else defaults. Every key is optional.
 
     [project]
     name = "vesuvius"                       # default: the directory name
 
     [index]
-    languages = ["cpp"]                     # which file extensions to store and index
+    languages = ["cpp", "python"]           # which file extensions to store and index
     indexer = "auto"                        # auto | scip-clang | libclang
     compdb = "build/compile_commands.json"  # relative to the repo; --compdb overrides
     extra_args = []                         # appended to every compile command (libclang)
     llvm_prefix = "/opt/homebrew/opt/llvm"
     scip_clang = "scip-clang"
     jobs = 0                                # 0 = number of CPUs
+
+    [index.python]                          # optional, per language: index only these files of it
+    paths = ["tools/*.py", "tests/reference/*.py"]
 
     [paths]
     exclude = ["third_party/**", "refs/**"] # added to the defaults (third_party, build*, ...)
@@ -266,12 +353,14 @@ A plugin adds project-specific facts without changing Lantern. It is a Python mo
 
 `ctx` has `repo`, `config`, `options`, `db` (sqlite3 connection), `commit_id`, and helpers
 `files()`, `symbols(kind=None)`, `symbol(qualified_name_or_key)`. Facts go to the `facts` table
-and show on the symbol's detail panel. `tests/sample/lantern_plugin.py` is a minimal example.
+of the index (`plugin_facts` in the knowledge database, and into its generic `facts` table as
+`symbol:` or `file:` targets) and show on the symbol's detail panel of `lantern serve`. `tests/sample/lantern_plugin.py` is a minimal example.
 No vesuvius plugin exists yet.
 
 ## Schema
 
-`lantern/schema.sql` is the reference. Lines and columns are 1-based, end column exclusive, columns
+`lantern/schema.sql` is the reference for the index database (`lantern/knowledge_schema.sql` for
+what the knowledge database adds). Lines and columns are 1-based, end column exclusive, columns
 in characters.
 
 | Table | What it holds |
@@ -292,7 +381,7 @@ excluded directories are dropped. Function parameters and local variables are no
 
 ## Indexer backends
 
-Both produce the same records (`lantern/model.py`) and share the loader (`lantern/index.py`).
+All produce the same records (`lantern/model.py`) and share the loader (`lantern/index.py`).
 
 * `lantern/backends/libclang_backend.py`: one libclang parse per translation unit, run as parallel
   worker processes. MPI compiler wrappers (`mpicxx`) are asked for their include flags, and the
@@ -305,15 +394,23 @@ Both produce the same records (`lantern/model.py`) and share the loader (`lanter
   decoder (no dependency). It is tested on a hand-made index only; it has not been run against real
   scip-clang output yet. SCIP has no call graph, so calls and uses come from references inside a
   definition's enclosing range when the indexer emits one.
+* `lantern/backends/python_backend.py` (languages = ["python"]): the standard library `ast`
+  module, deterministic. Functions, classes and methods are symbols (key `py:<path>:<qualname>`,
+  qualified name `<file stem>.<qualname>`); calls, uses and inheritance are resolved within the
+  indexed files (local and enclosing definitions, `import x`, `from x import y as z`, relative
+  imports, `self.method`, `Class.member`); imports of indexed modules are `includes` between
+  files. Calls through other objects are not resolved, and function bodies get no `statements`.
 
 ## Roadmap
 
 1. Done: index, cross-references, config, plugin hook.
-2. Done: the generated page with conceptual layers (content.json), Graphviz diagrams, plain
+2. Done: the generated page with conceptual layers (the knowledge files), Graphviz diagrams, plain
    explanations with stale flags, and the math from the notes. Then the structure view (layers,
    layer breaks), the navigation guide and semantic zoom.
 3. Anchored flowcharts per function: nodes tied to line ranges, shown beside the code, marked stale
    when the symbol's code hash changes.
-4. Sofia Flow (C++) as the second project, with its own content.json.
-5. Later: more languages through indexer hooks (scip-python, scip-typescript, ...), diffs between
-   two indexed commits.
+3a. Done: the knowledge files in the project repo with provenance, the knowledge database
+   (build-db) that the page is rendered from, `check`, `reanchor`, and Python indexing.
+4. Sofia Flow (C++ and Python) as the second project, with its own docs/lantern.
+5. Later: more languages through indexer hooks (scip-typescript, ...), diffs between two indexed
+   commits.
