@@ -245,7 +245,7 @@ class Resolver:
             for m in re.finditer(r"::|\.", q):
                 self.tails.setdefault(q[m.end():], []).append(q)
         # every part of every qualified name, at any depth: a Class::member whose first part is a project class
-        # nested in a namespace (DB in leveldb::DB) is the project's, not another library's
+        # nested in a namespace (Store in proj::Store) is the project's, not another library's
         self.scopes = {part for q in self.qnames for part in q.split("::") if part}
         self.external = list(s.get("external_prefixes", []))
         self.labels = set()  # labels of the LaTeX notes and label tables: a name that is a label is not code
