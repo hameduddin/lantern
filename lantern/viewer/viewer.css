@@ -334,7 +334,8 @@ html.dark body > *:not(#top), html.dark #vopt, html.dark #xmenu, html.dark #hits
 html.dark body, html.dark #main { background: var(--bg); }
 html.dark body { background: #141414; }
 /* Print: no header or chrome, only the middle view; each margin note prints as a block after the
-   last line it annotates; rows, notes and headings do not split across pages */
+   last line it annotates, or before the first line when it covers more than 30 lines; rows, notes
+   and headings do not split across pages */
 table.code tr.pnote { display: none; }
 @media print {
   html, body { height: auto; background: #fff; }

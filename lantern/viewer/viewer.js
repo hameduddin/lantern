@@ -2296,24 +2296,30 @@
     var lo = sym ? sym.l : line, hi = sym ? sym.e : line;
     var rows = [];
     var folds = foldSpans(f, lines.length, lo), fi = 0;
-    // for print: each margin note as a row after the last line it annotates (hidden on screen)
-    var notes = codeNotes(f, lines.length), pnotes = {};
-    if (SET.notes) notes.forEach(function (x) { (pnotes[x.b] = pnotes[x.b] || []).push(x); });
+    // for print: each margin note as a row after the last line it annotates, or before the first line
+    // when the stretch is longer than 30 lines, so the note is not pages away from its start (hidden
+    // on screen)
+    var notes = codeNotes(f, lines.length), pnotes = {}, pfirst = {};
+    if (SET.notes) notes.forEach(function (x) {
+      if (x.b - x.a + 1 > 30) (pfirst[x.a] = pfirst[x.a] || []).push(x); else (pnotes[x.b] = pnotes[x.b] || []).push(x);
+    });
+    function pnoteRow(list, order) {
+      var seen = {};
+      return '<tr class="pnote"><td class="n"></td><td>' + list.sort(order)
+        .map(function (x) { var h = noteInner(x), key = h.replace(/<[^>]*>/g, ""); if (seen[key]) return ""; seen[key] = 1; return '<div class="pn">' + h + "</div>"; }).join("") + "</td></tr>";
+    }
     for (var k = 0; k < lines.length; k++) {
       var ln = k + 1;
       var cls = ln === line && !sym ? "target" : (lo && ln >= lo && ln <= hi ? "hl" : "");
       while (fi < folds.length && folds[fi].b < ln) fi++;
       var fd = folds[fi] && ln >= folds[fi].a ? folds[fi] : null;
+      if (pfirst[ln]) rows.push(pnoteRow(pfirst[ln], function (x, y) { return (y.b - y.a) - (x.b - x.a); }));
       if (fd && ln === fd.a) rows.push('<tr class="foldrow" data-fold="' + fi + '"><td class="n"></td><td><button type="button" class="fold" data-fold="' + fi +
         '" title="Show these lines">' + esc(plural(fd.b - fd.a + 1, "line") + ": " + fd.label) + "</button></td></tr>");
       if (fd) cls = (cls ? cls + " " : "") + "fh";
       rows.push('<tr id="L' + ln + '" data-n="' + ln + '"' + (cls ? ' class="' + cls + '"' : "") + '><td class="n"><a href="#code/' + esc(f.path) + ":" + ln +
         '" tabindex="-1">' + ln + "</a></td><td>" + lineHtml(lines[k], lang, occByLine[ln], state, f) + "</td></tr>");
-      if (pnotes[ln]) {
-        var seen = {};
-        rows.push('<tr class="pnote"><td class="n"></td><td>' + pnotes[ln].sort(function (x, y) { return (x.b - x.a) - (y.b - y.a); })
-          .map(function (x) { var h = noteInner(x), key = h.replace(/<[^>]*>/g, ""); if (seen[key]) return ""; seen[key] = 1; return '<div class="pn">' + h + "</div>"; }).join("") + "</td></tr>");
-      }
+      if (pnotes[ln]) rows.push(pnoteRow(pnotes[ln], function (x, y) { return (x.b - x.a) - (y.b - y.a); }));
     }
     v.innerHTML = h + '<div class="codewrap' + (SET.notes && notes.length ? "" : " nomargin") + '"><div class="codescroll"><div class="codecol"><div class="regs" aria-hidden="true"></div><div class="rng" hidden></div><div class="lrngs" aria-hidden="true"></div>' +
       '<table class="code"><tbody>' + rows.join("") + '</tbody></table></div></div><div class="margin" aria-label="Notes on the code"><div class="mi">' +
@@ -2443,7 +2449,7 @@
   // the geometry of the code rows: y(n) is the top of line n, a folded span counting as one row
   function rowGeom() {
     var v = $("view"), t = v.querySelector ? v.querySelector("table.code") : null;
-    var r = t && t.querySelector("tr:not(.fh):not(.foldrow)");
+    var r = t && t.querySelector("tr:not(.fh):not(.foldrow):not(.pnote)");
     if (!r || !r.offsetHeight) return null;
     var top = t.offsetTop, h = r.offsetHeight, folds = (CODE && CODE.folds || []).filter(function (fd) { return !fd.open; });
     return { top: top, h: h, y: function (n) {
