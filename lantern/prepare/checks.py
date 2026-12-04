@@ -252,7 +252,7 @@ def concepts(package, knowledge, added_edges=None, findings=None):
         phi = cut / den if den > 0 else 0.0
         row = {"concept": c, "files": len(t.files[c]), "cut": cut, "volume": vol, "conductance": phi}
         if why:  # measured, reported, not gated
-            apart.append(dict(row, exempt=why))
+            apart.append(dict(row, exempt=why, rule=COHESION_EXEMPT_RULE, files_list=sorted(t.files[c])))
             continue
         rows.append(row)
         if phi >= T["cohesion"]["conductance_max"]:
@@ -378,6 +378,10 @@ def _descriptions(ctx, t, fnd):
 
 # ---------------------------------------------------------------- step 6 gate 5: blind round trip
 
+COHESION_EXEMPT_RULE = ("exempt from gate 3: every file of the group has class test in skeleton/inventory.json, "
+                        "or the group or a concept above it has side: true, or most of its files sit in layers with side")
+
+
 def _cohesion_exempt(ctx, t, c):
     """Why a group is exempt from gate 3, or None: a group of test files only, or a side group (the group or a
     concept above it has side: true, or most of its files sit in side layers). Such groups are tied to the code
@@ -435,7 +439,8 @@ def roundtrip_sample(package, knowledge, seed, out):
         files.append({"id": fid, "language": ctx.inv[p].get("language"),
                       "leading_comment": scrub(ctx.inv[p].get("leading_comment")), "declarations": decl})
         g = assign[p][0]
-        key[fid] = {"path": p, "group": g, "folder_matches_group": folder_of(p) == main_folder.get(g)}
+        key[fid] = {"path": p, "group": g, "folder_matches_group": folder_of(p) == main_folder.get(g),
+                    "left_out": {"include_guard": guard} if guard else {}}
     groups = [{"id": g, "title": t.cons[g].get("title"), "plain": t.cons[g].get("plain"),
                "under": [t.cons[x].get("title") for x in t.chain(g)[:-1]]} for g in t.leaves]
     os.makedirs(out, exist_ok=True)
@@ -687,7 +692,7 @@ def public_symbols(ctx):
     if os.path.exists(p):
         with open(p, encoding="utf-8") as f:
             eps = {(e["name"], e["path"]) for e in json.load(f)}
-    out = set()
+    out, plain = set(), []
     for sid, s in ix.symbols.items():
         path = ix.sym_path(sid)
         inv = ctx.inv.get(path) or {}
@@ -714,19 +719,36 @@ def public_symbols(ctx):
                     or (kind == "variable" and (parent is None or parent["kind"] == "namespace")) \
                     or (kind in ("field", "enumerator") and s["documentation"] and _doc_form(ix, sid, path)):
                 out.add((name, path, kind))
+            elif kind in ("field", "enumerator") and s["documentation"]:
+                ev = _evidence(ix, sid, path)
+                plain.append({"name": name, "kind": kind, "at": f"{path}:{s['name_line'] or s['start_line']}",
+                              "comment": f"{path}:{ev['lines'][0]}-{ev['lines'][1]}" if ev["lines"] else None,
+                              "comment_text": ev["text"], "why": "plain comment, not counted"})
+    ctx.plain_not_counted = sorted(plain, key=lambda r: r["at"])
     return sorted(out)
 
 
-def _doc_form(ix, sid, path):
-    """A field or enumerator documented in a doc comment form of its file type (///, /** */), not a plain
-    comment (the index takes plain comments too)."""
+PUBLIC_RULE = ("C and C++: functions, classes, structs, unions, enums and namespace variables declared or defined "
+               "in a header, macros used in another file; Python: module-level functions and classes and methods of "
+               "public classes without a leading underscore; entry points always; test files only their test cases")
+DOC_RULE = ("a field or enumerator needs a note only when a documentation comment form of its file type "
+            "(/// or /** */ in C and C++) documents it; a plain comment does not count")
+
+
+def _evidence(ix, sid, path):
+    """The comment evidence of a symbol (lantern.comments.evidence)."""
     f = ix.file_by_path.get(path)
     if f is None:
-        return False
+        return {"kind": "none", "lines": None, "text": None}
     if "_lines" not in f:
         f["_lines"] = (f.get("text") or "").split("\n")
     s = ix.symbols[sid]
-    return comments.doc_form(f["_lines"], s["name_line"] or s["start_line"] or 0, path)
+    return comments.evidence(f["_lines"], s["name_line"] or s["start_line"] or 0, path)
+
+
+def _doc_form(ix, sid, path):
+    """A field or enumerator documented in a doc comment form of its file type (DOC_RULE)."""
+    return _evidence(ix, sid, path)["kind"] == "doc-form"
 
 
 def coverage(package, knowledge, only=None, findings=None):
@@ -745,13 +767,24 @@ def coverage(package, knowledge, only=None, findings=None):
             have.add((n, p or e.get("file")))
     fmiss = [{"id": f"file:{p}", "path": p} for p in files if not (notes.get(p) or {}).get("plain", "").strip()]
     pub = [x for x in public_symbols(ctx) if x[1] in fset]
-    smiss = [{"id": f"symbol:{n}@{p}", "name": n, "path": p, "kind": k} for n, p, k in pub if (n, p) not in have]
+    sid_of = {(s["qualified_name"] or s["name"], ctx.ix.sym_path(i)): i for i, s in ctx.ix.symbols.items()}
+    smiss = []
+    for n, p, k in pub:
+        if (n, p) not in have:
+            i = sid_of.get((n, p))
+            ev = _evidence(ctx.ix, i, p) if i is not None else {"kind": "none", "lines": None, "text": None}
+            line = (ctx.ix.symbols[i]["name_line"] or ctx.ix.symbols[i]["start_line"]) if i is not None else None
+            smiss.append({"id": f"symbol:{n}@{p}", "name": n, "path": p, "kind": k, "at": f"{p}:{line}",
+                          "comment": dict(ev, lines=f"{p}:{ev['lines'][0]}-{ev['lines'][1]}" if ev["lines"] else None)})
+    plain = [r for r in getattr(ctx, "plain_not_counted", []) if r["at"].split(":")[0] in fset]
     cases = [c for c in _cases(ctx) if c.get("macro") and c["path"] in fset]
     cmiss = [{"id": f"test:{c['name']}@{c['path']}", "name": c["name"], "path": c["path"]} for c in cases
              if (c["name"], c["path"]) not in have]
     gates = [_gate("file notes", len(files), fmiss, fnd, {"files": len(files), "with_note": len(files) - len(fmiss)}),
              _gate("public symbol notes", len(pub), smiss, fnd, {"symbols": len(pub), "with_note": len(pub) - len(smiss),
-                                                                  "by_kind": _count(k for _, _, k in pub)}),
+                                                                  "by_kind": _count(k for _, _, k in pub),
+                                                                  "rule": PUBLIC_RULE, "rule_fields": DOC_RULE,
+                                                                  "plain_comment_not_counted": plain}),
              _gate("test case notes", len(cases), cmiss, fnd, {"cases": len(cases), "with_note": len(cases) - len(cmiss)})]
     return _result("coverage", gates, inputs={"knowledge": os.path.abspath(knowledge), "only": only, "findings": findings})
 

@@ -57,7 +57,9 @@ def collect(repo, tracked, s):
 def write(out_dir, h, docs, tracked, log):
     d = os.path.join(out_dir, "history")
     rows = [{"hash": c["hash"], "date": c["date"], "merge": c["merge"], "mass": c["mass"], "subject": c["subject"],
-             "body": c["body"], "files": len(c["files"])} for c in h["commits"]]
+             "body": c["body"], "files": len(c["files"]),
+             **({"mass_why": f"{len(c['files'])} files, more than {h['mass_limit']}"} if c["mass"] else {})}
+            for c in h["commits"]]
     write_jsonl(os.path.join(d, "commits.jsonl"), rows)
     named_by_rec, named_by_doc = {}, {}
     for r in docs["records"]:

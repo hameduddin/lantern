@@ -150,7 +150,9 @@ def _sym_line(d):
     sig = f" {d['signature']}" if d.get("signature") else ""
     rng = f"{d['line']}-{d['end_line']}" if d.get("end_line") and d["end_line"] != d["line"] else f"{d['line']}"
     doc = f": {' '.join(d['doc'].split())[:300]}" if d.get("doc") else ""
-    return f"- {d['kind']} {d['name']}{sig} [{rng}]{doc}"
+    c = d.get("comment") or {}
+    ev = f" (comment {c['kind']}, lines {c['lines'][0]}-{c['lines'][1]})" if c.get("lines") else " (no comment)"
+    return f"- {d['kind']} {d['name']}{sig} [{rng}]{ev}{doc}"
 
 
 def file_entries(ctx, path, central):
@@ -206,7 +208,7 @@ def file_entries(ctx, path, central):
 
 
 SECTIONS = ["concept", "layer", "declarations", "callers", "callees", "math", "documents", "tests", "history"]
-TITLES = {"concept": "Concept", "layer": "Layer", "declarations": "Declarations (kind, name, signature, lines, doc)",
+TITLES = {"concept": "Concept", "layer": "Layer", "declarations": "Declarations (kind, name, signature, lines, comment kind and lines, doc)",
           "callers": "Callers in other files", "callees": "Callees in other files",
           "math": "Math references", "documents": "Document references", "tests": "Tests that reach it",
           "history": "History (commits without mass commits, records)"}

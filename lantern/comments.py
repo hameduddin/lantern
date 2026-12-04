@@ -335,6 +335,57 @@ def doc_form(lines, line, path):
     return False
 
 
+def evidence(lines, line, path):
+    """The comment a declaration at line (1-based) carries, as evidence the reader can check:
+    {"kind": "doc-form" | "plain" | "none", "lines": [first, last] or None, "text": its first line or None}.
+    The block just above counts (a licence notice or a directive does not), or a comment on the line itself."""
+    sp = spec(path)
+    if not sp or not 1 <= line <= len(lines):
+        return {"kind": "none", "lines": None, "text": None}
+    marks = sp.get("doc_line", []) + [a for a, _ in sp.get("doc_block", [])] + sp.get("docstring", [])
+    for a, b, t in blocks(lines, path):
+        if b == line - 1 and t and not is_licence(t):
+            doc = any(lines[k - 1].strip().startswith(m) for k in range(a, b + 1) for m in marks)
+            return {"kind": "doc-form" if doc else "plain", "lines": [a, b], "text": t.split(". ")[0][:160]}
+        if a >= line:
+            break
+    own = comment_text(lines[line - 1], path)
+    if own and own.strip() and scan([lines[line - 1]], path)[0] == "code":
+        doc = any(m + "<" in lines[line - 1] for m in marks)
+        return {"kind": "doc-form" if doc else "plain", "lines": [line, line],
+                "text": _strip(own, sp).lstrip("<").strip()[:160] or None}
+    return {"kind": "none", "lines": None, "text": None}
+
+
+def leading_evidence(text, path):
+    """The leading comment with its evidence: {"text": first sentence or None, "lines": [a, b] or None,
+    "skipped": [{"lines": [a, b], "why": "licence" | "directive" | "empty"}]} for the comments passed over."""
+    lines = (text or "").split("\n")
+    kinds = scan(lines, path)
+    sp = spec(path)
+    bl = {a: (b, t) for a, b, t in blocks(lines, path)}
+    out = {"text": None, "lines": None, "skipped": []}
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if not s or s.startswith("#!") and i == 0:
+            i += 1
+            continue
+        if (i + 1) in bl:
+            b, t = bl[i + 1]
+            if t and not is_licence(t):
+                out.update(text=_first_sentence(t), lines=[i + 1, b])
+                return out
+            out["skipped"].append({"lines": [i + 1, b], "why": "licence" if t else "directive or empty"})
+            i = b
+            continue
+        if kinds[i] == "code" and sp.get("preprocessor") and re.match(r"#\s*(ifndef|define|pragma\s+once)\b", s):
+            i += 1
+            continue
+        return out
+    return out
+
+
 def include_guard(text, path):
     """The macro of a header's include guard (#ifndef X then #define X as the first code lines), or None."""
     if not spec(path).get("preprocessor"):

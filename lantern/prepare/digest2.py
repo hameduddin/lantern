@@ -57,6 +57,9 @@ def write(ctx, rows, package, log):
 
     # 10
     L = head(10, "file and symbol notes", "packs/index.json, packs/batches/, skeleton/declarations.jsonl")
+    L[1:1] = ["", "Rule: " + checks.DOC_RULE + "; each declaration carries its comment evidence (kind doc-form, plain "
+              "or none, the comment's lines, its first line) in skeleton/declarations.jsonl, and lantern checks "
+              "coverage lists the fields and enumerators with only a plain comment as plain_comment_not_counted."]
     documented = set()
     for sid, s in ctx.ix.symbols.items():
         if (s["documentation"] or "").strip():

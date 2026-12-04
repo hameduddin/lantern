@@ -434,6 +434,14 @@ Records are found without configuration when three or more documents of one fold
 the start of their file names (`0007-use-x.md`); `[prepare] records` names them otherwise. Rename
 history is not followed. A build tree is only read, never configured.
 
+Scripts give evidence, the agent verifies: every choice `prepare`, `packs` and `checks` make for the agent
+names its rule and the file:line or ids it rests on. Declarations carry their comment evidence (`comment`:
+kind `doc-form`, `plain` or `none`, the comment's lines, its first line); the inventory gives the lines of
+each file's leading comment and the comments passed over (`comments_skipped`: licence notices,
+directives); mass commits carry `mass_why`; hubs list `used_by` and `uses`; document names and paths list
+where they are mentioned (`at`, doc:line); groups exempt from gate 3 carry the rule and their files; the
+round trip key lists what was left out of each file (include guards).
+
 ## Context packs (lantern packs)
 
 Phase 2 of section 7 of docs/knowledge-agent-instructions.md, run on a package after step 9:
@@ -528,8 +536,10 @@ Where the instructions leave a formula open, the checks read it as follows:
 - **Math.** Each symbol of the anchors table (comma separated, notes in parentheses dropped) occurs in the
   text of the file its row names; every label a code line cites is a label of the notes.
 - **Coverage.** Every indexed file needs a note; public symbols: in C and C++ functions, classes, structs,
-  unions, enums and namespace variables declared or defined in a header, fields and enumerators only with
-  a doc comment, macros used in another file; in Python module-level functions and classes and methods of
+  unions, enums and namespace variables declared or defined in a header, fields and enumerators only when
+  a documentation comment form of the file type documents them (`///`, `/** */`; a plain comment does not
+  count, and each such field is listed as `plain_comment_not_counted` with its file:line and the comment's
+  lines), macros used in another file; in Python module-level functions and classes and methods of
   public classes, without a leading underscore; entry points always; test files only their test cases,
   keyed by the case name (`name` or `name@path`).
 - **Audit.** Written notes are file, symbol and region notes with text; when any carries

@@ -123,7 +123,8 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
         rule = "configured" if match_any(p, s["hubs"]) else (
             "fan-in" if fi >= need and fo <= s["hub_max_fan_out"] else None)
         if rule and not match_any(p, s["not_hubs"]):
-            hubs.append({"path": p, "fan_in": fi, "fan_out": fo, "rule": rule})
+            hubs.append({"path": p, "fan_in": fi, "fan_out": fo, "rule": rule,
+                         "used_by": sorted(fan_in.get(p, ())), "uses": sorted(fan_out.get(p, ()))})
     hub_set = {h["path"] for h in hubs}
     write_json(os.path.join(d, "hubs.json"), {"rule": f"used by at least {need:g} files (of {len(active)} non-test "
                                                       f"files with edges) and using at most {s['hub_max_fan_out']}, "

@@ -597,9 +597,11 @@ def build(repo, out_dir, tracked, ix, cfg, s, history, log):
     for m in men_rows:
         tgt = paths if m["kind"] == "path" else names
         k = m["text"]
-        e = tgt.setdefault(k, {"text": k, "mentions": 0, "docs": set()})
+        e = tgt.setdefault(k, {"text": k, "mentions": 0, "docs": set(), "at": []})
         e["mentions"] += 1
         e["docs"].add(m["doc"])
+        if len(e["at"]) < 5:
+            e["at"].append(f"{m['doc']}:{m['line']}")  # where to read the mention (docs/mentions.jsonl has all)
         if m["kind"] == "path":
             e.update({"how": m["how"], "target": m["target"], "candidates": m["candidates"], "indexed": m["indexed"]})
         else:

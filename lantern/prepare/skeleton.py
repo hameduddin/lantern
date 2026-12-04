@@ -9,6 +9,15 @@ from lantern.prepare.util import (TYPE_KINDS, folder_of, is_function, is_generat
                                   tarjan, write_json, write_jsonl, write_text)
 
 
+def _leading(f):
+    """Inventory fields of a file's leading comment, with the lines it comes from and the comments passed over
+    (licence notices, directives) so a reader can check the choice."""
+    from lantern.comments import leading_evidence
+
+    e = leading_evidence(f["text"], f["path"])
+    return {"leading_comment": e["text"], "leading_comment_lines": e["lines"], "comments_skipped": e["skipped"]}
+
+
 def leading_comment(text, path):
     """The first sentence of the comment at the top of a file that is not a licence notice (lantern/comments.py)."""
     from lantern.comments import leading_comment as lead
@@ -190,25 +199,29 @@ def build(out_dir, ix, g, s, build_info, log):
                     "folder": folder_of(f["path"]), "class": g.cls[f["id"]], "sha256": f["sha256"],
                     "symbols": len(ss), "functions": sum(1 for x in ss if is_function(x) and x["is_defined"]),
                     "types": sum(1 for x in ss if x["kind"] in TYPE_KINDS), "entry_point": f["path"] in ep_files,
-                    "targets": targets_of.get(f["path"], []), "leading_comment": leading_comment(f["text"], f["path"])})
+                    "targets": targets_of.get(f["path"], []), **_leading(f)})
     write_json(os.path.join(d, "inventory.json"), inv)
 
     from lantern.prepare.testcases import generated
 
+    from lantern import comments
+
     gen = generated(ix, s)  # symbols a test macro generates are shown as their test case (tests/cases.jsonl)
-    decl = []
+    decl, flines = [], {}
     for f in files:
         for sid in sorted(syms_by_file.get(f["id"], []), key=lambda i: (ix.symbols[i]["start_line"] or 0, i)):
             sym = ix.symbols[sid]
             if sym["kind"] in ("namespace", "namespace_alias") or sid in gen:
                 continue
             doc = (sym["documentation"] or "").strip().split("\n")[0][:200] or None
-            decl.append({"path": f["path"], "line": sym["start_line"], "end_line": sym["end_line"],
+            if f["id"] not in flines:
+                flines[f["id"]] = (f["text"] or "").split("\n")
+            ev = comments.evidence(flines[f["id"]], sym["name_line"] or sym["start_line"] or 0, f["path"])
+            decl.append({"path": f["path"], "line": sym["start_line"], "end_line": sym["end_line"], "comment": ev,
                          "kind": sym["kind"], "name": sym["qualified_name"], "key": sym["key"],
                          "defined": bool(sym["is_defined"]), "signature": sym["signature"], "doc": doc,
                          "parent": ix.symbols[sym["parent_id"]]["qualified_name"] if sym["parent_id"] in ix.symbols else None})
     write_jsonl(os.path.join(d, "declarations.jsonl"), decl)
-    from lantern import comments
 
     labels = [{"path": f["path"], "line": no, "label": lab, "text": text}
               for f in files for no, lab, text in comments.labelled(f["text"], f["path"])]
