@@ -90,6 +90,25 @@ the user is looking at and working on (recent targets weighted by dwell, the cur
 failed searches) and offer live support without the user restating context. Live use needs the
 local helper endpoint; the exported JSONL serves offline analysis. The log stays local.
 
+### Context builder (to build with the helper)
+
+The log can grow without limit (Reset log clears it); the context handed to an agent must be
+small and still precise. A script turns the log plus the knowledge database into a context of a
+fixed token budget:
+
+1. Current state: view, level of detail, centered target, visible targets, open sheet and its
+   line range, selection, any pinned cards.
+2. Attention scores per target: time centered, dwell hovers, clicks and sheet time, each decayed
+   by recency (a half-life of minutes), rolled up the hierarchy (region > function > file >
+   concept) so scattered looks inside one function add up.
+3. Recent trail: the last steps with repeats merged ("slepc_eps.cpp > MumpsRetry::set_up,
+   4 min, back and forth with refine.cpp").
+4. Signals: failed searches, loops between the same views, long dwell on one explanation,
+   explanations opened and closed quickly.
+5. Expansion within the budget: the top targets get the most detail (code lines on screen,
+   their regions, the equation), the next ones a summary line, the rest only their names; stop
+   when the budget is spent. Every item keeps its stable id so the agent can ask for more.
+
 ## Appendix: the prompts used for vesuvius (first drafts of the skills)
 
 These were run as one-off agents on 2026-12-03. Paths refer to that session's scratch folders.
