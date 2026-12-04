@@ -192,6 +192,25 @@ name the [IM label]s they cover, and run_all.py. To hook them in:
    the local helper; the live assistant may draft a new sympy check, but only sympy's result is
    trusted, never the LLM's algebra.
 
+## Later: review notes and flags (owner, 2026-12-03; not designed yet, needs care)
+
+Purpose: review a codebase over several sittings and keep track of what you have reviewed, what you have not, and where you have questions.
+
+- What a reviewer adds: free-text notes and flags or tags (reviewed, question, suspect, follow up, and user-defined) on any item that has an id: concept, layer, file, symbol, region, single line, equation, glossary term, arrow.
+- Where it lives: in the page by default (browser storage, the same as the interaction log), so it survives closing and reopening the page with no server.
+- The database has room for it from the start: review tables (reviewer, item id, kind, text, tags, created, updated, the commit and content hash the item had when the note was written). Exporting the database can optionally include them ("with my review notes"), and an exported database can be loaded back into a page.
+- Care needed before building: identity of reviewers; merging notes from several reviewers or sittings; notes on items that moved or changed between commits (reuse reanchor and the hashes; flag notes whose item changed since); privacy (notes never leave the browser unless exported); notes are never mixed into the generated knowledge, and they are always shown as the reader's own.
+- Uses that follow: review progress per stage and file ("41 of 113 files reviewed"), a list of open questions, filters in the outline, and context for the live assistant.
+
+## Later: records of verification runs (owner, 2026-12-03; not designed yet)
+
+Purpose: when you look at a part of the code, see which verification runs exercise it and what each run shows.
+
+- Optional database tables: verification runs (name, kind: unit test, benchmark against a paper, convergence study, sympy derivation check, MPI or sanitizer run; command; commit; date; machine and build flags; result; numbers against the reference with tolerances; log location), and links from each run to the items it covers (tests to functions from the call graph and coverage; benchmarks to the physics and solver paths they use; sympy scripts to the equation labels they check).
+- On the page: a "Verified by" section for each item, with what each run signifies in plain words ("reproduces Orr-Sommerfeld omega to 1e-10 against Orszag 1971 at Re 10000"), its date and commit, and a warning when the code changed after the last run.
+- Sources for vesuvius: Catch2 tags and results, check.sh logs, the README validation table, docs/math/sympy/run_all.py output, refs/README.md for the papers.
+- Hook now: none beyond keeping item ids stable; the tables are added when this is designed.
+
 ## What must exist now (hooks), so all of the above stays an extension, not a rewrite
 
 Owner decision (2026-12-03): do not build the items above yet; make sure the structure allows them.
