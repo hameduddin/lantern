@@ -1,0 +1,649 @@
+r"""Data for readability: the math symbol of each code identifier, a glossary with its matches in the
+notes, and the boilerplate spans of each source file. Written into the knowledge database by
+'lantern build-db'; the page reads only the database.
+
+1. symbol_math: the \codemap{...} tables of the math notes (columns Symbol, Code, Type) read per file
+   section (\filesec{path}{label}); one row per code identifier.
+2. glossary: docs/lantern/glossary.json, and glossary_matches: where each term occurs in the text
+   fields of the knowledge items.
+3. boilerplate: line spans of include blocks, error-check wrappers, logging and blank or comment-only
+   runs, from the file text and the statements table.
+"""
+
+import json
+import os
+import re
+
+from lantern.reanchor import comment_only
+
+GLOSSARY_FILE = "glossary.json"
+GLOSSARY_FORMAT = 1
+CASES = ("exact", "fold")
+FOUND_BAD = ("none", "nofile")
+
+# ------------------------------------------------------------------------------------------------
+# 1. codemap tables
+
+
+def _strip_comments(text):
+    return "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in text.split("\n"))
+
+
+def _group(s, i):
+    """The brace group that opens at s[i]: (content, index after it); (None, len(s)) if it never closes."""
+    depth = 0
+    j = i
+    while j < len(s):
+        c = s[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return s[i + 1:j], j + 1
+        j += 1
+    return None, len(s)
+
+
+def _split_top(s, sep):
+    r"""Split at brace depth 0 on a row end (sep "row": a double backslash) or a cell separator (sep "cell": &)."""
+    out, depth, cur, j = [], 0, [], 0
+    while j < len(s):
+        c = s[j]
+        if c == "\\":
+            if sep == "row" and s[j + 1:j + 2] == "\\" and depth == 0:
+                out.append("".join(cur))
+                cur = []
+                j += 2
+                continue
+            cur.append(s[j:j + 2])
+            j += 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        if c == "&" and sep == "cell" and depth == 0:
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        j += 1
+    out.append("".join(cur))
+    return out
+
+
+def unescape_tex(s):
+    s = s.replace("\\textunderscore", "_").replace("\\textasciitilde", "~").replace("\\allowbreak", "")
+    return re.sub(r"\\([_{}#%&$])", r"\1", s)
+
+
+IDENT = r"[A-Za-z_]\w*"
+HEAD = re.compile(rf"(?:::)?({IDENT}(?:(?:::|\.|->){IDENT})*)")
+
+
+def split_commas(s):
+    """Split a math fragment at commas outside braces and parentheses."""
+    out, depth, cur = [], 0, []
+    for c in s:
+        if c in "{(":
+            depth += 1
+        elif c in "})":
+            depth -= 1
+        if c == "," and depth == 0:
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+    out.append("".join(cur).strip())
+    return [x for x in out if x]
+
+
+def code_items(cell):
+    r"""The code items of a Code cell, in order: [{"code", "role", "identifier"}]. role: primary; related
+    (inside parentheses, such as a type or an option field); part (after '=' or a product, such as the
+    operands of h = fd_rel * re). identifier is None when the item names no identifier (\dots, "u")."""
+    items, pos, depth, after_eq = [], 0, 0, False
+    while True:
+        k = cell.find("\\code{", pos)
+        text = cell[pos:k if k >= 0 else len(cell)]
+        for c in text:
+            depth += (c == "(") - (c == ")")
+        depth = max(depth, 0)
+        if "," in text or ";" in text:
+            after_eq = False
+        elif "=" in text or "\\cdot" in text:
+            after_eq = True
+        if k < 0:
+            break
+        body, pos = _group(cell, k + 5)
+        if body is None:
+            break
+        code = unescape_tex(body).strip()
+        m = None if code.startswith("_") else HEAD.match(code)
+        items.append({"code": code, "identifier": m.group(1) if m else None,
+                      "role": "related" if depth > 0 else ("part" if after_eq else "primary")})
+    return items
+
+
+def plain_cell(cell):
+    r"""A Type cell as plain text: \code{x} becomes x; math stays between dollar signs."""
+    out, pos = [], 0
+    while True:
+        k = cell.find("\\code{", pos)
+        if k < 0:
+            out.append(cell[pos:])
+            break
+        out.append(cell[pos:k])
+        body, pos = _group(cell, k + 5)
+        out.append(unescape_tex(body or ""))
+    return re.sub(r"\s+", " ", unescape_tex("".join(out))).strip()
+
+
+def occurs(identifier, text):
+    """'exact' when the identifier as written is in the text (as whole words), 'member' when only its
+    last component is (NeutralOptions::ds as ds), else 'none'."""
+    def word(s):
+        return re.search(r"(?<!\w)" + re.escape(s) + r"(?!\w)", text)
+    if word(identifier):
+        return "exact"
+    last = re.split(r"::|\.|->", identifier)[-1]
+    return "member" if word(last) else "none"
+
+
+def _found(identifier, text, path, paths, text_of):
+    """occurs() in the file, else 'companion' when the file next to it (foo.cpp, foo.hpp) has it."""
+    f = occurs(identifier, text)
+    if f != "none":
+        return f
+    stem = os.path.splitext(os.path.basename(path))[0]
+    for p in sorted(paths):
+        if p != path and os.path.splitext(os.path.basename(p))[0] == stem and text_of(p):
+            if occurs(identifier, text_of(p)) != "none":
+                return "companion"
+    return "none"
+
+
+def resolve_path(sec, paths):
+    r"""The indexed file a \filesec path names: exact, else the path that ends with it (src/ first)."""
+    if sec in paths:
+        return sec, None
+    cands = sorted(p for p in paths if p.endswith("/" + sec))
+    if not cands:
+        return sec, "not an indexed file"
+    cands.sort(key=lambda p: (not p.startswith("src/"), not p.startswith("include/"), p))
+    return cands[0], (f"ambiguous, took {cands[0]} of {len(cands)}" if len(cands) > 1 else None)
+
+
+def parse_codemaps(math_dir, paths, text_of):
+    r"""Rows of the codemap tables and the problems met. paths: the indexed file paths; text_of(path) the
+    text of a file (None when unknown). Row keys: tex_file, seq, sec_path, path, label, identifier, short,
+    code, role, math, symbol_cell, paired, meaning, found."""
+    rows, problems = [], []
+    seq = 0
+    for name in sorted(os.listdir(math_dir)):
+        if not name.endswith(".tex") or name == "macros.tex":
+            continue
+        with open(os.path.join(math_dir, name), encoding="utf-8") as f:
+            s = _strip_comments(f.read())
+        events = sorted([(m.start(), "sec", m) for m in re.finditer(r"\\filesec\{", s)] +
+                        [(m.start(), "map", m) for m in re.finditer(r"\\codemap\{", s)], key=lambda e: e[0])
+        sec = label = None
+        for at, kind, m in events:
+            if kind == "sec":
+                a, j = _group(s, m.end() - 1)
+                b, _ = _group(s, j)
+                sec, label = unescape_tex(a or "").strip(), (b or "").strip()
+                continue
+            body, _ = _group(s, m.end() - 1)
+            if body is None:
+                problems.append((name, sec, label, "codemap", "braces do not close"))
+                continue
+            path, why = resolve_path(sec, paths) if sec else (None, "codemap before any \\filesec")
+            if why:
+                problems.append((name, sec, label, "file", why))
+            text = text_of(path) if path else None
+            for raw in _split_top(body, "row"):
+                raw = raw.strip()
+                if not raw:
+                    continue
+                cells = _split_top(raw, "cell")
+                if len(cells) != 3:
+                    problems.append((name, sec, label, "row", f"{len(cells)} cells: {raw[:60]}"))
+                    continue
+                symc, codec, typec = (c.strip() for c in cells)
+                segs = re.findall(r"\$([^$]*)\$", symc)
+                items = code_items(codec)
+                for it in items:
+                    if it["identifier"] is None and it["code"] not in ("\\dots", "\\ldots"):
+                        problems.append((name, sec, label, "skipped", f"{it['code']} names no identifier"))
+                prim = [it for it in items if it["identifier"] and it["role"] == "primary"]
+                parts = segs
+                if len(prim) > 1 and len(segs) != len(prim):
+                    flat = [x for sg in segs for x in split_commas(sg)]
+                    parts = flat if len(flat) == len(prim) else segs
+                paired = len(prim) > 1 and len(parts) == len(prim)
+                whole = ", ".join(segs) if segs else "\\text{" + symc + "}"
+                cur, k = whole, -1
+                for it in items:
+                    if not it["identifier"]:
+                        continue
+                    if it["role"] == "primary":
+                        k += 1
+                        cur = parts[k] if paired else whole
+                    ident = it["identifier"]
+                    seq += 1
+                    rows.append({
+                        "tex_file": name, "seq": seq, "sec_path": sec, "path": path, "label": label,
+                        "identifier": ident, "short": re.split(r"::|\.|->", ident)[-1], "code": it["code"],
+                        "role": it["role"], "math": cur, "symbol_cell": symc, "paired": int(paired),
+                        "meaning": plain_cell(typec),
+                        "found": "nofile" if text is None else _found(ident, text, path, paths, text_of)})
+    return rows, problems
+
+
+# ------------------------------------------------------------------------------------------------
+# 2. glossary
+
+
+def load_glossary(knowledge_dir):
+    """The glossary dict, or None when the knowledge directory has none."""
+    p = os.path.join(knowledge_dir, GLOSSARY_FILE)
+    if not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def term_aliases(t):
+    """[(text, case)] a term matches: its own name first, then its aliases (a string takes the term's case)."""
+    case = t.get("case", "fold")
+    out = [(t["term"], case)]
+    for a in t.get("aliases") or []:
+        out.append((a, case) if isinstance(a, str) else (a["text"], a.get("case", case)))
+    return out
+
+
+def alias_regex(text, case, plural=True):
+    """Whole words, not part of an identifier or a file name (floquet.cpp, src/floquet); a space or hyphen
+    inside the alias matches a run of spaces and hyphens; an optional plural s or es after an alias that
+    ends in a letter."""
+    parts = re.split(r"(?<=[\w+])[\s\-]+(?=\w)", text.strip())
+    body = r"[\s\-]+".join(re.escape(p) for p in parts)
+    if plural and text[-1:].isalpha() and len(text) > 2:
+        body += r"(?:e?s)?"
+    # not part of an identifier or a file name: no word character or slash before or after, no
+    # 'name.' before it or '.name' after it, no '::' on either side
+    return re.compile(r"(?<![A-Za-z0-9_/])(?<![A-Za-z0-9_]\.)(?<!::)" + body + r"(?![A-Za-z0-9_/])(?!\.[A-Za-z0-9_])(?!::)",
+                      re.I if case == "fold" else 0)
+
+
+def compile_glossary(g):
+    """[(term id, regex)] for every alias of every term."""
+    out = []
+    for t in (g or {}).get("terms") or []:
+        for text, case in term_aliases(t):
+            out.append((t["id"], alias_regex(text, case, t.get("plural", True))))
+    return out
+
+
+MASK = re.compile(r"\[\[.*?\]\]|`[^`]*`|\$[^$]*\$", re.S)
+
+
+def find_matches(text, compiled):
+    """Non-overlapping matches [(start, end, term id)] in text, longest first, never inside a code span
+    (backticks), a [[link]] or a math span; ties go to the earlier start, then to the earlier term."""
+    blocked = [(m.start(), m.end()) for m in MASK.finditer(text)]
+    cands = []
+    for tid, rx in compiled:
+        for m in rx.finditer(text):
+            if not any(a < m.end() and m.start() < b for a, b in blocked):
+                cands.append((m.start(), m.end(), tid))
+    cands.sort(key=lambda c: (-(c[1] - c[0]), c[0]))
+    taken, out = [], []
+    for a, b, tid in cands:
+        if any(a < y and x < b for x, y in taken):
+            continue
+        taken.append((a, b))
+        out.append((a, b, tid))
+    return sorted(out)
+
+
+def utf16(s, i):
+    """Offset i of s in UTF-16 code units, which is what the page's JavaScript counts."""
+    return len(s[:i].encode("utf-16-le")) // 2
+
+
+TEXT_FIELDS = ("title", "plain", "analogy", "label", "explanation", "explain", "note", "summary")
+
+
+def item_text_fields(item):
+    return [(k, item[k]) for k in TEXT_FIELDS if isinstance(item.get(k), str) and item[k]]
+
+
+def match_item(target, item, compiled):
+    """Rows (target, field, term id, offset, length, text) for one knowledge item: the first occurrence of
+    each term over the item's text fields in TEXT_FIELDS order; a longer match wins an overlap."""
+    seen, rows = set(), []
+    for field, text in item_text_fields(item):
+        for a, b, tid in find_matches(text, compiled):
+            if tid in seen:
+                continue
+            seen.add(tid)
+            rows.append((target, field, tid, utf16(text, a), utf16(text, b) - utf16(text, a), text[a:b]))
+    return rows
+
+
+def check_glossary(g, labels=None, names=None):
+    """Errors in a glossary dict. labels: math labels it may link (None: not checked); names: indexed
+    qualified symbol names (None: not checked)."""
+    errs = []
+    if not isinstance(g, dict) or g.get("format") != GLOSSARY_FORMAT or not isinstance(g.get("terms"), list):
+        return [f"glossary: expected {{format: {GLOSSARY_FORMAT}, terms: [...]}}"]
+    ids, seen = set(), {}
+    for i, t in enumerate(g["terms"]):
+        w = f"glossary term #{i} {t.get('id') if isinstance(t, dict) else t!r}"
+        if not isinstance(t, dict):
+            errs.append(w + ": not an object")
+            continue
+        tid = t.get("id")
+        if not isinstance(tid, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_.\-]*", tid or ""):
+            errs.append(w + ": id must be a lowercase slug")
+        elif tid in ids:
+            errs.append(w + ": duplicate id")
+        ids.add(tid)
+        if not t.get("term") or not isinstance(t.get("term"), str):
+            errs.append(w + ": no term")
+            continue
+        if t.get("case", "fold") not in CASES:
+            errs.append(w + ": case must be exact or fold")
+        al = t.get("aliases", [])
+        if not isinstance(al, list):
+            errs.append(w + ": aliases must be a list")
+            al = []
+        for a in al:
+            if not (isinstance(a, str) and a) and not (isinstance(a, dict) and a.get("text") and a.get("case", "fold") in CASES):
+                errs.append(w + f": bad alias {a!r}")
+        for text, _ in term_aliases(t):
+            if not isinstance(text, str):
+                continue
+            key = re.sub(r"[\s\-]+", " ", text).lower()
+            other = seen.get(key)
+            if other and other != tid:
+                errs.append(w + f": alias {text!r} is also an alias of {other}")
+            seen[key] = tid
+        p = t.get("plain")
+        if not isinstance(p, str) or not p.strip():
+            errs.append(w + ": no plain definition")
+        elif re.search(r"[.!?][\"')]*\s+[A-Z]", p):
+            errs.append(w + ": the definition must be one sentence")
+        if t.get("label") and labels is not None and t["label"] not in labels:
+            errs.append(w + f": unknown math label {t['label']}")
+        if t.get("symbol") and names is not None and t["symbol"] not in names:
+            errs.append(w + f": symbol {t['symbol']} matches no indexed symbol")
+        pv = t.get("provenance")
+        if not isinstance(pv, dict) or not (pv.get("generated_by") or {}).get("model") or "reviewed" not in pv:
+            errs.append(w + ": no provenance (generated_by.model and reviewed)")
+    s = json.dumps(g, ensure_ascii=False)
+    if chr(0x2014) in s or chr(0x2013) in s:
+        errs.append("glossary: em or en dash present")
+    return errs
+
+
+# ------------------------------------------------------------------------------------------------
+# 3. boilerplate
+
+MIN_RUN = 2  # shortest run of blank or comment-only lines that is recorded
+INCLUDE_CPP = re.compile(r"^\s*#\s*include\b")
+INCLUDE_PY = re.compile(r"^(?:import\s|from\s+\S+\s+import\b)")
+CHECK_CALL = re.compile(
+    r"^(?:[\w:<>]+\s+)?(?:ierr\s*=\s*)?(?:[A-Za-z_]\w*::)*"
+    r"(?:check|PetscCall\w*|PetscCheck\w*|PetscAssert\w*|CHKERR\w*|SETERR\w*|CHECK_\w+|[A-Z][A-Z0-9]*_CHECK\w*)\s*\(")
+CHECK_ASSIGN = re.compile(r"^(?:PetscErrorCode\s+)?ierr\s*=")
+CHECK_IF = re.compile(
+    r"^if\s*\(\s*!?\s*(?:ierr|info|err|errc|rc|ret|retval|status|stat|error|herr)\s*"
+    r"(?:\)|(?:!=|==|<|>|<=|>=)\s*(?:0|\w*SUCCESS\w*)\s*\))")
+CHECK_IF_MAX_LINES = 6
+LOG_CPP = re.compile(
+    r"^(?:std::)?(?:fprintf\s*\(\s*(?:stderr|stdout)\b|printf\s*\(|puts\s*\(|fputs\s*\(.*\b(?:stderr|stdout)\b|"
+    r"fflush\s*\(\s*(?:stderr|stdout)\s*\)|(?:cerr|cout|clog)\s*<<)|"
+    r"^(?:PetscCall\w*\s*\(\s*)?Petsc(?:F|Synchronized)*Printf\w*\s*\(|^Kokkos::printf\s*\(|^warn\w*\s*\(")
+LOG_PY = re.compile(
+    r"^(?:print\s*\(.*\bfile\s*=\s*sys\.std(?:err|out)|sys\.std(?:err|out)\.(?:write|flush)\s*\(|"
+    r"logging\.\w+\s*\(|log(?:ger)?\.(?:debug|info|warning|error|critical)\s*\()")
+RANKY = r"(?:[\w.]*rank[\w.]*|root|is_root|master|is_master|leader)"
+RANK0_IF = re.compile(rf"^if\s*\(\s*(?:{RANKY}\s*==\s*0|!\s*{RANKY}|is_root|master|is_master|\w*rank0\w*)\s*\)")
+
+
+def _code_lines(path, lines):
+    """Per line: True for a blank line, 'c' for a comment-only line (block comments included), else False."""
+    py = path.endswith(".py")
+    out, inblock = [], False
+    for ln in lines:
+        s = ln.strip()
+        if inblock:
+            out.append("c")
+            if "*/" in s:
+                inblock = False
+                if s.split("*/", 1)[1].strip():
+                    out[-1] = False
+            continue
+        if not s:
+            out.append(True)
+        elif comment_only(ln, path):
+            out.append("c")
+        elif not py and s.startswith("/*"):
+            out.append("c")
+            inblock = "*/" not in s
+        else:
+            out.append(False)
+    return out
+
+
+def _join(lines, a, b):
+    return " ".join(x.strip() for x in lines[a - 1:b])
+
+
+def _merge(spans, blank):
+    """Merge spans [(a, b, count)] of one kind that are separated by blank lines only."""
+    out = []
+    for a, b, n in sorted(spans):
+        if out and all(blank[i - 1] is True for i in range(out[-1][1] + 1, a)):
+            out[-1] = (out[-1][0], b, out[-1][2] + n)
+        else:
+            out.append((a, b, n))
+    return out
+
+
+def classify_boilerplate(path, text, stmts):
+    """Boilerplate spans of one file: [(start, end, kind, count)] sorted by start, never overlapping.
+    kind: include (count: include or import lines), check (count: check statements), log (count: print
+    statements), blank_comment (count: lines; runs of at least MIN_RUN). stmts: the statements rows of the
+    file as (idx, symbol_id, start_line, end_line, kind, parent_idx); empty when the file has none."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    n = len(lines)
+    py = path.endswith(".py")
+    cl = _code_lines(path, lines)
+    taken = [None] * (n + 2)
+    spans = []
+
+    def claim(a, b, kind, count):
+        spans.append((a, b, kind, count))
+        for i in range(a, b + 1):
+            taken[i] = kind
+
+    def free(a, b):
+        return all(taken[i] is None for i in range(a, b + 1))
+
+    # include blocks: includes with blank or comment-only lines between them
+    rx = INCLUDE_PY if py else INCLUDE_CPP
+    i = 1
+    while i <= n:
+        if rx.match(lines[i - 1]):
+            last, cnt, j = i, 1, i
+            while j < n:
+                j += 1
+                s = lines[j - 1]
+                if rx.match(s):
+                    last, cnt = j, cnt + 1
+                    if py and "(" in s and ")" not in s:  # a multi-line import
+                        while j < n and ")" not in lines[j - 1]:
+                            j += 1
+                        last = j
+                elif cl[j - 1] is False:
+                    break
+            claim(i, last, "include", cnt)
+            i = last + 1
+        else:
+            i += 1
+
+    # statements by first line; the text of each
+    by_start = {}
+    for idx, sym, a, b, kind, par in sorted(stmts, key=lambda r: (r[2], -r[3])):
+        by_start.setdefault(a, []).append((idx, sym, a, b, kind, par))
+    logrx = LOG_PY if py else LOG_CPP
+
+    def call_spans(rx_list, kinds=("call", "expr", "macro", "decl", "assign")):
+        out = []
+        for a, group in by_start.items():
+            for idx, sym, _, b, kind, par in group:
+                if kind in kinds and any(r.match(_join(lines, a, b)) for r in rx_list):
+                    out.append((a, b, idx, sym))
+                    break
+        return out
+
+    # log: print statements; an if on rank 0 whose body is only prints is one span
+    logs = call_spans([logrx])
+    if not stmts:  # no statements for the file: single lines
+        logs = [(i, i, None, None) for i in range(1, n + 1) if logrx.match(lines[i - 1].strip())]
+    logset = {(a, b, idx, sym) for a, b, idx, sym in logs}
+    children = {}
+    for idx, sym, a, b, kind, par in stmts:
+        if par is not None:
+            children.setdefault((sym, par), []).append((idx, a, b))
+    log_by_id = {(sym, idx): (a, b) for a, b, idx, sym in logs}
+    wrappers = []
+    for a, group in by_start.items():
+        for idx, sym, _, b, kind, par in group:
+            head = _join(lines, a, a)
+            if kind == "if" and not py and RANK0_IF.match(head) and (sym, idx) not in log_by_id:
+                kids = children.get((sym, idx), [])
+                if kids and all((sym, k) in log_by_id for k, _, _ in kids):
+                    wrappers.append((a, b, len(kids), idx, sym))
+    inside = set()
+    for a, b, cnt, idx, sym in wrappers:
+        for k, _, _ in children[(sym, idx)]:
+            inside.add((sym, k))
+    log_items = [(a, b, 1) for a, b, idx, sym in logs if (sym, idx) not in inside and free(a, b)]
+    log_items += [(a, b, cnt) for a, b, cnt, idx, sym in wrappers if free(a, b)]
+    log_items = [x for x in log_items if free(x[0], x[1])]
+    for a, b, cnt in _merge(log_items, cl):
+        claim(a, b, "log", cnt)
+
+    # check: check(...), PetscCall(...), CHKERRQ(...), small if (ierr) / if (info != 0) blocks
+    if not py:
+        chk = call_spans([CHECK_CALL, CHECK_ASSIGN])
+        items = [(a, b, 1) for a, b, _, _ in chk]
+        for a, group in by_start.items():
+            for idx, sym, _, b, kind, par in group:
+                if kind == "if" and b - a + 1 <= CHECK_IF_MAX_LINES and CHECK_IF.match(_join(lines, a, a)):
+                    items.append((a, b, 1))
+        items = [x for x in items if free(x[0], x[1])]
+        # keep the outermost of nested items
+        items.sort(key=lambda x: (x[0], -x[1]))
+        outer = []
+        for a, b, c in items:
+            if outer and a <= outer[-1][1]:
+                continue
+            outer.append((a, b, c))
+        for a, b, cnt in _merge(outer, cl):
+            if free(a, b):
+                claim(a, b, "check", cnt)
+
+    # blank and comment-only runs
+    i = 1
+    while i <= n:
+        if cl[i - 1] and taken[i] is None:
+            j = i
+            while j < n and cl[j] and taken[j + 1] is None:
+                j += 1
+            if j - i + 1 >= MIN_RUN:
+                claim(i, j, "blank_comment", j - i + 1)
+            i = j + 1
+        else:
+            i += 1
+    return sorted(spans)
+
+
+# ------------------------------------------------------------------------------------------------
+# the database
+
+
+def _j(v):
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+def write_readability(db, cid, files, content, knowledge_dir, math_dir, log=lambda m: None):
+    """Fill symbol_math, glossary, glossary_matches and boilerplate. files: {path: row with id and text} of
+    the indexed files; content: the knowledge content (lantern.knowledge.load). Returns the row counts and
+    the unmatched identifiers."""
+    from lantern import knowledge as K
+
+    text_of = lambda p: files[p]["text"] if p in files else None
+    counts = {}
+    unmatched = []
+    if math_dir and os.path.isdir(math_dir):
+        rows, problems = parse_codemaps(math_dir, set(files), text_of)
+        db.executemany("INSERT INTO symbol_math (path, sec_path, label, identifier, short, code, role, math, "
+                       "symbol_cell, paired, meaning, found, tex_file, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       [(r["path"], r["sec_path"], r["label"], r["identifier"], r["short"], r["code"], r["role"],
+                         r["math"], r["symbol_cell"], r["paired"], r["meaning"], r["found"], r["tex_file"], r["seq"])
+                        for r in rows])
+        db.executemany("INSERT INTO symbol_math_problems VALUES (?,?,?,?,?)", problems)
+        unmatched = [(r["path"], r["identifier"], r["found"]) for r in rows if r["found"] in FOUND_BAD]
+        for p, ident, why in unmatched:
+            log(f"codemap: {ident} does not occur in {p}" if why == "none" else f"codemap: {ident}: no indexed file {p}")
+        counts["symbol_math"] = len(rows)
+    else:
+        counts["symbol_math"] = 0
+
+    g = load_glossary(knowledge_dir) if knowledge_dir else None
+    terms = (g or {}).get("terms") or []
+    for i, t in enumerate(terms):
+        db.execute("INSERT INTO glossary VALUES (?,?,?,?,?,?,?,?,?)",
+                   ("glossary:" + t["id"], t["id"], i, t["term"], _j([list(a) for a in term_aliases(t)]),
+                    t.get("plain") or "", t.get("label"), t.get("symbol"),
+                    _j({k: v for k, v in t.items() if k != K.PROV})))
+        p = t.get(K.PROV) or {}
+        gb = p.get("generated_by") or {}
+        r = p.get("reviewed") or {}
+        extra = {k: v for k, v in p.items() if k not in ("generated_by", "inputs", "reviewed")}
+        db.execute("INSERT INTO provenance VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   ("glossary:" + t["id"], "glossary", gb.get("model"), gb.get("prompt") or gb.get("skill"),
+                    gb.get("version"), gb.get("date"), _j(p.get("inputs") or {}), r.get("by"), r.get("date"),
+                    _j(extra) if extra else None))
+    compiled = compile_glossary(g)
+    mrows = []
+    if compiled:
+        for kind, target, item in K.items(content):
+            mrows += match_item(target, item, compiled)
+    db.executemany("INSERT INTO glossary_matches VALUES (?,?,?,?,?,?)", mrows)
+    counts["glossary"], counts["glossary_matches"] = len(terms), len(mrows)
+
+    stm = {}
+    for r in db.execute("SELECT file_id, idx, symbol_id, start_line, end_line, kind, parent_idx FROM statements "
+                        "WHERE commit_id=?", (cid,)):
+        stm.setdefault(r[0], []).append(tuple(r[1:]))
+    brows = []
+    for path, f in sorted(files.items()):
+        if f["text"]:
+            for a, b, kind, n in classify_boilerplate(path, f["text"], stm.get(f["id"], [])):
+                brows.append((path, a, b, kind, n))
+    db.executemany("INSERT INTO boilerplate VALUES (?,?,?,?,?)", brows)
+    counts["boilerplate"] = len(brows)
+    return counts, unmatched

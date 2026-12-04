@@ -303,6 +303,57 @@ bytes (as the indexer stores it); a symbol note or a region holds the sha256 of 
 with newlines, with or without a final newline; a symbol note may instead hold the index's
 `code_hash` (the exact extent, by columns). Files are read as bytes without newline translation.
 
+## Data for readability
+
+`build-db` also stores three kinds of data that the page uses to make code easier to read. All of it
+reaches the page through the knowledge database; the page reads nothing else. Code is in
+`lantern/readability.py`, tables in `lantern/knowledge_schema.sql`, tests in `tests/test_readability.py`.
+
+**Math symbol of a code identifier** (`symbol_math`, needs `--math`). The `\codemap{...}` tables of the
+math notes (columns Symbol, Code, Type; `\filesec{path}{label}` names the file) say which code
+identifier is which math symbol. One row per identifier of a row: `path` (the indexed file the section
+names, found by exact path or by suffix, `src/` first), `identifier` as written (`opt.tol`, `a.kx`,
+`NeutralOptions::ds`, `cb` for `cb[a][b]`), `short` (its last component), `code` (the whole `\code{...}`,
+`domega_dkx(op, kx, ep)`), `math` (the LaTeX of the symbol; the page renders it), `symbol_cell`,
+`meaning` (the Type column), `label`, `role`, `found`. Several symbols in a cell are paired with the
+identifiers of the row one to one when the counts agree (after splitting a cell like `$u,v,w$; $\eta$` at
+top-level commas), otherwise every identifier gets the whole cell (`paired` = 0). `role` is `primary`,
+`related` (inside parentheses: a type or an option field) or `part` (an operand after `=` or a
+product). Items that name no identifier (`"u"`, `\dots`, a suffix like `_s`) are listed in
+`symbol_math_problems` with unreadable rows and files that are not indexed. `found` says whether the
+identifier is in the file's text: `exact`, `member` (only the last component is, as `ds` for
+`NeutralOptions::ds`), `companion` (in the file next to it, `foo.hpp` for `foo.cpp`), `none` (nowhere:
+the note and the code disagree), `nofile`. The view `symbol_math_by_identifier` keeps one row per
+(path, identifier), the primary row first; `symbol_math_unmatched` lists the `none` and `nofile` rows,
+and `build-db` logs each of them.
+
+**Glossary** (`docs/lantern/glossary.json`, optional). `{"format": 1, "terms": [...]}`. A term has `id`
+(lowercase slug), `term`, `aliases` (strings, or `{"text", "case"}`), `case` (`fold`, the default, or
+`exact`, for acronyms and for words that are common in ordinary text; an alias string takes the term's
+case), `plain` (one plain sentence, no dashes), optional `label` (a label of `docs/math/anchors.tsv`) and
+`symbol` (an indexed qualified name), `plural` (false to stop the automatic `s` or `es`), and a
+`provenance` like every other knowledge item. `build-db` loads it into `glossary` and
+`provenance` (kind `glossary`, target `glossary:<id>`), and writes `glossary_matches`
+(target, field, term_id, offset_utf16, length_utf16, text) for every text field (`title`, `plain`,
+`analogy`, `label`) of every knowledge item: project, concepts, flows, layers, file notes, symbol notes
+and regions. Rules: whole words, and not part of an identifier or a file name (`floquet.cpp`,
+`cs::floquet`, `src/floquet`); a space or hyphen in an alias matches any run of spaces and hyphens;
+never inside a backtick code span, a `[[link]]` or a `$math$` span; the longest match wins an overlap;
+only the first occurrence of each term per item is recorded (fields in the order above). Offsets count
+UTF-16 code units, as the page's JavaScript does. `lantern check` validates the file (unique ids and
+aliases, one-sentence definitions, labels and symbols that exist, provenance, no em or en dashes).
+
+**Boilerplate spans** (`boilerplate`: path, start_line, end_line, kind, count), for folding. Computed from
+each indexed file's text and its `statements` rows; deterministic; spans never overlap. Kinds:
+`include` (a run of `#include` lines, or `import` lines in Python, with blank and comment-only lines
+between them; count = include lines), `check` (statements that start with `check(`, `PetscCall...`,
+`CHKERR...`, `PetscCheck...`, `ierr =`, and `if (ierr)`, `if (info != 0)` style blocks of at most 6 lines;
+neighbours separated only by blank lines are one span; count = statements), `log` (`fprintf(stderr...)`,
+`printf`, `std::cerr <<`, `PetscPrintf`, `warn...(` calls, and an `if (rank == 0)` whose body is only such
+prints, as one span; Python prints to `sys.stderr` and `logging` calls; count = statements) and
+`blank_comment` (runs of at least 2 blank or comment-only lines, block comments included; count =
+lines). A file without `statements` rows is scanned line by line for prints.
+
 ## Re-attaching knowledge after lines move (lantern reanchor)
 
 For each region whose sha256 no longer matches its lines, `reanchor` takes the old text from git

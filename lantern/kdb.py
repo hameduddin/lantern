@@ -14,6 +14,7 @@ import sqlite3
 from collections import defaultdict
 
 from lantern import knowledge as K
+from lantern import readability as R
 
 SCHEMA = os.path.join(os.path.dirname(__file__), "knowledge_schema.sql")
 FUNCTION_KINDS = ("function", "method", "constructor", "destructor")
@@ -224,6 +225,11 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     db.executemany("INSERT INTO facts (target, kind, payload, source, produced_at, input_sha256) VALUES (?,?,?,?,?,?)",
                    frows)
 
+    # ---- data for readability: math symbols of code identifiers, glossary and its matches, boilerplate
+    _, unmatched = R.write_readability(db, cid, files, content, knowledge_dir, math_dir, log=log)
+    if unmatched:
+        log(f"codemap: {len(unmatched)} identifiers do not occur in their file (view symbol_math_unmatched)")
+
     db.executemany("INSERT INTO knowledge_meta VALUES (?,?)", sorted(meta.items()))
     db.commit()
 
@@ -239,7 +245,7 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     counts = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in (
         "files", "symbols", "concepts", "flows", "layers", "file_notes", "symbol_notes", "regions", "statements",
         "links", "math_labels", "im_tags", "provenance", "facts", "search", "stale_items", "unreviewed_items",
-        "functions_without_regions", "unresolved_links")}
+        "functions_without_regions", "unresolved_links", "symbol_math", "glossary", "glossary_matches", "boilerplate")}
     db.close()
     log(f"wrote {out_path}: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
     return counts

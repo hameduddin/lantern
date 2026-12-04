@@ -199,3 +199,91 @@ CREATE VIEW functions_without_regions AS
 
 CREATE VIEW unresolved_links AS
     SELECT src, name, kind FROM links WHERE dst IS NULL;
+
+-- Data for readability (lantern/readability.py).
+-- symbol_math: the \codemap tables of the math notes, one row per code identifier of a file section.
+-- identifier is as written (opt.tol, NeutralOptions::ds, cb for cb[a][b]); short is its last component.
+-- math is the LaTeX of the symbol (a math-mode fragment, rendered by the page); symbol_cell is the whole
+-- Symbol cell; paired = 1 when the cell's symbols were matched one to one with the identifiers of the row.
+-- role: primary, related (inside parentheses), part (an operand after = or a product).
+-- found: exact (the identifier is in the file), member (its last component is), companion (it is in
+-- the file next to it, foo.hpp for foo.cpp), none (nowhere in that file), nofile (the section names no
+-- indexed file).
+CREATE TABLE symbol_math (
+    id           INTEGER PRIMARY KEY,
+    path         TEXT,                   -- the indexed file (the section's own path when none matches)
+    sec_path     TEXT,                   -- as written in \filesec
+    label        TEXT,                   -- the section label (core.chebyshev)
+    identifier   TEXT NOT NULL,
+    short        TEXT NOT NULL,
+    code         TEXT NOT NULL,          -- the whole \code{...} text (domega_dkx(op, kx, ep))
+    role         TEXT NOT NULL,
+    math         TEXT NOT NULL,
+    symbol_cell  TEXT NOT NULL,
+    paired       INTEGER NOT NULL,
+    meaning      TEXT,                   -- the Type column
+    found        TEXT NOT NULL,
+    tex_file     TEXT,
+    seq          INTEGER NOT NULL        -- order of appearance
+);
+CREATE INDEX symbol_math_by_path ON symbol_math(path, identifier);
+
+-- Things in the codemap tables that were not turned into rows (a file that is not indexed, a row that
+-- is not three cells, an item that names no identifier).
+CREATE TABLE symbol_math_problems (
+    tex_file  TEXT,
+    sec_path  TEXT,
+    label     TEXT,
+    kind      TEXT NOT NULL,             -- codemap, file, row, skipped
+    detail    TEXT
+);
+
+-- One row per (file, identifier): the primary row first, then the related, then the first written.
+CREATE VIEW symbol_math_by_identifier AS
+    SELECT path, identifier, short, math, meaning, label, role, found, code, symbol_cell, paired
+    FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY path, identifier
+                                       ORDER BY CASE role WHEN 'primary' THEN 0 WHEN 'related' THEN 1 ELSE 2 END, seq) AS rn
+          FROM symbol_math)
+    WHERE rn = 1;
+
+CREATE VIEW symbol_math_unmatched AS
+    SELECT path, identifier, code, label, found, tex_file FROM symbol_math WHERE found IN ('none', 'nofile');
+
+-- docs/lantern/glossary.json. aliases: JSON list of [text, case]; math_label and symbol are optional links.
+CREATE TABLE glossary (
+    target       TEXT NOT NULL,          -- glossary:<id>
+    id           TEXT PRIMARY KEY,
+    seq          INTEGER NOT NULL,
+    term         TEXT NOT NULL,
+    aliases      TEXT NOT NULL,          -- JSON: [[text, "exact" or "fold"], ...], the term itself first
+    plain        TEXT NOT NULL,
+    math_label   TEXT,
+    symbol       TEXT,
+    item         TEXT NOT NULL
+);
+
+-- Where the terms occur in the text fields of the knowledge items (title, plain, analogy, label, ...):
+-- the first occurrence of each term per item, the longest match winning an overlap, never inside a
+-- backtick code span, a [[link]] or a $math$ span. Offsets are in UTF-16 code units of the field text.
+CREATE TABLE glossary_matches (
+    target        TEXT NOT NULL,         -- the item that holds the text
+    field         TEXT NOT NULL,
+    term_id       TEXT NOT NULL,
+    offset_utf16  INTEGER NOT NULL,
+    length_utf16  INTEGER NOT NULL,
+    text          TEXT NOT NULL          -- the matched text
+);
+CREATE INDEX glossary_matches_by_target ON glossary_matches(target, field, offset_utf16);
+
+-- Boilerplate line spans per file, which the page may fold. kind: include (count = include or import
+-- lines), check (error-check wrappers: check(...), PetscCall(...), CHKERRQ(...), small if (ierr) blocks;
+-- count = statements), log (fprintf(stderr...), std::cerr, rank 0 prints; count = statements),
+-- blank_comment (runs of at least two blank or comment-only lines; count = lines). Spans do not overlap.
+CREATE TABLE boilerplate (
+    path        TEXT NOT NULL,
+    start_line  INTEGER NOT NULL,
+    end_line    INTEGER NOT NULL,
+    kind        TEXT NOT NULL,
+    count       INTEGER NOT NULL
+);
+CREATE INDEX boilerplate_by_path ON boilerplate(path, start_line);

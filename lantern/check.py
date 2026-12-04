@@ -3,7 +3,8 @@
 Errors (exit 1): concept tree, flows, layers, unknown math labels, symbol notes that match no
 indexed symbol, region rules (lines in range, nesting, partitions, depth), [[references]] that
 resolve to nothing, sha256 that no longer match the text (file notes, symbol notes, regions),
-items without provenance, em or en dashes.
+items without provenance, em or en dashes, and the glossary (glossary.json: ids, aliases, one-sentence
+definitions, math labels and symbols that exist, provenance).
 Gaps (printed, not errors): indexed files without a note, a concept or a layer.
 
 The sha256 rule is the same everywhere (build-db, build, reanchor, here): a file note holds the
@@ -20,6 +21,7 @@ import sqlite3
 
 from lantern import knowledge as K
 from lantern.build import read_anchors
+from lantern.readability import check_glossary, load_glossary
 from lantern.reanchor import comment_only
 
 RKINDS = {"auto", "fgroup", "function", "section", "math", "check", "loop", "group", "line"}
@@ -252,10 +254,15 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print):
     text = json.dumps(data, ensure_ascii=False)
     if chr(0x2014) in text or chr(0x2013) in text:
         err("em or en dash present")
+    gl = load_glossary(knowledge_dir)
+    if gl is not None:
+        for e in check_glossary(gl, labels if math_dir else None, names):
+            err(e)
     tops = [c for c in concepts.values() if c.get("parent") is None]
     log(f"regions {nreg}")
     log(f"concepts {len(concepts)} (top {len(tops)}), flows {len(data.get('flows', []))}, layers {len(layers)}, "
-        f"files {len(data.get('files', {}))}, symbols {len(data.get('symbols', {}))}")
+        f"files {len(data.get('files', {}))}, symbols {len(data.get('symbols', {}))}, "
+        f"glossary terms {len((gl or {}).get('terms') or [])}")
     for b in sorted(breaks):
         log("layer break: " + b)
     for g in gaps:
