@@ -12,6 +12,7 @@ or shows the LaTeX source of an equation. Nothing in the page touches the networ
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -878,7 +879,12 @@ def pack_chips(svg, packs, cols, gap_x=8.0, gap_y=7.0, pad=8.0):
     """'Show everything': Graphviz puts the rows of chips of a cluster on ranks shared with the whole
     drawing, so a cluster's rows sit at uneven distances. Each cluster of files only gets its chips
     again as an even grid under its title (columns as wide as their widest chip, centred), and its box
-    ends under the last row. Clusters keep their top, width and place."""
+    ends under the last row. Clusters keep their top, width and place.
+    In a drawing with edges the boxes keep their size and nothing else moves: Graphviz routed the
+    edges between the boxes where they are, so only the chips move, and an edge that ends at a chip
+    has its end bent to the chip's new place (see _follow_edges)."""
+    edges = 'class="edge' in svg
+    before = _item_boxes(svg)
     for gid, nids in packs.items():
         cs = _svg_group(svg, gid)
         if not cs:
@@ -923,10 +929,14 @@ def pack_chips(svg, packs, cols, gap_x=8.0, gap_y=7.0, pad=8.0):
         for n, (dx, dy) in moves.items():
             a, b = _svg_group(svg, n)
             svg = svg[:a] + _shift(svg[a:b], dx, dy) + svg[b:]
+        if edges:
+            continue
         a, b = _svg_group(svg, gid)
         cfrag = re.sub(r'(<path\b[^>]*?\sd=")[^"]*"', lambda m: m.group(1) + _rounded(cb[0], cb[1], cb[2], bottom) + '"',
                        svg[a:b], count=1)
         svg = svg[:a] + cfrag + svg[b:]
+    if edges:
+        return _follow_edges(svg, before, _item_boxes(svg))
     # then each cluster, the smallest first, closes up its contents: everything it holds moves up
     # to the item above it (or to its first row) and its box ends under its lowest content
     items = {}
@@ -990,6 +1000,76 @@ def pack_chips(svg, packs, cols, gap_x=8.0, gap_y=7.0, pad=8.0):
             head2 = re.sub(r'(\sheight=")([\d.]+)(pt)?', lambda m: m.group(1) + f"{float(m.group(2)) - cut:.2f}" + (m.group(3) or ""), head, count=1)
             head2 = head2.replace(vb.group(0), f'viewBox="{vb.group(1)} {vb.group(2)} {vb.group(3)} {float(vb.group(4)) - cut:.2f}"')
             svg = head2 + svg[len(head):]
+    return svg
+
+
+def _item_boxes(svg):
+    """{id: (box, is_cluster)} of every node and cluster of a Graphviz SVG."""
+    out = {}
+    for m in re.finditer(r'<g id="([^"]+)" class="(node|cluster)', svg):
+        g = _svg_group(svg, m.group(1))
+        b = _box_of(svg[g[0]:g[1]]) if g else None
+        if b:
+            out[m.group(1)] = (b, m.group(2) == "cluster")
+    return out
+
+
+def _follow_edges(svg, before, after, reach=12.0):
+    """Edge ends that follow the boxes they touch: before and after are the node and cluster boxes
+    ({id: (box, is_cluster)}) before and after some of them moved. Each end of an edge belongs to the
+    box nearest to it within reach (the outside of a node, the border of a cluster) and keeps its
+    place relative to that box; the arrowhead and the next control point move with it, the rest of
+    the route stays."""
+    def dist(p, b):
+        return math.hypot(max(b[0] - p[0], 0, p[0] - b[2]), max(b[1] - p[1], 0, p[1] - b[3]))
+
+    def border(p, b):
+        inside = b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3]
+        return min(p[0] - b[0], b[2] - p[0], p[1] - b[1], b[3] - p[1]) if inside else dist(p, b)
+
+    def offset(p):
+        near = [((border if cl else dist)(p, b), (b[2] - b[0]) * (b[3] - b[1]), k)
+                for k, (b, cl) in before.items() if k in after]
+        near = [x for x in near if x[0] <= reach]
+        if not near:
+            return (0.0, 0.0)
+        k = min(near)[2]
+        (a0, a1, a2, a3), (b0, b1, b2, b3) = before[k][0], after[k][0]
+        sx = (b2 - b0) / (a2 - a0) if a2 > a0 else 1.0
+        sy = (b3 - b1) / (a3 - a1) if a3 > a1 else 1.0
+        return (b0 + (p[0] - a0) * sx - p[0], b1 + (p[1] - a1) * sy - p[1])
+
+    def moved(text, offs):
+        nums, seps = _NUM.findall(text), _NUM.split(text)
+        out = seps[0]
+        for i, x in enumerate(nums):
+            o = offs[min(i // 2, len(offs) - 1)]
+            out += f"{float(x) + o[i % 2]:.2f}".rstrip("0").rstrip(".") + seps[i + 1]
+        return out
+
+    for eid in re.findall(r'<g id="([^"]+)" class="edge', svg):
+        g = _svg_group(svg, eid)
+        if not g:
+            continue
+        frag = svg[g[0]:g[1]]
+        pm = re.search(r'(<path\b[^>]*?\sd=")([^"]*)"', frag)
+        nums = [float(x) for x in _NUM.findall(pm.group(2))] if pm else []
+        if len(nums) < 4:
+            continue
+        p0, p1 = (nums[0], nums[1]), (nums[-2], nums[-1])
+        d0, d1 = offset(p0), offset(p1)
+        if max(map(abs, d0 + d1)) < 0.01:
+            continue
+        n = len(nums) // 2
+        offs = [d0 if i < 2 else d1 if i >= n - 2 else (0.0, 0.0) for i in range(n)]
+        frag = frag[:pm.start(2)] + moved(pm.group(2), offs) + frag[pm.end(2):]
+
+        def poly(m):
+            q = [float(x) for x in _NUM.findall(m.group(2))]
+            c = (sum(q[0::2]) / max(len(q) // 2, 1), sum(q[1::2]) / max(len(q) // 2, 1))
+            return m.group(1) + moved(m.group(2), [d0 if math.dist(c, p0) <= math.dist(c, p1) else d1]) + '"'
+        frag = re.sub(r'(<polygon\b[^>]*?\spoints=")([^"]*)"', poly, frag)
+        svg = svg[:g[0]] + frag + svg[g[1]:]
     return svg
 
 
