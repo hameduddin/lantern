@@ -699,9 +699,10 @@ class SampleIndex(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_reanchor_citations(self):
-        """Each line citation has its own record of the cited text (lantern stamp writes it). reanchor moves a
-        citation only when the cited lines with their neighbours are found exactly once; otherwise it reports
-        the reason, never moving by guess. Stable after the first run; nothing depends on another citation."""
+        """Each line citation has its own record of the cited text (lantern stamp writes it). reanchor and check
+        never move a citation: one whose lines with their neighbours are not where they were recorded (or were
+        not unique then or now) is reported with the reason, and the agent fixes it. Stable after the first
+        run; nothing depends on another citation; no citation is ever silently on the wrong code."""
         from lantern.citations import line_citations
         from lantern.reanchor import stamp
 
@@ -754,7 +755,7 @@ class SampleIndex(unittest.TestCase):
             for _ in range(3):
                 rep = reanchor(kdir, repo, log=lambda m: None, today="2026-12-05")
                 seen.append((json.dumps(K.read_dir(kdir), sort_keys=True),
-                             sorted((t, c, why.split(":")[0]) for t, c, why in rep["citations_not_shifted"])))
+                             sorted((t, c, why.split(":")[0]) for t, c, why in rep["citations_reported"])))
             self.assertEqual(seen[1], seen[2])  # nothing changes after the first run
             self.assertEqual(seen[0], seen[1])
             data = K.read_dir(kdir)
@@ -778,7 +779,8 @@ class SampleIndex(unittest.TestCase):
             edit(k, "c.cc", "]]", "]] and f at [[a.cc:2-4]]")
             stamp(k, repo, index, log=lambda m: None)
             got, bad, _ = runs(repo, k)
-            self.assertEqual((got["c.cc"], bad), ("g at [[a.cc:6-8]] and f at [[a.cc:2-4]]", []))
+            self.assertEqual((got["c.cc"], bad), ("g at [[a.cc:5-7]] and f at [[a.cc:2-4]]",
+                                                  [("file:c.cc", "a.cc:5-7", "the cited lines with their neighbours are now at a.cc")]))
             # C2: the agent fixes a citation by hand and stamps: the old record goes, the new one is checked
             repo, k = case("c2", {"a.cc": A1}, {"c.cc": "g at [[a.cc:5-7]]"})
             commit(repo, {"a.cc": INC})
@@ -791,8 +793,11 @@ class SampleIndex(unittest.TestCase):
             repo, k = case("p", {"a.cc": A1}, {"c.cc": "f [[a.cc:2]] and g [[a.cc:6]]"})
             commit(repo, {"a.cc": INC.replace("a();", "a(1);")})
             got, bad, _ = runs(repo, k)
-            self.assertEqual((got["c.cc"], [x[:2] for x in bad]), ("f [[a.cc:2]] and g [[a.cc:7]]", [("file:c.cc", "a.cc:2")]))
+            self.assertEqual((got["c.cc"], bad), ("f [[a.cc:2]] and g [[a.cc:6]]", [
+                ("file:c.cc", "a.cc:2", "the cited text is no longer in the file (changed or deleted)"),
+                ("file:c.cc", "a.cc:6", "the cited lines with their neighbours are now at a.cc")]))
             edit(k, "c.cc", "[[a.cc:2]]", "[[a.cc:3]]")
+            edit(k, "c.cc", "[[a.cc:6]]", "[[a.cc:7]]")
             stamp(k, repo, index, log=lambda m: None)
             got, bad, _ = runs(repo, k)
             self.assertEqual((got["c.cc"], bad), ("f [[a.cc:3]] and g [[a.cc:7]]", []))
@@ -805,7 +810,8 @@ class SampleIndex(unittest.TestCase):
             repo, k = case("own", {"a.cc": A1}, {"a.cc": "g [[a.cc:5-7]] and [[a.cc:40]]"})
             commit(repo, {"a.cc": "// c\n" + A1})
             got, bad, data = runs(repo, k)
-            self.assertEqual((got["a.cc"], [x[:2] for x in bad]), ("g [[a.cc:6-8]] and [[a.cc:40]]", [("file:a.cc", "a.cc:40")]))
+            self.assertEqual((got["a.cc"], [x[:2] for x in bad]), ("g [[a.cc:5-7]] and [[a.cc:40]]",
+                                                                   [("file:a.cc", "a.cc:40"), ("file:a.cc", "a.cc:5-7")]))
             self.assertEqual(data["files/a.cc.json"]["note"]["sha256"], H("// c\n" + A1))
             # KINDS: only line citations are recorded and moved, written as the resolver reads them
             repo, k = case("kinds", {"a.cc": A1}, {"c.cc": "[[eq:12]] [[commit:1234567]] [[record:5]] [[calls:f]] "
@@ -813,9 +819,10 @@ class SampleIndex(unittest.TestCase):
             commit(repo, {"a.cc": "// c\n" + A1})
             got, bad, data = runs(repo, k)
             self.assertEqual(got["c.cc"], "[[eq:12]] [[commit:1234567]] [[record:5]] [[calls:f]] [[doc:README.md#a]] "
-                                          "[[a.cc:6 ]] [[a.cc:6-8 | g]] [[f@a.cc]]")
+                                          "[[a.cc:5 ]] [[a.cc:5-7 | g]] [[f@a.cc]]")
             self.assertEqual((bad, sorted(data["files/c.cc.json"]["note"]["provenance"]["inputs"])),
-                             ([], ["cite:a.cc:6-6", "cite:a.cc:6-8"]))
+                             ([("file:c.cc", "a.cc:5 ", "the cited lines with their neighbours are now at a.cc"), ("file:c.cc", "a.cc:5-7 | g", "the cited lines with their neighbours are now at a.cc")],
+                              ["cite:a.cc:5-5", "cite:a.cc:5-7"]))
             # concept titles and flow labels carry citations too
             repo, k = case("flow", {"a.cc": A1}, {}, concepts={
                 "concepts": [{"id": "k", "title": "K [[a.cc:2]]", "plain": "see [[a.cc:5-7]]"}],
@@ -823,8 +830,9 @@ class SampleIndex(unittest.TestCase):
             commit(repo, {"a.cc": INC})
             _, bad, data = runs(repo, k)
             c = data["concepts.json"]
-            self.assertEqual((c["concepts"][0]["title"], c["concepts"][0]["plain"], c["flows"][0]["label"], bad),
-                             ("K [[a.cc:3]]", "see [[a.cc:6-8]]", "via [[a.cc:7]]", []))
+            self.assertEqual((c["concepts"][0]["title"], c["concepts"][0]["plain"], c["flows"][0]["label"], len(bad)),
+                             ("K [[a.cc:2]]", "see [[a.cc:5-7]]", "via [[a.cc:6]]", 3))
+            self.assertTrue(all(why == "the cited lines with their neighbours are now at a.cc" for _, _, why in bad), bad)
             # D1 to D3: the cited lines with their neighbours occur twice when stamped (two identical
             # functions): never passed or moved, whatever happens later; stamp says so when it records
             DUP = "int f() {\n  init();\n  return 0;\n}\nint g() {\n  init();\n  return 0;\n}\n"
@@ -846,7 +854,18 @@ class SampleIndex(unittest.TestCase):
             got, bad, _ = runs(repo, k)
             self.assertEqual((got["c.cc"], [x[:2] for x in bad]), ("X at [[a.cc:2-3]] and Y at [[a.cc:6-7]]",
                                                                    [("file:c.cc", "a.cc:2-3"), ("file:c.cc", "a.cc:6-7")]))
-            edit(k, "c.cc", " and Y at [[a.cc:6-7]]", "")  # the agent drops Y; X then moves
+            # the agent drops Y and points X at 6-7, the range Y's record still holds: stamp keeps that record
+            # and says it does not match (never re-recorded silently); the agent deletes it as told
+            edit(k, "c.cc", " and Y at [[a.cc:6-7]]", "")
+            edit(k, "c.cc", "2-3", "6-7")
+            del stamped_log[:]
+            stamp(k, repo, index, log=stamped_log.append)
+            self.assertTrue(any("does not match the current lines" in m for m in stamped_log), stamped_log)
+            got, bad, data = runs(repo, k)
+            self.assertEqual([x[:2] for x in bad], [("file:c.cc", "a.cc:6-7")])
+            d = data["files/c.cc.json"]
+            del d["note"]["provenance"]["inputs"]["cite:a.cc:6-7"]
+            K.write_dir({"files/c.cc.json": d}, k)
             stamp(k, repo, index, log=lambda m: None)
             got, bad, _ = runs(repo, k)
             self.assertEqual((got["c.cc"], bad), ("X at [[a.cc:6-7]]", []))
@@ -871,6 +890,35 @@ class SampleIndex(unittest.TestCase):
             # an earlier record that still matches the file: the citation is recorded and the old record dropped
             repo, k = case("m1b", {"a.cc": A1}, {"c.cc": "g at [[a.cc:5-7]]"}, inputs={"file:a.cc": H(A1)})
             self.assertEqual(list(K.read_dir(k)["files/c.cc.json"]["note"]["provenance"]["inputs"]), ["cite:a.cc:5-7"])
+            # E1: lines at the file's start whose text ends up at its end are never taken for each other
+            repo, k = case("e1", {"a.cc": "import os\nimport sys\n\ndef f():\n    return 1\n"}, {"c.cc": "imports [[a.cc:1-2]]"})
+            commit(repo, {"a.cc": "def f():\n    return 1\n\nimport os\nimport sys\n"})
+            got, bad, _ = runs(repo, k)
+            self.assertEqual((got["c.cc"], [x[:2] for x in bad]), ("imports [[a.cc:1-2]]", [("file:c.cc", "a.cc:1-2")]))
+            repo, k = case("e2", {"a.cc": "A\nB\nC"}, {"c.cc": "first [[a.cc:1]]"})
+            commit(repo, {"a.cc": "Q\nR\nS\nA\nB"})
+            got, bad, _ = runs(repo, k)
+            self.assertEqual((got["c.cc"], [x[:2] for x in bad]), ("first [[a.cc:1]]", [("file:c.cc", "a.cc:1")]))
+            # a two-line file: its first line is not ambiguous, and it checks
+            del stamped_log[:]
+            repo, k = case("e3", {"a.cc": "s1\ns2"}, {"c.cc": "first [[a.cc:1]]"})
+            self.assertFalse([m for m in stamped_log if "ambiguous" in m], stamped_log)
+            self.assertEqual(runs(repo, k)[1], [])
+            # R: the agent reuses a cited range for new text after the code changed: stamp keeps the old
+            # record and says so; check and reanchor report it; nothing is moved onto the old code
+            repo, k = case("r", {"a.cc": "a\ninit0\ninit1\nb\nc\nd\ne\nf\n"}, {"c.cc": "init at [[a.cc:2-3]]"})
+            commit(repo, {"a.cc": "a\nclean0\nclean1\nb\nc\na\ninit0\ninit1\nb\n"})
+            edit(k, "c.cc", "init at", "cleanup at")
+            del stamped_log[:]
+            stamp(k, repo, index, log=stamped_log.append)
+            self.assertTrue(any("does not match the current lines" in m for m in stamped_log), stamped_log)
+            got, bad, _ = runs(repo, k)
+            self.assertEqual((got["c.cc"], [x[:2] for x in bad]), ("cleanup at [[a.cc:2-3]]", [("file:c.cc", "a.cc:2-3")]))
+            # an earlier file:<path> record of an item that cites nothing in that file is kept
+            repo, k = case("keep", {"a.cc": A1, "b.cc": "b\n"}, {"c.cc": "about b, no citation"},
+                           inputs={"file:b.cc": H("b\n"), "file:a.cc": "deadbeef"})
+            self.assertEqual(sorted(K.read_dir(k)["files/c.cc.json"]["note"]["provenance"]["inputs"]),
+                             ["file:a.cc", "file:b.cc"])
             # a label shaped like a line citation is not one
             self.assertEqual([x[1] for x in line_citations("[[sec:2]] [[a.cc:3]]")], ["a.cc"])
         finally:

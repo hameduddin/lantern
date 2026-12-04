@@ -64,7 +64,7 @@ class TextLines(list):
             core, ctx = {}, {}
             for i in range(1, len(self) - n + 2):
                 core.setdefault(_sha(self, i, i + n - 1), []).append(i)
-                ctx.setdefault(_sha(self, max(1, i - 1), min(len(self), i + n)), []).append(i)
+                ctx.setdefault(_ctx_sha(self, i, i + n - 1), []).append(i)
             win[n] = core, ctx
         return win[n]
 
@@ -81,6 +81,18 @@ def _sha(lines, a, b):
     return hashlib.sha256("\n".join(lines[a - 1:b]).encode()).hexdigest()
 
 
+def _ctx_sha(lines, a, b):
+    """The sha256 of lines a..b with one line of context each side; at the file's start and end a marker
+    stands for the missing neighbour, so a window at the start, the end or the middle never match each other."""
+    import hashlib
+
+    seq = ([CTX_START] if a == 1 else [lines[a - 2]]) + list(lines[a - 1:b]) + ([CTX_END] if b == len(lines) else [lines[b]])
+    return hashlib.sha256("\n".join(seq).encode()).hexdigest()
+
+
+CTX_START, CTX_END, CITE_FORMAT = "\0start of file", "\0end of file", "c2"
+
+
 def _places(lines, n, core, ctx):
     if not isinstance(lines, TextLines):
         lines = TextLines(lines)
@@ -89,44 +101,46 @@ def _places(lines, n, core, ctx):
 
 
 def cite_record(lines, a, b):
-    """The record of a line citation, four fields joined by spaces: the sha256 of the cited lines with one line
-    of context on each side (fewer at the file's ends), the sha256 of the cited lines alone, and how many
-    places in the file match each; None outside the file."""
+    """The record of a line citation, five fields joined by spaces: the format (CITE_FORMAT), the sha256 of
+    the cited lines with one line of context on each side (a marker at the file's ends, _ctx_sha), the sha256
+    of the cited lines alone, and how many places in the file match each; None outside the file."""
     if not (1 <= a <= b <= len(lines)):
         return None
-    ctx, core = _sha(lines, max(1, a - 1), min(len(lines), b + 1)), _sha(lines, a, b)
+    ctx, core = _ctx_sha(lines, a, b), _sha(lines, a, b)
     wins, full = _places(lines, b - a + 1, core, ctx)
-    return f"{ctx} {core} {len(full)} {len(wins)}"
+    return f"{CITE_FORMAT} {ctx} {core} {len(full)} {len(wins)}"
 
 
 def cite_places(lines, a, b):
     """The other starts where the cited lines with their context occur (for stamp's log)."""
     rec = cite_record(lines, a, b)
-    ctx, core = rec.split()[:2]
+    ctx, core = rec.split()[1:3]
     return [i for i in _places(lines, b - a + 1, core, ctx)[1] if i != a]
 
 
 def cite_status(lines, path, a, b, rec):
-    """What a line citation's record says about it in the current file: (state, where, why). When in doubt
-    the citation is reported, never moved or passed. "ok": the cited lines with their neighbours occurred
-    exactly once when recorded and occur exactly once now, at the cited lines. "move": the same, at another
-    place (where: the new (a, b)). "norecord": no record. Otherwise "changed": why says what, and where is a
-    suggested place when there is one."""
+    """What a line citation's record says about it in the current file: (state, where, why). Citations are
+    never moved by Lantern; anything but "ok" is reported for the agent to fix. "ok": the cited lines with
+    their neighbours occurred exactly once when recorded and occur exactly once now, at the cited lines.
+    "norecord": no record. Otherwise "changed": why says what, and where is a suggested place when there
+    is one (the agent checks it, edits the citation, and runs lantern stamp)."""
     if lines is None:
         return "changed", None, f"{path} is not in the repository"
     if not rec:
         return "norecord", None, "no record of the cited text: check it against the current file, then run lantern stamp"
     fix = f"fix the citation (or, when it is right, delete its record {cite_key(path, a, b)}), then run lantern stamp"
     f = rec.split()
-    if len(f) != 4:
+    if len(f) != 5 or f[0] != CITE_FORMAT:
         return "changed", None, f"the record is from an earlier lantern: check the citation, then delete its record and run lantern stamp"
-    ctx, core, then = f[0], f[1], int(f[2])
+    ctx, core, then = f[1], f[2], int(f[3])
     n = b - a + 1
     wins, full = _places(lines, n, core, ctx)
     if then == 1 and full == [a]:
         return "ok", None, ""
     if then == 1 and len(full) == 1:
-        return "move", (full[0], full[0] + n - 1), ""
+        i = full[0]
+        return "changed", (i, i + n - 1), (f"the cited lines with their neighbours are now at {path}:{i}-{i + n - 1}: "
+                                           "check it, change the citation, then run lantern stamp")
     if then != 1:
         return "changed", None, (f"the cited lines with their neighbours occurred {then} times when recorded, so the "
                                  "citation cannot be checked: cite a range that occurs once, then run lantern stamp")

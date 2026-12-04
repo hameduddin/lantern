@@ -401,17 +401,18 @@ def _is_abs(s):
 
 
 # an absolute path inside a text: "/" then two or more path parts, where a path starts
-_ABS_IN = re.compile(r"(?:file://|(?<=-[IL])|(?<![^\W_])(?<![.~/:<-]))/[\w.+-](?:[\w.+ -]*[\w.+-])?(?:/[\w.+-]+)+/?")
-# a glob: * or [ right after a /, or *, ? or [..] that continue the last part (a path character follows)
-_GLOB_AFTER = re.compile(r"(?<=/)[*\[]|\*+(?=[\w.?/\[])|\?(?=[\w*/\[])|\[[^\]/\s]*\]")
+_ABS_IN = re.compile(r"(?:file://|(?<=-[IL])|(?<=-isystem)|(?<=-iquote)|(?<![^\W_])(?<![.~/:<-]))/[\w.+-](?:[\w.+ -]*[\w.+-])?(?:/[\w.+-]+)+/?")
+# a glob: * or [ right after a /, or * or ? that continue the last part (a path character follows,
+# after at most one dot). When unsure it is a path: a false warning is harmless, a missed path is not.
+_GLOB_AFTER = re.compile(r"(?<=/)[*\[]|\*+(?=\.?[\w?/\[])|\?(?=[\w*/\[])")
 
 
 def _abs_in(s):
     """The first absolute path in s, or None. A glob is no path: * or [ right after a / (**/testing/**,
-    /usr/local/*.h, /a/b/[ch]), or *, ? or [..] continuing the last part (src/test*.cc, /a/b?c, x[ch].h).
-    A path in *emphasis*, **bold** or _emphasis_, in <code>, quotes or brackets, followed by ? or . at the end
-    of a sentence, after -I or -L, or whose first part holds a space (/My Drive/p) is a path; later parts
-    hold no spaces, so a path such as /Users/John Smith/x is found as /Users/John."""
+    /usr/local/*.h, /a/b/[ch]), or * or ? continuing the last part (/a/test*.cc, /a/b?c). A path in
+    *emphasis*, **bold** or _emphasis_ (also before a sentence's final .), in <code>, quotes or brackets,
+    followed by [..] (/a/b[i]), after -I, -L, -isystem or -iquote, or whose first part holds a space
+    (/My Drive/p) is a path; later parts hold no spaces, so /Users/John Smith/x is found as /Users/John."""
     if not isinstance(s, str):
         return None
     for m in _ABS_IN.finditer(s):

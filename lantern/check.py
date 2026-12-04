@@ -271,8 +271,6 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
                         except OSError:
                             cur[p] = None
                     state, where, why = cite_status(cur[p], p, a, b, inputs.get(cite_key(p, a, b)))
-                    if state == "move":
-                        why = f"the cited text moved to {p}:{where[0]}-{where[1]}: run lantern reanchor"
                     if state != "ok":
                         err(f"{target}: {field}: [[{m.group(1)}]]: {why}")
     for f, regs in data.get("regions", {}).items():

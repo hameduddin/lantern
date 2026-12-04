@@ -14,7 +14,8 @@ File and symbol notes: when the current file differs from the version the note w
 only by added comment-only lines, the note's sha256 is refreshed (symbol notes need --index for the
 current extents). Every change is recorded in the item's provenance under "reanchored".
 
-Line citations [[path:a-b]] move on their own record of the cited text (move_citations), not through git.
+Line citations [[path:a-b]] are never moved: each is checked against its own record of the cited text
+(check_citations) and reported when it does not match; the agent fixes it and runs lantern stamp.
 """
 
 import datetime
@@ -178,8 +179,8 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         p["reanchored"] = {"date": today, "commit": head, "from": frm, "method": method}
 
     changed = set()
-    # ---- [[path:a-b]] citations, each on its own (see move_citations)
-    move_citations(parts, repo, rep, changed)
+    # ---- [[path:a-b]] citations, each on its own, checked and never moved (see check_citations)
+    check_citations(parts, repo, rep)
     for rel in sorted(k for k in parts if k.startswith("files/")):
         doc = parts[rel]
         path = doc.get("path") or rel[6:-5]
@@ -324,9 +325,9 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
         log(f"  file note stale (code changed): {p}")
     for k in rep["symbol_notes_stale"][:30]:
         log(f"  symbol note stale (code changed): {k}")
-    log(f"line citations moved {rep['citations_shifted']}, not moved {len(rep['citations_not_shifted'])}")
-    for t, c, why in rep["citations_not_shifted"][:50]:
-        log(f"  {t}: [[{c}]] not moved: {why}")
+    log(f"line citations to fix: {len(rep['citations_reported'])} (citations are never moved)")
+    for t, c, why in rep["citations_reported"][:50]:
+        log(f"  {t}: [[{c}]]: {why}")
     if write:
         log(f"wrote {len(changed)} knowledge files")
     return rep
@@ -341,14 +342,12 @@ def tracked(repo):
     return lambda p: os.path.isfile(os.path.join(repo, p))
 
 
-def move_citations(parts, repo, rep, changed):
+def check_citations(parts, repo, rep):
     """Each line citation [[path:a-b]] has its own record, provenance.inputs "cite:<path>:<a>-<b>" (written by
-    lantern stamp, see citations.cite_record). Per citation, with nothing shared between items: when the
-    cited lines with their neighbours occurred once when recorded and occur once now, the citation stays (at
-    its lines) or moves there and only its record is renamed. A move onto lines whose record another citation
-    of the same item still holds is not made. Everything else is reported with the reason (and a suggested
-    place when there is one), never moved by guess."""
-    rep["citations_shifted"], rep["citations_not_shifted"] = 0, []
+    lantern stamp, see citations.cite_record). Citations are never moved: per citation, with nothing shared
+    between items, anything but "ok" (citations.cite_status) is reported with the reason and a suggested
+    place when there is one; the agent fixes the citation and runs lantern stamp."""
+    rep["citations_reported"] = []
     files, is_file = {}, tracked(repo)
 
     def lines(p):
@@ -363,54 +362,12 @@ def move_citations(parts, repo, rep, changed):
     for rel in sorted(parts):
         for target, item in _texted(parts[rel], rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
-            cites = []
             for field in TEXT_FIELDS:
                 if isinstance(item.get(field), str):
                     for m, p, a, b in line_citations(item[field], is_file):
-                        key = cite_key(p, a, b)
-                        cites.append([field, m, p, key] + list(cite_status(lines(p), p, a, b, inputs.get(key))))
-            while True:  # a move onto a record another citation of this item keeps is not made
-                staying = {c[3] for c in cites if c[4] != "move"}
-                dest = {}
-                for c in cites:
-                    if c[4] == "move":
-                        dest.setdefault(cite_key(c[2], *c[5]), set()).add(c[3])
-                blocked = False
-                for c in cites:
-                    if c[4] != "move":
-                        continue
-                    new = cite_key(c[2], *c[5])
-                    if (new in staying and new != c[3]) or len(dest[new]) > 1:
-                        c[4], c[6] = "changed", (f"its lines are now {c[2]}:{c[5][0]}-{c[5][1]}, which another citation "
-                                                 "in this item cites with its own record: fix that one, then run "
-                                                 "lantern reanchor again")
-                        blocked = True
-                if not blocked:
-                    break
-            renames = {}
-            for field in TEXT_FIELDS:
-                txt, out, last = item.get(field), [], 0
-                for f_, m, p, key, state, where, why in cites:
-                    if f_ != field:
-                        continue
-                    if state == "move":
-                        na, nb = where
-                        head, bar, shown = m.group(1).partition("|")
-                        body = head.strip()
-                        new = f"{p}:{na}-{nb}" if (nb != na or "-" in body.rsplit(":", 1)[1]) else f"{p}:{na}"
-                        out += [txt[last:m.start()], "[[" + head.replace(body, new, 1) + bar + shown + "]]"]
-                        last = m.end()
-                        renames[key] = (cite_key(p, na, nb), inputs[key])
-                        rep["citations_shifted"] += 1
-                    elif state != "ok":
-                        rep["citations_not_shifted"].append((target, m.group(1), why))
-                if last:
-                    item[field] = "".join(out) + txt[last:]
-                    changed.add(rel)
-            for old in renames:
-                inputs.pop(old, None)
-            for new, rec in renames.values():
-                inputs[new] = rec
+                        state, _, why = cite_status(lines(p), p, a, b, inputs.get(cite_key(p, a, b)))
+                        if state != "ok":
+                            rep["citations_reported"].append((target, m.group(1), why))
     return rep
 
 
@@ -518,7 +475,8 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
     # against the current file. Not when the item still holds a file:<path> record of an earlier lantern that
     # differs from the file now (the citation may predate the change): that is reported. A record of a
     # citation no longer in the text is dropped; a file:<path> record of an item that is not that file's own
-    # note goes once all its citations of that file have their records.
+    # note goes once all its citations of that file have their records (only when it cites that file). A
+    # record that exists but no longer matches its lines is kept and logged, never re-recorded silently.
     files, nrec, is_file = {}, 0, tracked(repo)
 
     def cur(p):
@@ -533,14 +491,18 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
     for rel, doc in sorted(parts.items()):
         for target, item in _texted(doc, rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
-            keys, held = set(), set()
+            keys, held, cited = set(), set(), set()
             for field in TEXT_FIELDS:
                 for _, p, a, b in line_citations(item.get(field) if isinstance(item.get(field), str) else "", is_file):
                     key = cite_key(p, a, b)
                     keys.add(key)
-                    if key in inputs:
-                        continue
+                    cited.add(p)
                     ls, sha = cur(p)
+                    if key in inputs:
+                        state, _, why = cite_status(ls, p, a, b, inputs[key])
+                        if state != "ok":
+                            log(f"{target}: [[{p}:{a}-{b}]]: its record does not match the current lines: {why}")
+                        continue
                     old = inputs.get("file:" + p)
                     if old and sha and old != sha:
                         held.add(p)
@@ -562,7 +524,7 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
                     nrec, changed[rel] = nrec + 1, doc
             own = target[5:] if target.startswith("file:") else None
             for k in [k for k in inputs if (k.startswith("cite:") and k not in keys)
-                      or (k.startswith("file:") and k[5:] != own and k[5:] not in held)]:
+                      or (k.startswith("file:") and k[5:] != own and k[5:] in cited and k[5:] not in held)]:
                 del inputs[k]
                 log(f"{target}: dropped the record {k}" + (" (no such citation in the text)" if k.startswith("cite:")
                                                            else " (an earlier lantern's; its citations are recorded)"))
