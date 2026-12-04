@@ -326,11 +326,17 @@ class SampleIndex(unittest.TestCase):
         try:
             link, evil = outside.encode(), b"pwned"
             crafted = page([("files/a", 0o120777, link), ("files/a/x", 0o100644, evil)],
-                           [{"path": "a", "sha256": sha(link)}, {"path": "a/x", "sha256": sha(evil)}])
+                           [{"path": "a", "mode": "120000", "sha256": sha(link)}, {"path": "a/x", "sha256": sha(evil)}])
             with self.assertRaises(ExportError) as cm:
                 extract(crafted, dest, log=lambda m: None)
             self.assertIn("symbolic link", str(cm.exception))
             self.assertEqual(os.listdir(outside), [])
+            # a link that leads out of the folder is refused before anything is written
+            up = b"../../x"
+            with self.assertRaises(ExportError):
+                extract(page([("files/l", 0o120777, up)], [{"path": "l", "mode": "120000", "sha256": sha(up)}]),
+                        dest, log=lambda m: None)
+            self.assertEqual(os.listdir(dest), [])
             # an entry the manifest does not name, and one whose hash differs, are not written
             for man in ([], [{"path": "b", "sha256": sha(b"other")}]):
                 with self.assertRaises(ExportError):
@@ -348,6 +354,27 @@ class SampleIndex(unittest.TestCase):
             with self.assertRaises(ExportError) as cm:
                 make_exports(self.kdb_path, ["files"], repo=outside, log=lambda m: None)
             self.assertIn("--snapshot-worktree", str(cm.exception))
+            # a project that is a folder of a larger repository: only that folder, paths relative to
+            # it; the working tree leaves out a page with exports and names the untracked files
+            from lantern import export as X
+            outer = os.path.join(outside, "outer")
+            os.makedirs(os.path.join(outer, "proj", "src"))
+            for rel, text in (("TOPSECRET.txt", "s"), ("proj/src/a.c", "int a;"), ("proj/README", "r")):
+                with open(os.path.join(outer, rel), "w") as f:
+                    f.write(text)
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", outer]
+            subprocess.run(git + ["init", "-q"], check=True)
+            subprocess.run(git + ["add", "-A"], check=True)
+            subprocess.run(git + ["commit", "-qm", "x"], check=True)
+            proj = os.path.join(outer, "proj")
+            self.assertEqual([t[0] for t in X._tree(proj, "HEAD", X._prefix(proj))], ["README", "src/a.c"])
+            with open(os.path.join(proj, "old.html"), "w") as f:
+                f.write(tags)
+            with open(os.path.join(proj, "new.txt"), "w") as f:
+                f.write("n")
+            items, _, untracked = X._worktree(proj, [])
+            self.assertEqual([t[0] for t in items], ["README", "new.txt", "src/a.c"])
+            self.assertEqual(untracked, ["new.txt"])
         finally:
             shutil.rmtree(outside, ignore_errors=True)
             shutil.rmtree(dest, ignore_errors=True)

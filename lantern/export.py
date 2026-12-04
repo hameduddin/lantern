@@ -10,8 +10,11 @@ Three kinds, each one zip with a manifest (commit if any, date, and every file w
 
 --snapshot never falls back to the working tree: without the commit (a shallow clone, the wrong
 --repo, no commit recorded) it stops. --snapshot-worktree takes the files git does not ignore
-(git ls-files -co --exclude-standard), or every file when there is no git, and always leaves out
-the page being written, the knowledge database and any other Lantern database, and the cache.
+(git ls-files -co --exclude-standard), or every file when there is no git, lists the untracked ones
+it takes, and always leaves out the page being written, the knowledge database and any other
+Lantern database, the cache, and any page that carries Lantern exports itself. When the project is
+a folder inside a larger git repository, both take only that folder, with paths relative to it.
+Submodules are left out.
 
 The exports share one size cap: the sizes are estimated first, and the zips are written entry by
 entry and stop as soon as they pass the cap. Everything is deterministic: zip entries are sorted,
@@ -20,8 +23,9 @@ byte-identical page. Nothing is written into the source repository: the bundle i
 temporary bare repository that fetches only the described commit from it.
 
 `lantern extract` trusts nothing in the page: every entry must be named in its manifest and match
-its hash before it is written, and it is written only into a real directory inside the output
-folder, never through a symbolic link.
+its hash, every target must be a place inside the output folder reached through real directories
+only, and a symbolic link must point inside the folder; all of this is checked for every export
+before the first file is written. The file mode comes from the manifest, never from the zip.
 """
 import base64
 import hashlib
@@ -95,10 +99,18 @@ def _need_commit(repo, commit, flag):
                           f"unless --snapshot-worktree asks for it")
 
 
-def _tree(repo, commit):
-    """[(path, mode, blob id, size)] of the files of a commit, sorted by path (submodules left out)."""
+def _prefix(repo):
+    """The folder of repo inside its git repository ("" at the top), with a trailing slash."""
+    return _git(repo, "rev-parse", "--show-prefix").decode("utf-8", "surrogateescape").strip()
+
+
+def _tree(repo, commit, prefix=""):
+    """[(path, mode, blob id, size)] of the files of a commit under prefix (paths relative to it),
+    sorted by path (submodules left out)."""
     out = []
-    for e in _git(repo, "ls-tree", "-r", "-l", "-z", "--full-tree", commit).split(b"\0"):
+    spec = commit + ":" + prefix.rstrip("/") if prefix else commit
+    # --full-tree: without it, ls-tree run inside a folder lists only that folder of the tree it is given
+    for e in _git(repo, "ls-tree", "-r", "-l", "-z", "--full-tree", spec).split(b"\0"):
         if not e:
             continue
         head, path = e.split(b"\t", 1)
@@ -142,9 +154,22 @@ def _is_lantern_db(path):
     return "knowledge_meta" in names or {"commits", "files", "symbols"} <= names
 
 
+def _is_lantern_page(path):
+    """A page that carries Lantern exports (embedding it would nest one export in another)."""
+    if not path.lower().endswith((".html", ".htm")):
+        return False
+    try:
+        with open(path, "rb") as f:
+            return TAG.encode() in f.read()
+    except OSError:
+        return False
+
+
 def _worktree(repo, skip):
-    """[(path, mode, size)] of the working tree: the files git does not ignore, or every file
-    without git; never .git, the paths in skip (the page, the database, the cache) or a Lantern database."""
+    """([(path, mode, full path)], base, untracked) of the working tree under repo, paths relative to
+    it: the files git does not ignore (untracked: those of them git does not track), or every file
+    without git; never .git, the paths in skip (the page, the database, the cache), a Lantern
+    database or a page with Lantern exports."""
     if not repo or not os.path.isdir(repo):
         raise ExportError(f"--snapshot-worktree: no directory at {repo or '(none recorded)'} (give --repo)")
     skip = [os.path.realpath(s) for s in skip if s]
@@ -153,12 +178,13 @@ def _worktree(repo, skip):
         r = os.path.realpath(full)
         return any(r == s or r.startswith(s + os.sep) for s in skip)
 
+    untracked = set()
     if _is_git(repo):
-        top = _git(repo, "rev-parse", "--show-toplevel").decode().strip()
-        names = [n.decode("utf-8", "surrogateescape") for n in
-                 _git(top, "ls-files", "-co", "--exclude-standard", "-z").split(b"\0") if n]
-        rels = sorted(set(names))
-        base = top
+        # run inside repo, git lists only the files under it, relative to it
+        def ls(*a):
+            return {n.decode("utf-8", "surrogateescape") for n in _git(repo, "ls-files", *a, "-z").split(b"\0") if n}
+        untracked = ls("-o", "--exclude-standard")
+        rels, base = sorted(ls("-c") | untracked), repo
     else:
         rels, base = [], repo
         for d, dirs, files in os.walk(repo):
@@ -172,9 +198,9 @@ def _worktree(repo, skip):
             continue
         if os.path.islink(full):
             out.append((rel, 0o120000, full))
-        elif os.path.isfile(full) and not _is_lantern_db(full):
+        elif os.path.isfile(full) and not _is_lantern_db(full) and not _is_lantern_page(full):
             out.append((rel, 0o100755 if os.access(full, os.X_OK) else 0o100644, full))
-    return out, base
+    return out, base, sorted(untracked & {r for r, _, _ in out})
 
 
 def _read_worktree(items):
@@ -278,13 +304,19 @@ def make_exports(db_path, kinds, repo=None, max_mb=50, worktree=False, skip=(), 
     date = tree = None
     if "history" in kinds or ("files" in kinds and not worktree):
         _need_commit(repo, info["commit"], "--snapshot-git" if "history" in kinds and ("files" not in kinds or worktree) else "--snapshot")
-        tree = _tree(repo, info["commit"])
+        prefix = _prefix(repo)
+        tree = _tree(repo, info["commit"], prefix)
         date = _git(repo, "show", "-s", "--format=%cI", info["commit"]).decode().strip()
+        if prefix and "history" in kinds:
+            log(f"warning: --snapshot-git bundles the whole repository that holds {prefix}, not only the project")
     if "database" in kinds:
         budget.check("database", os.path.getsize(db_path), estimate=True)
     if "files" in kinds:
         if worktree:
-            items, base = _worktree(repo, [db_path, *skip])
+            items, base, untracked = _worktree(repo, [db_path, *skip])
+            if untracked:
+                log(f"warning: --snapshot-worktree embeds {len(untracked)} untracked files git does not ignore: "
+                    + ", ".join(untracked[:20]) + (", ..." if len(untracked) > 20 else ""))
             budget.check("files", sum(os.lstat(full).st_size for _, _, full in items) / 20, estimate=True)
             stream, fdate, source = _read_worktree(items), None, "working tree"
         else:
@@ -294,7 +326,7 @@ def make_exports(db_path, kinds, repo=None, max_mb=50, worktree=False, skip=(), 
         z, files = _Zip("files", fdate, budget), []
         for p, m, b in stream:
             z.add("files/" + p, m, b)
-            files.append({"path": p, "sha256": _sha(b), "size": len(b)})
+            files.append({"path": p, "mode": f"{m:o}", "sha256": _sha(b), "size": len(b)})
         z.add("manifest-files.json", 0o100644, _manifest("files", info, fdate, source, files))
         out.append({"kind": "files", "name": tag + "-files.zip", "data": z.close()})
     if "history" in kinds:
@@ -344,15 +376,20 @@ def read_exports(page_path):
     return out
 
 
-def _target(outdir, name):
-    """Where an entry goes: a path inside outdir whose every directory is a real directory (made
-    when missing), never a symbolic link; the entry itself may not be a directory."""
+def _split(name):
     if not name or name.startswith("/") or "\\" in name or "\0" in name:
         raise ExportError(f"unsafe path in export: {name!r}")
     parts = name.split("/")
     if any(p in ("", ".", "..") for p in parts):
         raise ExportError(f"unsafe path in export: {name!r}")
-    root = os.path.realpath(outdir)
+    return parts
+
+
+def _check_target(root, name):
+    """Raise unless name can be written under root: every existing directory on the way is a real
+    directory (no symbolic link, nothing else in the way) and the entry itself is not a directory.
+    Nothing is created."""
+    parts = _split(name)
     cur = root
     for p in parts[:-1]:
         cur = os.path.join(cur, p)
@@ -360,14 +397,35 @@ def _target(outdir, name):
             raise ExportError(f"{name}: {cur} is a symbolic link; nothing is written through one")
         if os.path.lexists(cur) and not os.path.isdir(cur):
             raise ExportError(f"{name}: {cur} is in the way (not a directory)")
-        if not os.path.lexists(cur):
-            os.mkdir(cur)
-    if os.path.realpath(cur) != cur or not (cur == root or cur.startswith(root + os.sep)):
-        raise ExportError(f"{name}: leads outside {outdir}")
     p = os.path.join(cur, parts[-1])
     if os.path.isdir(p) and not os.path.islink(p):
         raise ExportError(f"{name}: {p} is a directory")
-    return p
+
+
+def _check_link(root, name, data):
+    """Raise unless the symbolic link name, pointing at data, stays inside root."""
+    t = data.decode("utf-8", "surrogateescape")
+    if not t or t.startswith("/") or "\0" in t:
+        raise ExportError(f"{name}: a symbolic link to {t!r}, outside the folder")
+    where = os.path.normpath(os.path.join(root, os.path.dirname(name), t))
+    if not (where == root or where.startswith(root + os.sep)):
+        raise ExportError(f"{name}: a symbolic link to {t!r}, outside the folder")
+
+
+def _target(root, name):
+    """Where an entry goes: the directories on the way are made when missing, and each one checked
+    again to be a real directory inside root."""
+    parts = _split(name)
+    cur = root
+    for p in parts[:-1]:
+        cur = os.path.join(cur, p)
+        if os.path.islink(cur) or (os.path.lexists(cur) and not os.path.isdir(cur)):
+            raise ExportError(f"{name}: {cur} is a symbolic link or not a directory")
+        if not os.path.lexists(cur):
+            os.mkdir(cur)
+    if os.path.realpath(cur) != cur or not (cur == root or cur.startswith(root + os.sep)):
+        raise ExportError(f"{name}: leads outside the folder")
+    return os.path.join(cur, parts[-1])
 
 
 def _write(p, data, mode):
@@ -381,50 +439,83 @@ def _write(p, data, mode):
         f.write(data)
 
 
+def _mode(f):
+    """The mode a manifest gives a file: a regular file unless it says link (120000) or executable."""
+    try:
+        m = int(str(f.get("mode") or "100644"), 8)
+    except ValueError:
+        raise ExportError(f"{f.get('path')}: bad mode in the manifest")
+    if m == 0o120000 or m & 0o170000 == 0o120000:
+        return 0o120000
+    return 0o100755 if m & 0o111 else 0o100644
+
+
+def _plan(x):
+    """[(entry name, mode, bytes)] of one export, manifest first, each checked against the manifest."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(x["data"]))
+    except zipfile.BadZipFile:
+        raise ExportError(f"the {x['kind']} export is not a zip")
+    with z:
+        names = z.namelist()
+        if len(set(names)) != len(names):
+            raise ExportError(f"the {x['kind']} export names an entry twice")
+        mans = [n for n in names if re.fullmatch(r"manifest-\w+\.json", n)]
+        if len(mans) != 1:
+            raise ExportError(f"the {x['kind']} export has {'no' if not mans else 'more than one'} manifest")
+        try:
+            raw = z.read(mans[0])
+            man = json.loads(raw)
+            pre = "files/" if x["kind"] == "files" else ""
+            want = {pre + f["path"]: (f.get("sha256"), _mode(f)) for f in man["files"]}
+            if "bundle" in man:
+                want = {man["bundle"]["path"]: (man["bundle"]["sha256"], 0o100644)}
+        except (ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile):
+            raise ExportError(f"the manifest of the {x['kind']} export cannot be read")
+        todo = [(mans[0], 0o100644, raw)]
+        for n in names:
+            if n == mans[0]:
+                continue
+            if n not in want or not want[n][0]:
+                raise ExportError(f"{n}: not in the manifest of the {x['kind']} export")
+            data = z.read(n)
+            if _sha(data) != want[n][0]:
+                raise ExportError(f"{n}: SHA-256 differs from the manifest")
+            todo.append((n, want[n][1], data))
+        missing = sorted(set(want) - set(names))
+        if missing:
+            raise ExportError(f"{missing[0]}: in the manifest but not in the {x['kind']} export")
+    return man, todo
+
+
 def extract(page_path, outdir, log=print):
     """Write every export in the page to outdir (files under outdir/files, the bundle, the database
-    and each manifest beside them). Every entry must be named in the manifest of its export and
-    match its SHA-256 before anything of that export is written. Returns the exports."""
+    and each manifest beside them). Every entry of every export is checked first (named in its
+    manifest, matching its SHA-256, a safe place to write, a link that stays inside outdir); only
+    then is anything written. Returns the exports."""
     exports = read_exports(page_path)
     if not exports:
         raise ExportError(f"{page_path} carries no exports (build it with --snapshot, --snapshot-worktree, "
                           f"--snapshot-git or --embed-db)")
     if os.path.lexists(outdir) and (os.path.islink(outdir) or not os.path.isdir(outdir)):
         raise ExportError(f"{outdir} is not a directory")
-    os.makedirs(outdir, exist_ok=True)
-    for x in exports:
-        try:
-            z = zipfile.ZipFile(io.BytesIO(x["data"]))
-        except zipfile.BadZipFile:
-            raise ExportError(f"the {x['kind']} export is not a zip")
-        with z:
-            names = z.namelist()
-            if len(set(names)) != len(names):
-                raise ExportError(f"the {x['kind']} export names an entry twice")
-            mans = [n for n in names if re.fullmatch(r"manifest-\w+\.json", n)]
-            if len(mans) != 1:
-                raise ExportError(f"the {x['kind']} export has {'no' if not mans else 'more than one'} manifest")
-            try:
-                man = json.loads(z.read(mans[0]))
-                want = {("files/" if x["kind"] == "files" else "") + f["path"]: f.get("sha256") for f in man["files"]}
-                if "bundle" in man:
-                    want = {man["bundle"]["path"]: man["bundle"]["sha256"]}
-            except (ValueError, KeyError, TypeError, zipfile.BadZipFile):
-                raise ExportError(f"the manifest of the {x['kind']} export cannot be read")
-            todo = []
-            for n in names:
-                if n == mans[0]:
-                    continue
-                if n not in want or not want[n]:
-                    raise ExportError(f"{n}: not in the manifest of the {x['kind']} export")
-                data = z.read(n)
-                if _sha(data) != want[n]:
-                    raise ExportError(f"{n}: SHA-256 differs from the manifest")
-                todo.append((n, z.getinfo(n).external_attr >> 16, data))
-            missing = sorted(set(want) - set(names))
-            if missing:
-                raise ExportError(f"{missing[0]}: in the manifest but not in the {x['kind']} export")
-            for n, mode, data in [(mans[0], 0o100644, z.read(mans[0]))] + todo:
-                _write(_target(outdir, n), data, mode)
-            log(f"{x['kind']}: {len(todo)} files to {outdir} (commit {(man.get('commit') or 'none')[:12]}, {man.get('date')})")
+    root = os.path.realpath(outdir)
+    plans = [(x, *_plan(x)) for x in exports]
+    entries = [(n, mode, data) for _, _, todo in plans for n, mode, data in todo]
+    if len({n for n, _, _ in entries}) != len(entries):
+        raise ExportError("two exports name the same entry")
+    links = {n for n, mode, _ in entries if mode == 0o120000}
+    for n, mode, data in entries:
+        _check_target(root, n)
+        parts = n.split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in links:
+                raise ExportError(f"{n}: its folder {'/'.join(parts[:i])} is a symbolic link; nothing is written through one")
+        if mode == 0o120000:
+            _check_link(root, n, data)
+    os.makedirs(root, exist_ok=True)
+    for x, man, todo in plans:
+        for n, mode, data in todo:
+            _write(_target(root, n), data, mode)
+        log(f"{x['kind']}: {len(todo) - 1} files to {outdir} (commit {(man.get('commit') or 'none')[:12]}, {man.get('date')})")
     return exports
