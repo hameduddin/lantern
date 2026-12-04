@@ -109,6 +109,9 @@ body.no-panel .sidet, body.no-panel #panel { display: none; }
 #outline a.cur, #outline li.file > a.cur { background: var(--accent); color: #fff; }
 #outline a.onpath { font-weight: 600; }
 #outline .count { flex: none; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; cursor: default; }
+#outline summary:has(.outside) { flex-wrap: wrap; }
+#outline summary .outside { flex: 1 0 100%; padding-left: 26px; color: var(--text-3); font-size: 11px; }
+#outline li.lib { color: var(--text-3); font-size: var(--fs-meta); padding: 1px 5px 1px 20px; }
 #outline .ohead { margin: 0 4px var(--sp2); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); }
 #view { padding: var(--sp4) 20px 40px; }
 #panel { flex: 1; padding: 6px 18px 40px; font-size: var(--fs-text); }
@@ -576,6 +579,7 @@ g.edge.allx:not(.hot) path, g.edge.allx:not(.hot) polygon { opacity: 0.45; }
 .ixh { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; line-height: 20px; }
 .ixn { font-weight: 600; color: var(--accent); font-size: 14px; overflow-wrap: anywhere; }
 .ixn.mono { font-family: var(--mono); font-size: 13px; }
+.ixpre { font-weight: 400; color: var(--text-3); }
 .ixk { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
 .ixl { font-size: 12px; color: var(--text-3); font-family: var(--mono); overflow-wrap: anywhere; }
 .ixt { font-size: 13px; line-height: 19px; color: var(--text-2); }
@@ -649,6 +653,15 @@ a.afb:hover { border-color: #7a8699; }
 table.dsm .dlab { display: inline-block; white-space: normal; vertical-align: middle; max-width: 200px; line-height: 1.3; }
 table.dsm th.drow { min-width: 250px; }
 @media (max-width: 1300px) { table.dsm .dlab { max-width: 150px; } table.dsm th.drow { min-width: 210px; } table.dsm td, table.dsm thead th { min-width: 30px; font-size: 12px; } }
+/* narrower steps, applied by archMatrixFit until the matrix fits its pane */
+.amx.fit1 table.dsm th.drow { min-width: 170px; padding-right: 6px; }
+.amx.fit1 table.dsm .dlab { max-width: 130px; }
+.amx.fit1 table.dsm td, .amx.fit1 table.dsm thead th { min-width: 27px; padding: 0 2px; font-size: 11.5px; }
+.amx.fit2 table.dsm th.drow { min-width: 0; }
+.amx.fit2 table.dsm .dlab { max-width: 104px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.amx.fit2 table.dsm tr.unit th.drow .dlab { padding-left: 4px; }
+.amx.fit3 table.dsm td, .amx.fit3 table.dsm thead th { min-width: 23px; font-size: 11px; }
+.amx.fit3 table.dsm .dlab { max-width: 80px; }
 
 /* canvas continuous zoom: the next level inside a box */
 .cvpv { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; will-change: opacity, transform; }

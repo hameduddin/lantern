@@ -604,6 +604,178 @@ def run_dot_view(dot, view):
     return (svg, err) if svg else run_dot(dot, src)
 
 
+def _svg_group(svg, gid):
+    """(start, end) of the <g id="gid" ...> element in svg, nested groups included; None when absent."""
+    a = svg.find(f'<g id="{gid}"')
+    if a < 0:
+        return None
+    depth, i = 0, a
+    for m in re.compile(r"<g\b|</g>").finditer(svg, a):
+        depth += 1 if m.group(0) == "<g" else -1
+        if depth == 0:
+            return a, m.end()
+    return None
+
+
+_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _box_of(frag):
+    """The outline box (x0, y0, x1, y1) of the first path or polygon in an SVG fragment."""
+    m = re.search(r'<(?:path|polygon)[^>]*?\s(?:d|points)="([^"]*)"', frag)
+    nums = [float(x) for x in _NUM.findall(m.group(1))] if m else []
+    if len(nums) < 4:
+        return None
+    xs, ys = nums[0::2], nums[1::2]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _shift(frag, dx, dy):
+    """An SVG fragment moved by (dx, dy): the path and polygon points and the text positions."""
+    def pairs(m):
+        nums = _NUM.findall(m.group(2))
+        out = []
+        for i, x in enumerate(nums):
+            out.append(f"{float(x) + (dx if i % 2 == 0 else dy):.2f}".rstrip("0").rstrip("."))
+        it = iter(_NUM.split(m.group(2)))
+        s = next(it)
+        for o, sep in zip(out, it):
+            s += o + sep
+        return m.group(1) + s + '"'
+    frag = re.sub(r'(\s(?:d|points)=")([^"]*)"', pairs, frag)
+    frag = re.sub(r'(<text\b[^>]*?\sx=")(-?[\d.]+)', lambda m: m.group(1) + f"{float(m.group(2)) + dx:.2f}", frag)
+    return re.sub(r'(<text\b[^>]*?\sy=")(-?[\d.]+)', lambda m: m.group(1) + f"{float(m.group(2)) + dy:.2f}", frag)
+
+
+def _rounded(x0, y0, x1, y1, r=6):
+    """A rounded box path in the form Graphviz writes it (coordinate pairs only)."""
+    p = [(x0 + r, y1), (x1 - r, y1), (x1 - r, y1), (x1, y1), (x1, y1), (x1, y1 - r),
+         (x1, y1 - r), (x1, y0 + r), (x1, y0 + r), (x1, y0), (x1, y0), (x1 - r, y0),
+         (x1 - r, y0), (x0 + r, y0), (x0 + r, y0), (x0, y0), (x0, y0), (x0, y0 + r),
+         (x0, y0 + r), (x0, y1 - r), (x0, y1 - r), (x0, y1), (x0, y1), (x0 + r, y1)]
+    f = lambda q: f"{q[0]:.2f},{q[1]:.2f}"
+    return "M" + f(p[0]) + "C" + " ".join(f(q) for q in p)
+
+
+def pack_chips(svg, packs, cols, gap_x=8.0, gap_y=7.0, pad=8.0):
+    """'Show everything': Graphviz puts the rows of chips of a cluster on ranks shared with the whole
+    drawing, so a cluster's rows sit at uneven distances. Each cluster of files only gets its chips
+    again as an even grid under its title (columns as wide as their widest chip, centred), and its box
+    ends under the last row. Clusters keep their top, width and place."""
+    for gid, nids in packs.items():
+        cs = _svg_group(svg, gid)
+        if not cs:
+            continue
+        cfrag = svg[cs[0]:cs[1]]
+        cb = _box_of(cfrag)
+        ty = re.search(r'<text\b[^>]*?\sy="(-?[\d.]+)"', cfrag)
+        chips = []
+        for n in nids:
+            g = _svg_group(svg, n)
+            b = _box_of(svg[g[0]:g[1]]) if g else None
+            if not b:
+                break
+            chips.append((n, b))
+        if not cb or not ty or len(chips) != len(nids):
+            continue
+        rows = [chips[i:i + cols] for i in range(0, len(chips), cols)]
+        ncol = max(len(r) for r in rows)
+        colw = [max(r[j][1][2] - r[j][1][0] for r in rows if j < len(r)) for j in range(ncol)]
+        width = sum(colw) + gap_x * (ncol - 1)
+        aligned = width <= cb[2] - cb[0] - 2 * pad
+        top = float(ty.group(1)) + 7
+        moves = {}
+        y = top
+        for r in rows:
+            h = max(b[3] - b[1] for _, b in r)
+            if aligned:
+                x = (cb[0] + cb[2]) / 2 - width / 2
+                for j, (n, b) in enumerate(r):
+                    cx = x + sum(colw[:j]) + gap_x * j + colw[j] / 2
+                    moves[n] = (cx - (b[0] + b[2]) / 2, y + h / 2 - (b[1] + b[3]) / 2)
+            else:
+                rw = sum(b[2] - b[0] for _, b in r) + gap_x * (len(r) - 1)
+                x = (cb[0] + cb[2]) / 2 - rw / 2
+                for n, b in r:
+                    moves[n] = (x - b[0], y + h / 2 - (b[1] + b[3]) / 2)
+                    x += b[2] - b[0] + gap_x
+            y += h + gap_y
+        bottom = y - gap_y + pad
+        if bottom > cb[3] + 0.5:
+            continue  # never grow a box
+        for n, (dx, dy) in moves.items():
+            a, b = _svg_group(svg, n)
+            svg = svg[:a] + _shift(svg[a:b], dx, dy) + svg[b:]
+        a, b = _svg_group(svg, gid)
+        cfrag = re.sub(r'(<path\b[^>]*?\sd=")[^"]*"', lambda m: m.group(1) + _rounded(cb[0], cb[1], cb[2], bottom) + '"',
+                       svg[a:b], count=1)
+        svg = svg[:a] + cfrag + svg[b:]
+    # then each cluster, the smallest first, closes up its contents: everything it holds moves up
+    # to the item above it (or to its first row) and its box ends under its lowest content
+    items = {}
+    for m in re.finditer(r'<g id="([^"]+)" class="(node|cluster)', svg):
+        g = _svg_group(svg, m.group(1))
+        b = _box_of(svg[g[0]:g[1]]) if g else None
+        if b:
+            items[m.group(1)] = [list(b), m.group(2) == "cluster"]
+    area = lambda k: (items[k][0][2] - items[k][0][0]) * (items[k][0][3] - items[k][0][1])
+    within = lambda b, c: b[0] >= c[0] - 0.5 and b[2] <= c[2] + 0.5 and b[1] >= c[1] - 0.5 and b[3] <= c[3] + 0.5
+    clusters = sorted((k for k, v in items.items() if v[1]), key=area)
+    parent = {}
+    for k, (b, _) in items.items():
+        for c in clusters:
+            if c != k and within(b, items[c][0]) and area(c) > (area(k) if items[k][1] else 0):
+                parent[k] = c
+                break
+    kids = defaultdict(list)
+    for k, c in parent.items():
+        kids[c].append(k)
+    dy = defaultdict(float)
+    old_bottom = max(v[0][3] for v in items.values())
+
+    def move(k, d):
+        items[k][0][1] += d
+        items[k][0][3] += d
+        dy[k] += d
+        for x in kids.get(k, []):
+            move(x, d)
+    for c in clusters:
+        ks = sorted(kids.get(c, []), key=lambda k: items[k][0][1])
+        if not ks:
+            continue
+        floor = items[ks[0]][0][1]
+        placed = []
+        for k in ks:
+            b = items[k][0]
+            above = [p[3] for p in placed if p[0] < b[2] - 0.5 and b[0] < p[2] - 0.5]
+            top = max([floor] + [y + gap_y + 3 for y in above])
+            if top < b[1] - 0.5:
+                move(k, top - b[1])
+            placed.append(items[k][0])
+        bottom = max(items[k][0][3] for k in ks) + pad
+        if bottom < items[c][0][3] - 0.5:
+            items[c][0][3] = bottom
+    for k, (b, is_cluster) in items.items():
+        if dy[k] or is_cluster:
+            a, e = _svg_group(svg, k)
+            frag = _shift(svg[a:e], 0, dy[k]) if dy[k] else svg[a:e]
+            if is_cluster:
+                frag = re.sub(r'(<path\b[^>]*?\sd=")[^"]*"', lambda m: m.group(1) + _rounded(*b) + '"', frag, count=1)
+            svg = svg[:a] + frag + svg[e:]
+    # the drawing ends under its new lowest content
+    cut = old_bottom - max(v[0][3] for v in items.values())
+    if cut > 1:
+        def shorter(m):
+            return m.group(1) + f"{float(m.group(2)) - cut * (0.75 if m.group(3) == 'pt' else 1):.2f}" + (m.group(3) or "")
+        head = svg[:svg.find(">", svg.find("<svg")) + 1]
+        vb = re.search(r'viewBox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)"', head)
+        if vb:
+            head2 = re.sub(r'(\sheight=")([\d.]+)(pt)?', lambda m: m.group(1) + f"{float(m.group(2)) - cut:.2f}" + (m.group(3) or ""), head, count=1)
+            head2 = head2.replace(vb.group(0), f'viewBox="{vb.group(1)} {vb.group(2)} {vb.group(3)} {float(vb.group(4)) - cut:.2f}"')
+            svg = head2 + svg[len(head):]
+    return svg
+
+
 def svg_boxes(svg):
     """The box of every node of a Graphviz SVG, by node id: (x, y, w, h) in the drawing's own units."""
     out = {}
@@ -1010,7 +1182,7 @@ class Builder:
         sibling clusters in rows of KCOLS (invisible edges), so the drawing stays near square."""
         C = self.C
         FCOLS, KCOLS = 4, 3
-        nodes, lines, owner, anchors, span = [], [], {}, {}, {}
+        nodes, lines, owner, anchors, span, packs = [], [], {}, {}, {}, {}
 
         def file_node(p, ind):
             nid = "a_" + _safe("file:" + p)
@@ -1042,6 +1214,8 @@ class Builder:
                 owner[m] = key
                 fe.append((n, n))
             grid(ind + "  ", fe, FCOLS)
+            if fe and not ends:  # a cluster of files only: its chips are packed into an even grid after layout
+                packs["k_" + _safe(key)] = [n for n, _ in fe]
             allends = ends + fe
             if fe:  # the bottom end: the first box of the last row of files, so the next one sits straight under
                 allends = allends[:-1] + [(allends[-1][0], fe[(len(fe) - 1) // FCOLS * FCOLS][1])]
@@ -1123,7 +1297,7 @@ class Builder:
                'fontname="Helvetica", pad=0.3]; node [fontname="Helvetica"]; edge [fontname="Helvetica"];\n'
                + "\n".join(lines) + "\n}\n")
         return {"key": "*" if by != "layer" else "L*", "nodes": nodes, "edges": edges, "links": [], "dot_src": src,
-                "rankdir": "TB", "codelinks": 0, "all": True}
+                "rankdir": "TB", "codelinks": 0, "all": True, "packs": packs, "fcols": FCOLS}
 
     def is_side(self, cid):
         """A concept beside the pipeline: the files not placed yet, or one whose files mostly (three
@@ -1740,6 +1914,9 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
             res = dict(zip(views, ex.map(lambda v: run_dot_view(dot, v), views.values())))
         bad = 0
         for k, (svg, err) in res.items():
+            if svg and views[k].get("packs"):
+                svg = pack_chips(svg, views[k]["packs"], views[k]["fcols"])
+            views[k].pop("packs", None)
             views[k]["svg"] = svg
             if err:
                 bad += 1
