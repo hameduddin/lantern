@@ -23,6 +23,7 @@ import importlib
 import importlib.util
 import json
 import os
+import sys
 
 
 class Context:
@@ -52,8 +53,18 @@ class Context:
 
 
 def load(spec, repo, config_dir=None):
+    """The project's plugin module; importing it writes no bytecode (__pycache__) into the project."""
     if not spec:
         return None
+    before = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        return _load(spec, repo, config_dir)
+    finally:
+        sys.dont_write_bytecode = before
+
+
+def _load(spec, repo, config_dir=None):
     if spec.endswith(".py") or "/" in spec:
         for base in (repo, config_dir or repo):
             path = spec if os.path.isabs(spec) else os.path.join(base, spec)

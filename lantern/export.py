@@ -190,8 +190,9 @@ def _worktree(repo, skip):
     else:
         rels, base = [], repo
         for d, dirs, files in os.walk(repo):
-            dirs[:] = sorted(x for x in dirs if x != ".git" and not skipped(os.path.join(d, x)))
-            rels += [os.path.relpath(os.path.join(d, f), repo).replace(os.sep, "/") for f in files]
+            linked = [x for x in dirs if os.path.islink(os.path.join(d, x))]  # a link to a folder is a link
+            dirs[:] = sorted(x for x in dirs if x != ".git" and x not in linked and not skipped(os.path.join(d, x)))
+            rels += [os.path.relpath(os.path.join(d, f), repo).replace(os.sep, "/") for f in files + linked]
         rels.sort()
     out = []
     for rel in rels:
@@ -283,7 +284,7 @@ def _bundle(repo, commit, budget):
         # the commit may be on no branch, so upload-pack is told to hand out any object asked for
         _git(t, "fetch", "-q", "--no-tags", "--upload-pack",
              "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
-             os.path.abspath(repo), commit + ":refs/heads/snapshot")
+             _git(repo, "rev-parse", "--show-toplevel").decode().strip(), commit + ":refs/heads/snapshot")
         _git(t, "symbolic-ref", "HEAD", "refs/heads/snapshot")
         out = os.path.join(t, "x.bundle")
         _git(t, "bundle", "create", "-q", out, "HEAD", "refs/heads/snapshot")
@@ -353,13 +354,62 @@ def make_exports(db_path, kinds, repo=None, max_mb=50, worktree=False, skip=(), 
     return out
 
 
+def root_pattern(root):
+    """How the absolute root of the checkout is found in a text, shared by the page and the database
+    export: as written and resolved, escaped for HTML, and with Graphviz's &#45; for a dash; only where
+    a path starts (not inside a URL or a longer path), and either followed by "/" (a prefix) or ending
+    the path (the root itself). Returns (forms, regex) for strip_root."""
+    roots = {r.rstrip("/") for r in (root, os.path.realpath(root) if root else "") if r and r.rstrip("/")}
+    forms = sorted({f for r in roots for e in (r, html.escape(r)) for f in (e, e.replace("-", "&#45;"))},
+                   key=len, reverse=True)
+    if not forms:
+        return [], None
+    return forms, re.compile(r"(?<![\w.~/:-])(?:" + "|".join(map(re.escape, forms)) + r")(/|(?![\w-]|\.\w))")
+
+
+def strip_root(s, pattern):
+    """s with "<root>/" taken out and the bare root replaced by "." (pattern from root_pattern)."""
+    forms, rx = pattern
+    if not rx or not isinstance(s, str) or not any(f in s for f in forms):
+        return s
+    return rx.sub(lambda m: "" if m.group(1) == "/" else ".", s)
+
+
+_ABS = re.compile(r"(?:file://)?/[^\s\"']*")
+
+
+def _no_abs(v):
+    """A value that is one absolute path (or file:// URL) of the build machine becomes its file name;
+    a JSON object or list has each such string inside it changed the same way."""
+    def one(s):
+        return os.path.basename(s.rstrip("/")) if isinstance(s, str) and _ABS.fullmatch(s) else s
+
+    def walk(x):
+        if isinstance(x, dict):
+            return {k: walk(y) for k, y in x.items()}
+        if isinstance(x, list):
+            return [walk(y) for y in x]
+        return one(x)
+    if not isinstance(v, str):
+        return v
+    if v[:1] in "{[":
+        try:
+            return json.dumps(walk(json.loads(v)), indent=1, sort_keys=True)
+        except ValueError:
+            return v
+    return one(v)
+
+
 def _db_without_root(db_path, root, log=print):
-    """The bytes of a copy of the knowledge database with the absolute root of the indexed checkout
-    taken out of every text: "<root>/" goes, the bare root becomes ".", projects.root is emptied.
-    File texts (columns named text) stay exactly as indexed, as on the page. The copy is vacuumed, so
-    no old page of the file still holds the root. A text that cannot be changed (it would collide
-    with another key) is left and the log says where."""
-    roots = sorted({r for r in (root, os.path.realpath(root) if root else "") if r and r != "/"}, key=len, reverse=True)
+    """The bytes of a copy of the knowledge database with the build machine's folders taken out:
+    the root of the checkout leaves every text (root_pattern: "<root>/" goes, the bare root becomes
+    "."), projects.root is emptied, and the paths in knowledge_meta and projects.config (the index,
+    the knowledge folder, the config file) become file names. File texts (columns named text) stay
+    exactly as indexed, as on the page. The statistics tables are computed again and the copy is
+    vacuumed, so no old row or page still holds the root. Any text that still does is named in the
+    log, every table included."""
+    pattern = root_pattern(root)
+    forms = pattern[0]
     with tempfile.TemporaryDirectory(prefix="lantern-db-") as t:
         p = os.path.join(t, "copy.sqlite")
         src = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -367,41 +417,60 @@ def _db_without_root(db_path, root, log=print):
         try:
             src.backup(db)
             src.close()
-            if roots:
-                left = []
-                tables = db.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
-                virtual = {n for n, sql in tables if (sql or "").upper().startswith("CREATE VIRTUAL")}
-                shadow = {n for n, _ in tables for v in virtual if n.startswith(v + "_")}
-                for name, _ in tables:
+            db.create_function("lantern_strip", 1, lambda s: strip_root(s, pattern), deterministic=True)
+            db.create_function("lantern_no_abs", 1, _no_abs, deterministic=True)
+
+            def q(n):
+                return '"' + n.replace('"', '""') + '"'
+
+            def tables(internal=False):
+                return db.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"
+                                  + ("" if internal else " AND name NOT LIKE 'sqlite_%'")).fetchall()
+
+            def text_cols(name):
+                return [r[1] for r in db.execute(f"PRAGMA table_xinfo({q(name)})") if r[1] != "text"]
+
+            def has(c):
+                return "(" + " OR ".join([f"instr({c}, ?) > 0"] * len(forms)) + ")"
+            names = tables()
+            virtual = {n for n, sql in names if (sql or "").upper().startswith("CREATE VIRTUAL")}
+            shadow = {n for n, _ in names for v in virtual if n.startswith(v + "_")}
+            if forms:
+                for name, _ in names:
                     if name in shadow:
                         continue
-                    q = '"' + name.replace('"', '""') + '"'
-                    for col in [r[1] for r in db.execute(f"PRAGMA table_xinfo({q})")]:
-                        if col == "text":
-                            continue
-                        c = '"' + col.replace('"', '""') + '"'
-                        for r in roots:
-                            sql = (f"UPDATE {q} SET {c} = replace(replace({c}, ?, ''), ?, '.') "
-                                   f"WHERE typeof({c}) = 'text' AND instr({c}, ?) > 0")
-                            try:
-                                db.execute(sql, (r + "/", r, r))
-                            except sqlite3.IntegrityError:
-                                db.execute(sql.replace("UPDATE", "UPDATE OR IGNORE", 1), (r + "/", r, r))
-                        n = db.execute(f"SELECT count(*) FROM {q} WHERE typeof({c}) = 'text' AND ("
-                                       + " OR ".join(["instr(" + c + ", ?) > 0"] * len(roots)) + ")", roots).fetchone()[0]
+                    for col in text_cols(name):
+                        c = q(col)
+                        sql = (f"UPDATE {q(name)} SET {c} = lantern_strip({c}) "
+                               f"WHERE typeof({c}) = 'text' AND {has(c)}")
+                        try:
+                            db.execute(sql, forms)
+                        except sqlite3.IntegrityError:
+                            db.execute(sql.replace("UPDATE", "UPDATE OR IGNORE", 1), forms)
+            present = {n for n, _ in names}
+            if "projects" in present:
+                db.execute("UPDATE projects SET root = '', config = lantern_no_abs(config)")
+            if "knowledge_meta" in present:
+                db.execute("UPDATE knowledge_meta SET value = lantern_no_abs(value)")
+            for v in virtual:  # a full-text index keeps the old words until it is merged
+                try:
+                    db.execute(f"INSERT INTO {q(v)}({q(v)}) VALUES ('optimize')")
+                except sqlite3.DatabaseError:
+                    log(f"warning: --embed-db: the search index {v} could not be merged; old words may remain")
+            if "sqlite_stat1" in {n for n, _ in tables(True)}:
+                db.execute("ANALYZE")  # the statistics sample rows: computed again from the clean ones
+            db.commit()
+            left = []
+            if forms:
+                for name, _ in tables(True):
+                    for col in text_cols(name):
+                        c = q(col)
+                        n = db.execute(f"SELECT count(*) FROM {q(name)} WHERE typeof({c}) = 'text' "
+                                       f"AND lantern_strip({c}) != {c}").fetchone()[0]
                         if n:
                             left.append(f"{name}.{col} ({n})")
-                for v in virtual:  # a full-text index keeps the old words until it is merged
-                    qv = '"' + v.replace('"', '""') + '"'
-                    try:
-                        db.execute(f"INSERT INTO {qv}({qv}) VALUES ('optimize')")
-                    except sqlite3.DatabaseError:
-                        left.append(f"{v} (index not merged)")
-                if "projects" in {n for n, _ in tables}:
-                    db.execute("UPDATE projects SET root = ''")
-                if left:
-                    log("warning: --embed-db: the root of the checkout is still in " + ", ".join(left))
-            db.commit()
+            if left:
+                log("warning: --embed-db: the root of the checkout is still in " + ", ".join(left))
             db.execute("VACUUM")
         finally:
             db.close()
@@ -420,8 +489,11 @@ def export_tags(exports):
 
 
 def read_exports(page_path):
-    with open(page_path, encoding="utf-8") as f:
-        page = f.read()
+    try:
+        with open(page_path, encoding="utf-8") as f:
+            page = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ExportError(f"cannot read {page_path}: {getattr(e, 'strerror', None) or e}")
     pat = re.compile(r'<script type="' + re.escape(TAG) + r'" data-kind="([^"<>]*)" data-name="([^"<>]*)" data-size="(\d+)">([A-Za-z0-9+/=]*)</script>')
     out = []
     for m in pat.finditer(page):
@@ -507,7 +579,9 @@ def _outside_links(root, entries, planned):
     already in the folder. A link left out can change where another one ends, so this repeats until
     nothing more leaves."""
     links = {n: _link_text(n, d) for n, m, d in entries if m == 0o120000}
-    out = []
+    out = sorted(n for n, t in links.items() if t.startswith("/"))  # an absolute target is never inside
+    for n in out:
+        del links[n]
     while True:
         bad = sorted(n for n, t in links.items()
                      if _resolve(root, "/".join(n.split("/")[:-1] + [t]), links, planned) is None)

@@ -2200,28 +2200,23 @@ class Builder:
 # ---------------------------------------------------------------------------------------------
 
 
-def _root_re(root):
-    """The absolute root of the checkout as it may appear in a string: as written, resolved, escaped
-    for HTML, and with Graphviz's &#45; for a dash. Followed by "/" it is a prefix; else, at the end
-    of a path, the root itself."""
-    roots = {r.rstrip("/") for r in (root, os.path.realpath(root)) if r and r.rstrip("/")}
-    forms = sorted({f for r in roots for e in (r, html.escape(r)) for f in (e, e.replace("-", "&#45;"))}, key=len, reverse=True)
-    return forms, re.compile("(?:" + "|".join(map(re.escape, forms)) + r")(/|(?![\w-]))")
-
-
-def _drop_root(x, root, key=None, _rx=None):
+def _drop_root(x, root, key=None, _pat=None):
     """x with the absolute root of the checkout taken out of every string except file texts (key
-    "text"): "<root>/" goes and the bare root becomes "."."""
-    forms, rx = _rx or _root_re(root)
-    if isinstance(x, str):
-        if key == "text" or not any(f in x for f in forms):
-            return x
-        return rx.sub(lambda m: "" if m.group(1) == "/" else ".", x)
-    if isinstance(x, dict):
-        return {k: _drop_root(v, root, k, (forms, rx)) for k, v in x.items()}
-    if isinstance(x, list):
-        return [_drop_root(v, root, key, (forms, rx)) for v in x]
-    return x
+    "text"), by the rule the database export uses (export.root_pattern): only where a path starts,
+    "<root>/" goes and the bare root becomes "."."""
+    from lantern.export import root_pattern, strip_root
+
+    pat = _pat or root_pattern(root)
+
+    def walk(x, key):
+        if isinstance(x, str):
+            return x if key == "text" else strip_root(x, pat)
+        if isinstance(x, dict):
+            return {k: walk(v, k) for k, v in x.items()}
+        if isinstance(x, list):
+            return [walk(v, key) for v in x]
+        return x
+    return walk(x, key)
 
 
 def _math_count(math):

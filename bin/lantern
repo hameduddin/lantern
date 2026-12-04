@@ -1,4 +1,12 @@
 #!/bin/sh
-# Run Lantern from a checkout without installing it.
-here=$(cd "$(dirname "$0")/.." && pwd)
+# Run Lantern from a checkout without installing it, also through a symbolic link to this script.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+here=$(cd "$(dirname "$self")/.." && pwd)
 PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m lantern "$@"

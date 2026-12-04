@@ -298,7 +298,11 @@ class SampleIndex(unittest.TestCase):
             self.assertEqual(head.stdout.strip(), self.head)
             got_db = os.path.join(dest, os.path.basename(self.kdb_path))
             with open(got_db, "rb") as f:
-                self.assertNotIn(os.path.realpath(self.repo).encode(), f.read())
+                raw = f.read()
+            # no folder of the build machine: the checkout, the scratch folder that holds the index and
+            # the knowledge database, the test sources (the math notes); the statistics tables included
+            for d in (self.repo, os.path.realpath(self.tmp), os.path.realpath(os.path.dirname(SAMPLE))):
+                self.assertNotIn(d.encode(), raw, d)
             a, b = sqlite3.connect(self.kdb_path), sqlite3.connect(got_db)
             try:
                 self.assertEqual(b.execute("SELECT root FROM projects").fetchall(), [("",)])
@@ -360,14 +364,15 @@ class SampleIndex(unittest.TestCase):
             self.assertEqual(os.listdir(dest), [])
             # a link that ends outside the folder is not written, also when it gets there through
             # another link; the log lists it and the rest is written
-            up, deep, via, ok = b"../../x", b"../../..", b"x/y/z/../../..", b"x/y"
+            up, deep, via, ok, ab = b"../../x", b"../../..", b"x/y/z/../../..", b"x/y", b"/etc/hosts"
             got, logs = os.path.join(dest, "links"), []
             extract(page([("files/l", 0o120777, up), ("files/x/y/z", 0o120777, deep), ("files/q", 0o120777, via),
-                          ("files/r", 0o120777, ok)],
+                          ("files/r", 0o120777, ok), ("files/h", 0o120777, ab)],
                          [{"path": p, "mode": "120000", "sha256": sha(d)}
-                          for p, d in (("l", up), ("x/y/z", deep), ("q", via), ("r", ok))]),
+                          for p, d in (("l", up), ("x/y/z", deep), ("q", via), ("r", ok), ("h", ab))]),
                     got, log=logs.append)
-            self.assertTrue(any("files/l, files/q" in m for m in logs), logs)
+            self.assertTrue(any("files/h, files/l, files/q" in m for m in logs), logs)
+            self.assertFalse(os.path.lexists(os.path.join(got, "files", "h")))
             self.assertFalse(os.path.lexists(os.path.join(got, "files", "l")))
             self.assertFalse(os.path.lexists(os.path.join(got, "files", "q")))
             self.assertEqual(os.readlink(os.path.join(got, "files", "x", "y", "z")), "../../..")
@@ -410,6 +415,10 @@ class SampleIndex(unittest.TestCase):
             subprocess.run(git + ["commit", "-qm", "x"], check=True)
             proj = os.path.join(outer, "proj")
             self.assertEqual([t[0] for t in X._tree(proj, "HEAD", X._prefix(proj))], ["README", "src/a.c"])
+            # --snapshot-git from the folder: the bundle is fetched from the repository's top level
+            outer_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=outer, capture_output=True, text=True,
+                                        check=True).stdout.strip()
+            self.assertTrue(X._bundle(proj, outer_head, X._Budget(50)).startswith(b"# v"))
             with open(os.path.join(proj, "old.html"), "w") as f:
                 f.write(tags)
             with open(os.path.join(proj, "new.txt"), "w") as f:
@@ -448,6 +457,13 @@ class SampleIndex(unittest.TestCase):
         # the bare root, the dash Graphviz escapes, and a longer name that only starts like the root
         s = ["under /r/a-b.", "<text>/r/a&#45;b/c.h</text>", "/r/a-bc/d"]
         self.assertEqual(_drop_root(s, "/r/a-b"), ["under ..", "<text>c.h</text>", "/r/a-bc/d"])
+        # a short root is taken out only where a path starts: URLs and neighbouring paths stay
+        for root, text, want in (("/leveldb", "see https://github.com/google/leveldb", None),
+                                 ("/src", "/usr/src/lib", None), ("/home/u/leveldb", "/home/u/leveldb.old/a", None),
+                                 ("/home/u/leveldb", "/home/u/leveldb-build/cc.json", None),
+                                 ("/src", "file:///src/notes.pdf", None), ("/src", "at /src/a.c:3", "at a.c:3"),
+                                 ("/src", "(lambda at /src/a.c:3)", "(lambda at a.c:3)")):
+            self.assertEqual(_drop_root(text, root), want or text, (root, text))
         # Other files under a top concept with files of its own is not a mix the knowledge made
         from lantern.build import Content
         w = []

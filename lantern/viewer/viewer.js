@@ -184,12 +184,12 @@
     return { t: "missing", h: h };
   }
   function modeOf(r) {
-    if (r.t === "layers" || r.t === "layer") return "build";
+    if (r.t === "layers" || r.t === "layer") return HAS_LAYERS ? "build" : "flow";
     if (r.t === "folder") return "files";
     if (r.t === "index") return "index";
     if (r.t === "top" || r.t === "concept" || r.t === "missing") return "flow";
-    if (MODE === "files") return "files";
-    return HAS_LAYERS ? MODE : "flow";
+    // a file, code or symbol page stays in the view it was opened from
+    return MODE === "build" && !HAS_LAYERS ? "flow" : MODE;
   }
   // the folder boxes from the top down to folder d (a folder chain with one subfolder and no files is
   // one box, so only folders with a diagram count): [{label, href, level, dir}]
@@ -831,7 +831,7 @@
   // each a zip with a manifest; an export not built in is not offered, and with none the menu is gone
   var XP = { files: ["Export files", "The source files at commit {c}, as a zip with a manifest of SHA-256 sums."],
     history: ["Export with history", "A git bundle of commit {c} and its history (git clone it), with a manifest."],
-    database: ["Export knowledge database", "The database this page was built from, byte for byte, with a manifest."] };
+    database: ["Export knowledge database", "A copy of the database this page was built from, with the folders of the machine that built it taken out, and a manifest."] };
   function xpList() {
     if (!document.querySelectorAll) return [];
     return Array.prototype.slice.call(document.querySelectorAll('script[type="application/x-lantern-export"]'));
@@ -4367,7 +4367,7 @@
   function render() {
     var r = parse(location.hash);
     var c = chain(r);
-    if (HAS_LAYERS) MODE = modeOf(r);
+    MODE = modeOf(r);  // an address opened directly selects its own tab and outline
     tipHide();
     renderCrumbs(c, r);
     if (outlineMode !== MODE) buildOutline();

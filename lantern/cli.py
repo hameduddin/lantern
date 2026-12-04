@@ -241,7 +241,12 @@ def main(argv=None):
                             "JOIN projects p ON p.id=c.project_id ORDER BY c.id"):
             print(f"{c['name']} {c['hash'][:12]}{' (dirty)' if c['dirty'] else ''} indexed {c['indexed_at']} by {c['indexer']}")
             for t in ("modules", "files", "symbols", "occurrences", "relationships", "facts"):
-                n = db.execute(f"SELECT COUNT(*) FROM {t} WHERE commit_id=?", (c["id"],)).fetchone()[0]
+                # a knowledge database keeps its own facts table, with no commit_id: count it whole
+                cols = {r[1] for r in db.execute(f"PRAGMA table_info({t})")}
+                if not cols:
+                    continue
+                n = db.execute(f"SELECT COUNT(*) FROM {t}" + (" WHERE commit_id=?" if "commit_id" in cols else ""),
+                               (c["id"],) if "commit_id" in cols else ()).fetchone()[0]
                 print(f"  {t:14s}{n}")
             for r in db.execute("SELECT kind, COUNT(*) n FROM relationships WHERE commit_id=? GROUP BY kind",
                                 (c["id"],)):
