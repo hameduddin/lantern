@@ -249,6 +249,19 @@ and see how the scores move (the ablation of SARIF, ESEC/FSE 2023). Also run wit
 checks and compare the newcomer scores of step 15. References are in docs/knowledge-agent-instructions.md
 section 13 and docs/research.md.
 
+## Lessons from the vesuvius run (moved from the knowledge-agent instructions, draft 8)
+
+- Concepts first written as the folder tree renamed; they became a real abstraction only with
+  inputs, program and outputs at the top and role names. Hence signals A and B and the tests.
+- Wording first "what you give it", analogies and cute titles; replaced by plain technical terms.
+- The first pass left 21 files unplaced and 15,750 lines uncovered. Hence coverage targets.
+- Generated notes repeated the code; comments had regions of their own. Hence the region rules.
+- Sample-checked notes: a full verification pass then rewrote 35 percent. Hence verify every note.
+- Same-named functions overwrote each other's notes until keys used `name@path`; tests showed
+  generated function names until the index read the test-case string.
+- When the code moved (tags inserted), 1,843 regions were re-attached by reanchor, not rewritten.
+- A cross-check of the notes' symbol tables found 36 names filed under the wrong file.
+
 ## What must exist now (hooks), so all of the above stays an extension, not a rewrite
 
 Owner decision (2026-12-03): do not build the items above yet; make sure the structure allows them.
