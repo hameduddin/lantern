@@ -10,6 +10,19 @@ skeleton of the code made almost entirely from the index database; everything af
 that skeleton, as it was for vesuvius. Read Lantern's README.md (formats, commands, schema) with
 this.
 
+## 0. Assumption for this version
+
+The project is reasonably well documented: it has a specification or design documents that
+describe its structure, header or documentation comments on most declarations, and (for numerical
+code) mathematical notes tied to the code. So the documents lead and the index confirms:
+- stages, groups and their names come first from the project's own documents and design
+  diagrams, then are checked against the index (execution order, data flow, dependencies);
+- notes start from the documentation comments and the math notes, and are checked against the
+  code;
+- the heavier machinery for thinly documented code (graph clustering, change coupling, the
+  independent second proposal) is optional: run it only where the documents leave a part of the
+  code unexplained, and say so in the report.
+
 ## 1. What is built, from what
 
 ```
@@ -254,9 +267,10 @@ Done when: every signal is read, or marked unavailable in the package with the r
 
 
 **Step 5. Concepts: stages, groups, flows.**
-Reads: `03-skeleton.md`, `04-signals.md`, `02-types.md`. Does: stages from the skeleton's
-overview and run paths (signal A), named with the documents' vocabulary; groups inside each stage
-from the clusters (G), checked against the authors' grouping (C) and tests (E); every file in one
+Reads: `03-skeleton.md`, `04-signals.md`, `02-types.md`. Does: stages and groups from the
+project's documents and design diagrams (signal D), in the documents' vocabulary, checked against
+the skeleton's run paths (A), the authors' grouping (C) and tests (E); clusters (G) only for code
+the documents do not place; every file in one
 leaf; tests, verification and tools in their own stages joined by flows to what they exercise;
 inputs and outputs beside the program at the top; flows from `02-types.md`, labelled with the data
 that passes. Structure first, with working titles and a one-line description per concept (enough for the
@@ -283,7 +297,8 @@ numbers.
    (no notes exist yet), and assigns each file to a concept. Agreement with
    your assignment must be at least 90 percent; every disagreement means a description is unclear
    or a file is misplaced; fix and repeat.
-8. **Independent proposal.** A second agent derives a tree from the same evidence without seeing
+8. **Independent proposal** (only where step 5 used clusters because the documents were silent).
+   A second agent derives a tree from the same evidence without seeing
    yours. Compare the two (adjusted Rand index over the file assignment, and matching of stage
    lists). Differences are resolved by the evidence and the decisions are recorded.
 
