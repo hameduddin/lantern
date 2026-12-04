@@ -175,7 +175,7 @@ the cited text (`provenance.inputs`), which `reanchor` and `check` compare it wi
 run it right after writing or editing citations, and cite a range that occurs once in its file (stamp
 logs one that does not; check and reanchor always report it). Citations are never moved for you: after
 the code changes, `reanchor` and `check` list every citation whose lines no longer match, with the reason
-and a suggested place; check each, edit the citation (or, when it is still right, delete its
+(and a suggested place only when the note is unedited since stamp); check each against the file, edit the citation (or, when it is still right, delete its
 `cite:` record), then run stamp;
 `lantern check` names the note and the missing field. When the code moves on: re-index, `lantern
 reanchor`, `lantern check`, and regenerate only what is stale (`prepare --since` lists steps 1 to 6 only

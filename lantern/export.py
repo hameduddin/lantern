@@ -402,6 +402,8 @@ def _is_abs(s):
 
 # an absolute path inside a text: "/" then two or more path parts, where a path starts
 _ABS_IN = re.compile(r"(?:file://|(?<=-[IL])|(?<=-isystem)|(?<=-iquote)|(?<![^\W_])(?<![.~/:<-]))/[\w.+-](?:[\w.+ -]*[\w.+-])?(?:/[\w.+-]+)+/?")
+# a command-line flag written against a path (-I/x, -F/x, -isystem/x, --sysroot=/x): blanked before the search
+_FLAG = re.compile(r"(?:(?<=\s)|^|(?<=[\"'(,]))-{1,2}[A-Za-z][\w-]*=?(?=/)")
 # a glob: * or [ right after a /, or * or ? that continue the last part (a path character follows,
 # after at most one dot). When unsure it is a path: a false warning is harmless, a missed path is not.
 _GLOB_AFTER = re.compile(r"(?<=/)[*\[]|\*+(?=\.?[\w?/\[])|\?(?=[\w*/\[])")
@@ -411,12 +413,13 @@ def _abs_in(s):
     """The first absolute path in s, or None. A glob is no path: * or [ right after a / (**/testing/**,
     /usr/local/*.h, /a/b/[ch]), or * or ? continuing the last part (/a/test*.cc, /a/b?c). A path in
     *emphasis*, **bold** or _emphasis_ (also before a sentence's final .), in <code>, quotes or brackets,
-    followed by [..] (/a/b[i]), after -I, -L, -isystem or -iquote, or whose first part holds a space
+    followed by [..] (/a/b[i]), after a flag such as -I, -F, -isystem or --sysroot=, or whose first part holds a space
     (/My Drive/p) is a path; later parts hold no spaces, so /Users/John Smith/x is found as /Users/John."""
     if not isinstance(s, str):
         return None
-    for m in _ABS_IN.finditer(s):
-        if not _GLOB_AFTER.match(s, m.end()):
+    t = _FLAG.sub(lambda m: " " * len(m.group(0)), s)  # a compiler flag glued to a path: -F/x, -isysroot/x
+    for m in _ABS_IN.finditer(t):
+        if not _GLOB_AFTER.match(t, m.end()):
             return m.group(0)
     return None
 

@@ -22,7 +22,7 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
-from lantern.citations import (CIT, TEXT_FIELDS, body_of, case_of_key, cite_key, cite_status, index_case_rows,
+from lantern.citations import (CIT, TEXT_FIELDS, body_of, case_of_key, cite_key, cite_status, cite_suggest, index_case_rows,
                                index_resolver, line_citations, lines_outside, text_lines)
 from lantern.build import read_anchors
 from lantern import readability as R
@@ -270,7 +270,8 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
                                 cur[p] = text_lines(f.read())
                         except OSError:
                             cur[p] = None
-                    state, where, why = cite_status(cur[p], p, a, b, inputs.get(cite_key(p, a, b)))
+                    state, where, why = cite_status(cur[p], p, a, b, inputs.get(cite_key(p, a, b)),
+                                                    cite_suggest(item, inputs))
                     if state != "ok":
                         err(f"{target}: {field}: [[{m.group(1)}]]: {why}")
     for f, regs in data.get("regions", {}).items():

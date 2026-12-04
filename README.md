@@ -428,8 +428,11 @@ without one (run it right after writing or editing citations; it logs a citation
 neighbours occur more than once, with the other places, and an existing record that no longer matches its
 lines). A citation passes only when its lines with their neighbours occurred once when recorded and occur
 once now, at the cited lines. Anything else (moved, deleted or changed code, repeated text, no record) is
-reported by `reanchor` and `check` with the reason and a suggested place when there is one; the agent
-checks it, edits the citation (or, when it is still right, deletes its record) and runs stamp. A path
+reported by `reanchor` and `check` with the reason; the agent checks it, edits the citation (or, when it
+is still right, deletes its record) and runs stamp. A place is suggested only while the item's text is what
+it was when stamp last found all its citations ok (`provenance.inputs` `"cite-text"`): once the text was
+edited, a record at a range may be another citation's, so the agent is told to check against the file.
+`reanchor` refreshing a note's own hash keeps every other input. A path
 counts as cited when it is a tracked file or looks like one, so `[[sec:2]]` is a label. stamp does not
 record a citation of an item that still holds an earlier `file:<path>` record that differs from the file
 now (it reports it: check the citation, remove that record, stamp again), and drops such records once that

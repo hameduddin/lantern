@@ -91,6 +91,21 @@ def _ctx_sha(lines, a, b):
 
 
 CTX_START, CTX_END, CITE_FORMAT = "\0start of file", "\0end of file", "c2"
+CITE_TEXT = "cite-text"  # provenance.inputs key: sha256 of the item's text fields when stamp last found every citation ok
+
+
+def cite_text_sha(item):
+    """The sha256 of an item's text fields (TEXT_FIELDS, in order), for the CITE_TEXT record."""
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps([[f, item[f]] for f in TEXT_FIELDS if isinstance(item.get(f), str)]).encode()).hexdigest()
+
+
+def cite_suggest(item, inputs):
+    """True when the item's text is what it was when stamp last found all its citations ok: only then can a
+    record be taken to belong to the citation now at its range, and a suggested place be given."""
+    return bool(inputs.get(CITE_TEXT)) and inputs.get(CITE_TEXT) == cite_text_sha(item)
 
 
 def _places(lines, n, core, ctx):
@@ -118,12 +133,14 @@ def cite_places(lines, a, b):
     return [i for i in _places(lines, b - a + 1, core, ctx)[1] if i != a]
 
 
-def cite_status(lines, path, a, b, rec):
+def cite_status(lines, path, a, b, rec, suggest=False):
     """What a line citation's record says about it in the current file: (state, where, why). Citations are
     never moved by Lantern; anything but "ok" is reported for the agent to fix. "ok": the cited lines with
     their neighbours occurred exactly once when recorded and occur exactly once now, at the cited lines.
     "norecord": no record. Otherwise "changed": why says what, and where is a suggested place when there
-    is one (the agent checks it, edits the citation, and runs lantern stamp)."""
+    is one (the agent checks it, edits the citation, and runs lantern stamp). A place is suggested only
+    when suggest is true (cite_suggest): when the item's text changed since stamp, the record at this range
+    may be another citation's, so the agent is told to check the citation against the file instead."""
     if lines is None:
         return "changed", None, f"{path} is not in the repository"
     if not rec:
@@ -137,6 +154,11 @@ def cite_status(lines, path, a, b, rec):
     wins, full = _places(lines, n, core, ctx)
     if then == 1 and full == [a]:
         return "ok", None, ""
+    if then == 1 and not suggest:
+        return "changed", None, (f"the lines at {path}:{a}-{b} are not the ones recorded for this range, and the "
+                                 "item's text changed since it was stamped, so the record may be another "
+                                 f"citation's: check the citation against the current file; if it is right, "
+                                 f"delete its record {cite_key(path, a, b)}, otherwise fix it; then run lantern stamp")
     if then == 1 and len(full) == 1:
         i = full[0]
         return "changed", (i, i + n - 1), (f"the cited lines with their neighbours are now at {path}:{i}-{i + n - 1}: "
