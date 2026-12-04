@@ -182,15 +182,21 @@ def read_aux(path):
 
 
 def read_anchors(path):
-    """anchors.tsv: label, symbol (comma separated, '-' for none), file, note."""
+    """anchors.tsv: label, symbol (comma separated, '-' for none), file, note. Lines starting with #
+    and empty lines are skipped; a first row whose first cell is "label" is the header."""
     rows = []
     if not path or not os.path.exists(path):
         return rows
     with open(path, encoding="utf-8") as f:
-        for i, line in enumerate(f):
-            parts = line.rstrip("\n").split("\t")
-            if i == 0 and parts[0] == "label":
+        first = True
+        for line in f:
+            if line.lstrip().startswith("#") or not line.strip():
                 continue
+            parts = line.rstrip("\n").split("\t")
+            if first and parts[0].strip() == "label":
+                first = False
+                continue
+            first = False
             if len(parts) < 3 or not parts[0]:
                 continue
             syms = [] if parts[1].strip() in ("", "-") else [s.strip() for s in parts[1].split(",") if s.strip()]
