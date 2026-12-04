@@ -13,9 +13,9 @@ this.
 Order of work (owner, 2026-12-03): finish Lantern's page first; then build `lantern prepare`;
 then run these instructions end to end on a few small public repositories (a few thousand to
 about 20,000 lines, well documented; small to keep the cost low), before Sofia Flow. For one or two
-of them, hand-label the groups first and score the agent's concept tree against them with MoJoFM,
-a2a and the adjusted Rand index together, and against the folder and cluster baselines; then drop
-one input at a time (documents, folders, run order) and see how the scores move
+of them, hand-label the groups first and score the agent's concept tree against them with MoJoFM [4],
+a2a [5] and the adjusted Rand index [6] together, and against the folder and cluster baselines; then drop
+one input at a time (documents, folders, run order) and see how the scores move [16]
 (docs/research.md).
 
 ## 0. Assumption for this version
@@ -147,7 +147,7 @@ format. It writes only its own files and reports what it did not check.
 
 ### 5.4 Elephant and goldfish
 
-The work uses two kinds of agent (the idea of Google's Elephant-Goldfish Model; only the idea is
+The work uses two kinds of agent (the idea of Google's Elephant-Goldfish Model [20]; only the idea is
 used here, not its tools).
 
 - **The elephant** is the knowledge agent itself: it holds the state file, the index, the input
@@ -184,7 +184,7 @@ It reads the repository and the configuration, and writes one input package: a d
 | --- | --- |
 | `index.sqlite` | the index database (files, symbols, calls, includes, uses, statements) |
 | `skeleton/` | inventory, declarations per file, run paths from every entry point, dependency matrices and cycles, types crossing modules, where inputs are read, outlines of long functions |
-| `build/` | targets and their sources, tests and their targets (from the CMake File API and CTest metadata where available), generated files and their generators |
+| `build/` | targets and their sources, tests and their targets (from the CMake File API and CTest metadata where available [13]), generated files and their generators |
 | `docs/` | document sections, equation labels with their text, symbol tables, tags per line, the written record's ids and what each names |
 | `tests/` | test cases with names and tags, what each calls, reference files used |
 | `evidence/` | graph clusters, change coupling, test co-coverage, centrality ranking, duplicate and near-duplicate code |
@@ -194,7 +194,7 @@ It reads the repository and the configuration, and writes one input package: a d
 | `estimate.json` | items, tokens and cost per step |
 | `checks/` | the validators the later steps run (concept tests, claim checks against the index) |
 
-With `--since`, only what changed since the earlier package is recomputed (changes propagated
+With `--since`, only what changed since the earlier package is recomputed (changes propagated [14]
 through the dependency graph to the items that depend on them), and `MANIFEST.json`
 lists the stale items and the steps to rerun. Work is sharded by module and runs in parallel, so a
 project of several hundred thousand lines is prepared in minutes, not hours. Until Lantern has the
@@ -212,7 +212,7 @@ steps read it in a fixed way.
   rest of the package is data, read only by targeted queries (SQLite or a file path from a
   pointer), never wholesale. Each step's Reads list names digests; data is opened only to check a
   specific question.
-- **Ranking.** Items are ordered by centrality in the call graph and reachability from entry
+- **Ranking.** Items are ordered by centrality in the call graph [19] and reachability from entry
   points; vendored, generated and test code rank below the code they serve. Digests show the top
   of each list and the size of the rest.
 - **Noise filtering before evidence.** Utility hubs (logging, basic types, error helpers: files
@@ -297,13 +297,14 @@ Done when: every signal is read, or marked unavailable in the package with the r
   chapters of the mathematical notes. These give names and the intended structure.
 - **E. Tests.** Which files the same test files exercise (from calls of the tests into the code).
 - **F. Change coupling.** Pairs of files that change together often in history.
-- **G. Graph clusters.** Community detection (for example Leiden or Louvain) on the file graph
+- **G. Graph clusters.** Community detection (for example Leiden [7] or Louvain [8]) on the file graph
   weighted by calls, includes and uses, with change coupling added: cohesive sets of files.
 
 
 **Step 5. Concepts: from the goals down, then mapped onto the code.**
 The structure is deduced from what the library is for, then tested against what the code is
-(a reflexion model: Murphy, Notkin and Sullivan, FSE 1995). Four parts, each writing its artifact:
+(a reflexion model [1, 2]; skilled readers work the same way, from hypotheses about the domain
+checked against the code [3]). Four parts, each writing its artifact:
 
 - **5a. Goals.** Reads: the documents (step 0), `03-skeleton.md` for the programs and their
   inputs and outputs. Writes: `05a-goals.md`: what the library is for, the problems it solves,
@@ -365,7 +366,7 @@ numbers.
 **Revising the concepts after step 6.** Changes to the tree are proposed by the failing checks
 (a file the round trip put elsewhere, a group below the cohesion floor, a flow without traffic),
 and each is made only with evidence from the index or the documents, recorded in `05-concepts.md`;
-never a free rewrite of the tree.
+never a free rewrite of the tree [11, 12].
 
 **Step 7. Layers and folders.**
 Reads: `02-deps.md`, `00-facts.md` (stated dependency rules), `concepts.json`. Does: collapse
@@ -418,8 +419,8 @@ the plugin's facts load in `build-db`.
 **Step 13. Cross-checks.**
 Reads: the knowledge, the index, the math notes. Does: if the math notes map symbols to code
 names, check each occurs in the file its section names; every equation tag resolves; every name a
-note mentions exists in the index (the existence ratio, reported, target 100 percent); every
-line range a note cites exists and overlaps the code it describes; every claim of the form "called
+note mentions exists in the index (the existence ratio [9], reported, target 100 percent); every
+line range a note cites exists and overlaps the code it describes [10]; every claim of the form "called
 by" or "calls" matches the index. These checks are mechanical, with no model as judge. Writes: `13-crosschecks.md`. Done when: every miss is fixed in the knowledge or recorded as
 a finding about the project.
 
@@ -487,3 +488,55 @@ point with the same interface and lists them in the report so they can move into
   generated function names until the index read the test-case string.
 - When the code moved (tags inserted), 1,843 regions were re-attached by reanchor, not rewritten.
 - A cross-check of the notes' symbol tables found 36 names filed under the wrong file.
+
+## 11. References
+
+Checked on 2026-12-03 against the publisher, Crossref or arXiv record (each record's page was read;
+"preprint" means no published version was found). Numbers are cited in the text above.
+
+1. G. C. Murphy, D. Notkin, K. Sullivan. Software reflexion models. Proc. 3rd ACM SIGSOFT Symposium on
+   the Foundations of Software Engineering (FSE '95), pp. 18-28, 1995. doi:10.1145/222124.222136
+2. G. C. Murphy, D. Notkin, K. J. Sullivan. Software reflexion models: bridging the gap between design
+   and implementation. IEEE Transactions on Software Engineering 27(4), pp. 364-380, 2001.
+   doi:10.1109/32.917525
+3. R. Brooks. Towards a theory of the comprehension of computer programs. International Journal of
+   Man-Machine Studies 18(6), pp. 543-554, 1983. doi:10.1016/S0020-7373(83)80031-5
+4. Z. Wen, V. Tzerpos. An effectiveness measure for software clustering algorithms (MoJoFM). Proc. 12th
+   IEEE International Workshop on Program Comprehension (IWPC 2004), pp. 194-203.
+   doi:10.1109/WPC.2004.1311061
+5. D. M. Le, P. Behnamghader, J. Garcia, et al. An empirical study of architectural change in
+   open-source software systems (a2a). Proc. 12th Working Conference on Mining Software Repositories
+   (MSR 2015), pp. 235-245. doi:10.1109/MSR.2015.29 (that a2a is defined here is not yet checked
+   against the full text)
+6. L. Hubert, P. Arabie. Comparing partitions (adjusted Rand index). Journal of Classification 2(1),
+   pp. 193-218, 1985. doi:10.1007/BF01908075
+7. V. A. Traag, L. Waltman, N. J. van Eck. From Louvain to Leiden: guaranteeing well-connected
+   communities. Scientific Reports 9, 5233, 2019. doi:10.1038/s41598-019-41695-z
+8. V. D. Blondel, J.-L. Guillaume, R. Lambiotte, E. Lefebvre. Fast unfolding of communities in large
+   networks. Journal of Statistical Mechanics, P10008, 2008. doi:10.1088/1742-5468/2008/10/P10008
+9. D. Yang, A. Simoulin, X. Qian, et al. DocAgent: a multi-agent system for automated code
+   documentation generation. arXiv:2504.08725, 2025 (marked accepted at ACL 2025).
+10. J. Arafat. Citation-grounded code comprehension: preventing LLM hallucination through hybrid
+    retrieval and graph-augmented context. arXiv:2512.12117, 2025 (preprint).
+11. Y. Zhang, C. Liu, Y. Sun, et al. Semantic-enhanced automatic refinement of architecture recovery
+    results using LLMs (SemRef). arXiv:2607.23774, 2026 (marked accepted at ICSE 2026).
+12. W. Wang, Z. Jin, J. Li, et al. ASNER: software architecture recovery with adaptive semantic
+    neighborhoods and evidence-grounded refinement. arXiv:2610.36894, 2026 (preprint).
+13. T. Cherny-Shahar, A. Yehudai. Repository Intelligence Graph: deterministic architectural map for
+    LLM code assistants. arXiv:2601.10112, 2026 (preprint).
+14. D. Xu, M. Liu, X. Wang, J. Zhong, Z. Zheng. RepoDoc: a knowledge graph-based framework to automatic
+    documentation generation and incremental updates. arXiv:2604.26523, 2026 (preprint).
+15. S. Bae, J. Lee, C. Choi, Y. Choi, J.-H. Lee. Remember your trace: memory-guided long-horizon agentic
+    framework for consistent and hierarchical repository-level code documentation (MemDocAgent).
+    arXiv:2605.14563, 2026 (marked accepted at NeurIPS 2026).
+16. Y. Zhang, Z. Xu, C. Liu, et al. Software architecture recovery with information fusion (SARIF).
+    arXiv:2311.04643, 2023; ESEC/FSE 2023 per the paper.
+17. A. N. Hoang, M. Le-Anh, B. Le, N. D. Q. Bui. CodeWiki: evaluating AI's ability to generate holistic
+    documentation for large-scale codebases. arXiv:2510.24428, 2025 (marked accepted at ACL 2026).
+18. Y. Zhu, X. Zhao, X. Li, et al. RepoSummary: feature-oriented summarization and documentation
+    generation for code repositories. arXiv:2510.11039, 2025 (preprint).
+19. Aider. Building a better repository map with tree sitter. https://aider.chat/2023/10/22/repomap.html,
+    22 October 2023 (no author named).
+20. Google. Elephant-Goldfish Model, v0.1.1 (Apache-2.0). https://github.com/google/elephant-goldfish-model
+    (read from its source; based on D. Rensin, "Elephants, Goldfish, and the New Golden Age of Software
+    Engineering", Medium, which was not read).
