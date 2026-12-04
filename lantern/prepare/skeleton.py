@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from lantern.prepare.util import (TYPE_KINDS, folder_of, is_function, is_generated, is_test_path,
+from lantern.prepare.util import (GENERATED_RULE, TYPE_KINDS, folder_of, is_function, is_generated, is_test_path,
                                   tarjan, write_json, write_jsonl, write_text)
 
 
@@ -41,7 +41,10 @@ class Graph:
         self.calls = {}  # src sym -> [(site_line, site_col, dst)] in site order
         self.callers = {}
         self.uses = {}
+        self.overrides = {}  # base method -> methods that override it (a virtual call may run any of them)
         for r in ix.rels:
+            if r["kind"] == "overrides" and r["src"] is not None and r["dst"] is not None:
+                self.overrides.setdefault(r["dst"], set()).add(r["src"])
             if r["kind"] == "calls":
                 self.calls.setdefault(r["src"], []).append((r["site_line"] or 0, r["site_col"] or 0, r["dst"]))
                 self.callers.setdefault(r["dst"], set()).add(r["src"])
@@ -50,6 +53,11 @@ class Graph:
         for v in self.calls.values():
             v.sort()
         self.cls = {fid: classify(f["path"], f["text"], s) for fid, f in ix.files.items()}
+        self.generated_at = {}  # file id -> "path:line: text" of the marker that made it generated
+        for fid, f in ix.files.items():
+            m = is_generated(f["text"]) if self.cls[fid] == "generated" else None
+            if m:
+                self.generated_at[fid] = f"{f['path']}:{m[0]}: {m[1]}"
 
     def callees(self, sid):
         seen, out = set(), []
@@ -59,12 +67,17 @@ class Graph:
                 out.append((line, d))
         return out
 
+    def dispatch(self, sid):
+        """The methods that override sid, sorted: a call of sid may run any of them (a virtual call)."""
+        return sorted(self.overrides.get(sid, ()))
+
     def reach(self, start, limit=None):
+        """Functions reached from start by calls and by virtual dispatch (base method to its overrides)."""
         seen = set(start)
         todo = list(start)
         while todo:
             v = todo.pop()
-            for _, _, d in self.calls.get(v, ()):
+            for d in [d for _, _, d in self.calls.get(v, ())] + self.dispatch(v):
                 if d not in seen:
                     seen.add(d)
                     todo.append(d)
@@ -145,6 +158,8 @@ def run_path(ix, g, ep, s):
         expanded.add(sid)
         for line, c in g.callees(sid):
             walk(c, d + 1, line)
+        for o in g.dispatch(sid):  # a virtual call of sid runs one of its overrides
+            walk(o, d + 1, "virtual")
 
     if ep["symbol"] is not None:
         walk(ep["symbol"], 0, None)
@@ -199,7 +214,9 @@ def build(out_dir, ix, g, s, build_info, log):
                     "folder": folder_of(f["path"]), "class": g.cls[f["id"]], "sha256": f["sha256"],
                     "symbols": len(ss), "functions": sum(1 for x in ss if is_function(x) and x["is_defined"]),
                     "types": sum(1 for x in ss if x["kind"] in TYPE_KINDS), "entry_point": f["path"] in ep_files,
-                    "targets": targets_of.get(f["path"], []), **_leading(f)})
+                    "targets": targets_of.get(f["path"], []), **_leading(f),
+                    **({"generated_marker": g.generated_at[f["id"]], "generated_rule": GENERATED_RULE}
+                       if f["id"] in g.generated_at else {})})
     write_json(os.path.join(d, "inventory.json"), inv)
 
     from lantern.prepare.testcases import generated

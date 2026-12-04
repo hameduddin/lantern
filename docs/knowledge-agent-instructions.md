@@ -161,8 +161,11 @@ Consequences, applied in the steps:
 
 Keys: knowledge refers to symbols by key or qualified name (`name@path` when the same name is defined in
 several files), never by line number alone. Overloads share one qualified name and one note, which
-describes the overload set. When the code moves on: re-index, `lantern reanchor`, `lantern check`, and
-regenerate only what is stale.
+describes the overload set. Never write a sha256 by hand: after writing notes, `lantern stamp --knowledge
+<dir> --repo <repo> --index <db>` writes the hash of every note that has none (and logs what it hashed);
+`lantern check` names the note and the missing field. When the code moves on: re-index, `lantern
+reanchor`, `lantern check`, and regenerate only what is stale (`prepare --since` lists steps 1 to 6 only
+when the structure changed, and says why).
 
 ## 6. How the work is organised
 
@@ -504,12 +507,14 @@ check reports no file and no public symbol without a note, within the budget (se
 **Step 11. Code regions** (workers, parallel batches).
 Reads: the batch's pack, the file's notes, its statements from the index, for kernels (the functions
 `02-docs-map.md` and the equation tags tie to equations) the math notes' operation order. Does: the abstraction ladder (the function; sections that partition its body; groups
-only in sections over about 8 lines; standard-form single lines; no level with a single child); kernels
+only in sections over about 8 code lines; standard-form single lines; no level with a single child; a
+function of 15 code lines or fewer may be one region alone, a longer one needs sections; `lantern check`
+applies these rules); kernels
 follow the math's operation order and cite equations; then `lantern fill-regions` (a second run changes
 nothing). Comments extend the region they describe. Functions over 250 lines are listed in
 `11-regions.md`. Done when: every C++ line is in a region; every C and Python function has a function region; every function over 15 code lines has written notes on its function region and its sections.
 Regions that `fill-regions` generates for preambles, using-declarations, declaration groups and
-preprocessor lines need no written note.
+preprocessor lines need no written note; they are never counted by the checks, the coverage or the audit.
 
 **Step 12. Glossary and facts.**
 Reads: the project's glossary and parameter lists, `02-inputs.md`, the notes. Writes: `glossary.json`;
@@ -541,7 +546,9 @@ finding about the project, within the 2 percent cap.
 **Step 14. Verification of every written note** (workers that did not write the notes).
 Reads: per note, the note, its code, its callers and callees, the style card. Does: check each claim;
 classify correct, fixed, or rewritten to what the code shows; record `provenance.verified` (by, date,
-outcome; workaround of section 1; never `reviewed`, which is for people only); remove levels that
+outcome; workaround of section 1; never `reviewed`, which is for people only; `checks audit-sample
+--verified` takes `file:<path>`, `symbol:<qualified name>@<path>`, `region:<path>:<a>-<b>` or the
+keys as written in the knowledge files); remove levels that
 restate their parent. Audit (reading goldfish, fresh): the package's sampler picks 5 percent of the
 verified notes at random (at least 30), and a goldfish checks each against its code. Two-sided check on
 the 2 percent most central files plus a random 3 percent: one goldfish reads only the code and lists the

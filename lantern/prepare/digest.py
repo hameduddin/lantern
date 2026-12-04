@@ -194,13 +194,18 @@ def digest(ix, sk, ev, docs, hist, cases, binfo, st, cap, outdir):
                        f"{len(r['files'])} files, {len(r['symbols'])} symbols" for r in docs["records"]]))
     tf = {}
     for c in cases:
-        e = tf.setdefault(c["path"], {"n": 0, "tags": set(), "calls": set()})
+        e = tf.setdefault(c["path"], {"n": 0, "tags": set(), "calls": set(), "helpers": set(), "reach": set()})
         e["n"] += 1
         e["tags"].update(c["tags"])
         e["calls"].update(c["calls"])
-    S.append(_sec("Tests", "tests/cases.jsonl, build/build.json",
+        e["helpers"].update(c.get("calls_in_tests") or [])
+        e["reach"].update(c["reaches_files"])
+    S.append(_sec("Tests (calls: functions outside test files called directly; through helpers: functions of the "
+                  "test files, such as fixture methods; reach: files reached through both, virtual calls included)",
+                  "tests/cases.jsonl, build/build.json",
                   [f"- {p}: {e['n']} cases; tags {', '.join(sorted(e['tags'])[:8]) or 'none'}; calls "
-                   f"{len(e['calls'])} functions" for p, e in sorted(tf.items())]))
+                   f"{len(e['calls'])} functions directly, {len(e['helpers'])} through helpers; reaches "
+                   f"{len(e['reach'])} files" for p, e in sorted(tf.items())]))
     S.append(_sec("Change coupling (no mass commits) and test co-coverage", "evidence/coupling.jsonl, evidence/cocoverage.jsonl",
                   [f"- {e['a']} + {e['b']}: {e['commits']} commits, confidence {e['confidence']:.2f}"
                    for e in ev["coupling"][:40]]

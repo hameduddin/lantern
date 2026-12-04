@@ -36,6 +36,7 @@ from lantern.prepare.util import is_test_path, settings
 
 VERSION = "1"
 GEN = "lantern fill-regions"
+BT = chr(96)  # a backtick: generated text writes code names as code
 FUNC = {"function", "method", "constructor", "destructor", "function_template"}
 TYPE = {"class", "struct", "union", "enum", "class_template"}
 CLOSER = re.compile(r"^\s*[})\]]+[\s;,)]*(//.*)?$")
@@ -282,13 +283,13 @@ def standard_function_note(sym):
     kind = {"method": "member function", "constructor": "constructor", "destructor": "destructor",
             "function_template": "function template"}.get(sym["kind"], "function")
     if not m:
-        return f"A {kind}; it has no written note yet."
+        return f"A {kind}."
     ret, params, _ = m.groups()
     n = len([p for p in re.split(r",(?![^<(]*[>)])", params) if p.strip()]) if params.strip() else 0
     takes = "takes no parameters" if n == 0 else ("takes one parameter" if n == 1 else f"takes {n} parameters")
     if sym["kind"] in ("constructor", "destructor") or ret in ("void", ""):
-        return f"A {kind} that {takes} and returns nothing; it has no written note yet."
-    return f"A {kind} that {takes} and returns a value; it has no written note yet."
+        return f"A {kind} that {takes} and returns nothing."
+    return f"A {kind} that {takes} and returns a value."
 
 
 C_HEADERS = {"math.h", "stdio.h", "stdlib.h", "string.h", "stdint.h", "stddef.h", "assert.h", "errno.h", "limits.h",
@@ -408,7 +409,7 @@ def decl_like(ctx, a, b, notes):
         for n, k in ctx.occ.get(i, []):
             kmap.setdefault(n, k)
     tail = f" ({more} more not listed)" if more else ""
-    return title, count_words([kmap.get(n) for n in names]) + " declared here" + tail + "; no written note yet."
+    return title, count_words([kmap.get(n) for n in names]) + " declared here" + tail + "."
 
 
 def describe(ctx, r, notes, first_of_type):
@@ -421,11 +422,10 @@ def describe(ctx, r, notes, first_of_type):
     if typ == "preamble":
         return "preamble", "Preamble", preamble_note(ctx, a, b)
     if typ == "func":
-        note = notes.get(sym["q"])
         title = sym["q"].replace("(anonymous)::", "")
         if ctx.ns_prefix and title.startswith(ctx.ns_prefix):
             title = title[len(ctx.ns_prefix):]
-        plain = note or standard_function_note(sym)
+        plain = standard_function_note(sym)  # a written symbol note is shown on the page, never copied here
         if r.get("part"):
             plain = "Part of " + sym["name"] + ": " + plain
         return "function", title, plain
@@ -436,7 +436,7 @@ def describe(ctx, r, notes, first_of_type):
         bits = [f"{nchk} check{'s' if nchk != 1 else ''}"] if nchk else []
         if nsec:
             bits.append(f"{nsec} section{'s' if nsec != 1 else ''}")
-        tg = f" Tags: {', '.join(sym['tags'])}." if sym["tags"] else ""
+        tg = f" Tags: {', '.join(BT + t + BT for t in sym['tags'])}." if sym["tags"] else ""
         return "test", clean(sym["name"])[:80], (f"A test case ({sym['macro']})" + (" with " + _join(bits) if bits else "")
                                                   + "." + tg)
     if typ == "type":
@@ -444,8 +444,8 @@ def describe(ctx, r, notes, first_of_type):
         inner = [s for s in syms_in(ctx, a, b) if s["id"] != sym["id"]]
         if r["a"] <= sym["a"] <= r["b"]:
             note = notes.get(sym["q"])
-            plain = note or (f"A {words} with " + count_words([s["kind"] for s in inner]) + "; it has no written note yet."
-                             if inner else f"A {words} with no members of its own; it has no written note yet.")
+            plain = note or (f"A {words} with " + count_words([s["kind"] for s in inner]) + "."
+                             if inner else f"A {words} with no members of its own.")
             return "class", f"{words} {sym['name']}", plain
         got = decl_like(ctx, a, b, notes)
         if got:
@@ -680,10 +680,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
         before_total += len(unc)
         ctx = FileCtx(con, cid, path, lines, s["test_macros"] if is_test_path(path, s) else None)
         ctx.libs, ctx.ns_prefix, ctx.is_project_header = libs, ns_prefix, is_project_header
-        notes = {}
-        for key, e in (doc.get("symbols") or {}).items():
-            if e.get("plain"):
-                notes[key.split("@", 1)[0]] = e["plain"]
+        notes = {}  # written symbol notes are never copied into regions; the page shows them on the region
         new = []
         rs = runs_for(ctx, unc, cov)
         for r in rs:

@@ -22,7 +22,7 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
-from lantern.citations import CIT, body_of, index_resolver
+from lantern.citations import CIT, body_of, index_resolver, lines_outside
 from lantern.build import read_anchors
 from lantern import readability as R
 from lantern.config import resolve_config
@@ -36,6 +36,10 @@ LV2 = {"group", "loop", "check", "math"}
 
 def _h(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+FUNCTION_SECTIONS_OVER = 15  # step 11: functions over this many code lines need written sections
+STAMP_HINT = " (lantern stamp --knowledge <dir> --repo <repo> --index <db> writes it)"
 
 
 def _tex_labels(math_dir):
@@ -163,8 +167,9 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
             err("file note for a file that is not indexed: " + f)
         elif v.get("sha256") and v["sha256"] != indexed[f]:
             err(f"file note {f}: sha256 does not match the indexed file")
-        if not v.get("plain") or not v.get("sha256"):
-            err("file note incomplete: " + f)
+        miss = [k for k in ("plain", "sha256") if not v.get(k)]
+        if miss:
+            err(f"file note {f} incomplete: missing {', '.join(miss)}" + STAMP_HINT * ("sha256" in miss))
         math_ok("file " + f, v.get("math"))
     gaps += ["indexed file without a note: " + f for f in sorted(set(indexed) - set(data.get("files", {})))]
     by_q = {}
@@ -178,15 +183,16 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
             if cpath not in cites.cases[q]:
                 err(f"test case note {key}: name@path needed, the name is a case of several files")
             elif not v.get("plain"):
-                err("test case note incomplete: " + key)
+                err(f"test case note {key} incomplete: missing plain")
             continue
         if q not in names:
             err("symbol note matches no indexed symbol: " + key)
             continue
         if path not in indexed:
             err(f"symbol {key}: file not indexed: {path}")
-        if not v.get("plain") or not v.get("sha256"):
-            err("symbol note incomplete: " + key)
+        miss = [k for k in ("plain", "sha256") if not v.get(k)]
+        if miss:
+            err(f"symbol note {key} incomplete: missing {', '.join(miss)}" + STAMP_HINT * ("sha256" in miss))
         cands = [r for r in by_q[q] if r[1] == path] or by_q[q]
         hs = set()
         for _, p, a, b, ch in cands:
@@ -199,18 +205,27 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
         math_ok("symbol " + key, v.get("math"))
     nreg = 0
 
-    def check_refs(where, txt):
+    def check_refs(where, txt, extents=()):
         for m in CIT.finditer(txt or ""):
             ref = cites.resolve(m.group(1))
             if not ref.ok and body_of(m.group(1)) in data.get("symbols", {}):
                 continue  # names a symbol note: the note's own check reports it when it matches nothing
             if not ref.ok or ref.short:
                 err(f"{where}: unresolved [[{m.group(1)}]]: {ref.why}")
+            elif lines_outside(ref, extents):
+                err(f"{where}: [[{m.group(1)}]]: {lines_outside(ref, extents)}")
 
-    for group in (concepts.values(), data.get("files", {}).values(), data.get("symbols", {}).values(),
-                  data.get("layers", [])):
-        for v in group:
-            check_refs("plain of " + str(v.get("id") or v.get("title") or v.get("file")), v.get("plain", ""))
+    for cid_, v in concepts.items():
+        check_refs(f"concept {cid_}: plain", v.get("plain", ""))
+    for f, v in data.get("files", {}).items():
+        check_refs(f"file note {f}: plain", v.get("plain", ""))
+    for key, v in data.get("symbols", {}).items():
+        q, _, at = key.partition("@")
+        path = at or v.get("file")
+        ext = [(r[1], r[2], r[3]) for r in by_q.get(q, []) if not path or r[1] == path]
+        check_refs(f"symbol note {key}: plain", v.get("plain", ""), ext)
+    for v in data.get("layers", []):
+        check_refs(f"layer {v.get('id')}: plain", v.get("plain", ""))
     for f, regs in data.get("regions", {}).items():
         flines = lines_of(f)
         if flines is None:
@@ -273,7 +288,12 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
                        if x.strip() and not comment_only(x, f)
                        and not re.match(r"\s*(inline\s+)?namespace\b.*\{\s*$", x)
                        and not re.match(r"\s*[})\]]+[\s;,)]*$", x))
-            if k == "function" or (is_section and (code > 8 or ks)):
+            # step 11: no level with a single child; a function over 15 code lines has sections; a shorter
+            # function's region may stand alone; groups only in sections over about 8 code lines
+            if k == "function" and not ks and code > FUNCTION_SECTIONS_OVER:
+                err(f"regions {f} #{i} ({a}-{b}): a function of {code} code lines (over {FUNCTION_SECTIONS_OVER}) "
+                    "needs sections with written notes")
+            if (k == "function" or is_section) and ks:
                 pos = a
                 for c in ks:
                     if c["lines"][0] != pos:
@@ -282,7 +302,9 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
                 if pos != b + 1:
                     err(f"regions {f} #{i} ({a}-{b}): partition does not reach the end")
                 if len(ks) < 2:
-                    err(f"regions {f} #{i} ({a}-{b}): needs at least 2 partition children")
+                    err(f"regions {f} #{i} ({a}-{b}): a single child (no level with a single child)")
+                if is_section and code <= 8:
+                    err(f"regions {f} #{i} ({a}-{b}): groups only in sections over about 8 code lines ({code} here)")
     warnings = []
     for kind, target, item in K.items(data):
         if isinstance(item.get("analogy"), str) and item["analogy"].strip():

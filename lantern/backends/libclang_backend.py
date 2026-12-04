@@ -8,6 +8,7 @@ include tree costs parse time but no Python time.
 import ctypes
 import glob
 import os
+import re
 import sys
 import time
 import json
@@ -281,6 +282,9 @@ def _assign_op(text):
 _TRANSPARENT = {"TRANSLATION_UNIT", "LINKAGE_SPEC", "UNEXPOSED_DECL"}
 
 
+_UNNAMED = re.compile(r"(\((?:unnamed|anonymous)[^()]*?) at ((?:[A-Za-z]:)?[^():]+):(\d+:\d+)\)")
+
+
 class _Walker:
     def __init__(self, ci, root, wanted):
         self.ci = ci
@@ -338,6 +342,19 @@ class _Walker:
         return ""
 
     # names ---------------------------------------------------------------------------------
+    def unabs(self, s):
+        """A name libclang gives an unnamed entity ('(unnamed enum at /abs/path/x.h:193:1)') with the path made
+        relative to the repository, so names never depend on where the checkout lies."""
+        if not s or " at " not in s:
+            return s
+
+        def rel(m):
+            p = m.group(2)
+            if os.path.isabs(p):
+                p = _rel(p, self.root) or os.path.basename(p)
+            return f"{m.group(1)} at {p}:{m.group(3)})"
+        return _UNNAMED.sub(rel, s)
+
     def qualified(self, c):
         usr = c.get_usr()
         q = self.qcache.get(usr)
@@ -352,7 +369,7 @@ class _Walker:
                     s = "(anonymous)"
                 elif cur.kind.name in ("CLASS_DECL", "STRUCT_DECL") and cur.specialized_template is not None:
                     s = cur.displayname
-                parts.append(s or "(unnamed)")
+                parts.append(self.unabs(s) or "(unnamed)")
             cur = cur.semantic_parent
         q = "::".join(reversed(parts))
         self.qcache[usr] = q
@@ -428,7 +445,7 @@ class _Walker:
         defn = c.is_definition() or kname in ("NAMESPACE", "MACRO_DEFINITION", "ENUM_CONSTANT_DECL",
                                               "TYPEDEF_DECL", "TYPE_ALIAS_DECL", "NAMESPACE_ALIAS",
                                               "CONCEPT_DECL", "TYPE_ALIAS_TEMPLATE_DECL")
-        name = c.spelling or "(unnamed)"
+        name = self.unabs(c.spelling) or "(unnamed)"
         end_col = col + len(name) if self.text_at(rel, line, col, len(name)) == name else col + 1
         role = "definition" if defn else "declaration"
         self.occs.add((usr, rel, line, col, line, end_col, role, self.parent_key(c)))
@@ -462,7 +479,7 @@ class _Walker:
             key=usr, name=name, qualified_name=self.qualified(c), kind=kind, path=rel,
             start=(s.line, self.col(rel, s.line, s.column)), end=(e.line, self.col(rel, e.line, e.column)),
             name_pos=(line, col), is_definition=defn, parent_key=parent,
-            display_name=c.displayname or name, signature=sig, documentation=doc or None))
+            display_name=self.unabs(c.displayname) or name, signature=self.unabs(sig), documentation=doc or None))
         if kname in _FUNC and defn and (rel, usr) not in self.stmts:
             try:
                 self.function_statements(c, rel, usr)

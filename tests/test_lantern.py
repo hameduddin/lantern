@@ -440,7 +440,8 @@ class SampleIndex(unittest.TestCase):
 
     def test_code_tag_and_root_left_out(self):
         from lantern.build import _drop_root, code_tag_re
-        self.assertEqual(code_tag_re().findall("x // [IM a.b:c-d] [EQ e]"), ["a.b:c-d"])
+        self.assertEqual(code_tag_re("IM").findall("x // [IM a.b:c-d] [EQ e]"), ["a.b:c-d"])
+        self.assertEqual(code_tag_re().findall("x // [IM a.b:c-d]"), [])  # no code tag unless [math] sets one
         self.assertEqual(code_tag_re("EQ").findall("x // [IM a] [EQ e.f]"), ["e.f"])
         d = {"text": "/r/x/a.cpp", "n": ["(lambda at /r/x/a.cpp:3)"], "k": {"v": "/r/x/b"}}
         self.assertEqual(_drop_root(d, "/r/x/"), {"text": "/r/x/a.cpp", "n": ["(lambda at a.cpp:3)"], "k": {"v": "b"}})

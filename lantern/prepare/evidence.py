@@ -91,15 +91,26 @@ def louvain(nodes, weights):
     return {v: i for i, m in enumerate(comms) for v in m}
 
 
-def file_edges(ix, s):
-    """{(src path, dst path): weight} over calls, includes and uses, with the [prepare] edge_weights."""
+def file_edges(ix, s, virtual=False):
+    """{(src path, dst path): weight} over calls, includes and uses, with the [prepare] edge_weights. With
+    virtual, also a calls edge from each file that calls a base method to each file overriding it."""
     w = s["edge_weights"]
     out = {}
+    base_callers, overriders = {}, {}
     for r in ix.rels:
+        if virtual and r["kind"] == "calls" and r["dst"] is not None and r["sf"] is not None:
+            base_callers.setdefault(r["dst"], set()).add(ix.path(r["sf"]))
+        if virtual and r["kind"] == "overrides" and r["dst"] is not None and r["sf"] is not None:
+            overriders.setdefault(r["dst"], set()).add(ix.path(r["sf"]))
         if r["kind"] not in w or r["sf"] is None or r["df"] is None or r["sf"] == r["df"]:
             continue
         k = (ix.path(r["sf"]), ix.path(r["df"]))
         out[k] = out.get(k, 0.0) + w[r["kind"]]
+    for base, files in overriders.items():
+        for a in base_callers.get(base, ()):
+            for b in files:
+                if a != b:
+                    out[(a, b)] = out.get((a, b), 0.0) + w["calls"]
     return out
 
 

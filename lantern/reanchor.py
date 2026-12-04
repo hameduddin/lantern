@@ -310,3 +310,68 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
     if write:
         log(f"wrote {len(changed)} knowledge files")
     return rep
+
+
+def stamp(knowledge_dir, repo, index, write=True, log=print):
+    """Write the sha256 that lantern check compares on every written note that has none: a file note gets the
+    indexed file's sha256, a symbol note the sha256 of its symbol's lines (the definition in that file, else
+    the first declaration), a written region the sha256 of its lines. A hash already present is never changed
+    (a mismatch means the code moved or changed: reanchor or review the note). Logs each stamp with what it
+    hashed. Returns the number stamped."""
+    import sqlite3
+
+    db = sqlite3.connect(index)
+    cid = db.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
+    file_sha = dict(db.execute("SELECT path, sha256 FROM files WHERE commit_id=?", (cid,)))
+    syms = defaultdict(list)
+    for q, p, a, b, d in db.execute("SELECT s.qualified_name, f.path, s.start_line, s.end_line, s.is_defined FROM "
+                                    "symbols s JOIN files f ON f.id=s.file_id WHERE s.commit_id=?", (cid,)):
+        syms[q].append((p, a, b, d))
+    db.close()
+    texts = {}
+
+    def lines(path):
+        if path not in texts:
+            try:
+                with open(os.path.join(repo, path), "rb") as f:
+                    texts[path] = f.read().decode("utf-8", "replace").split("\n")
+            except OSError:
+                texts[path] = None
+        return texts[path]
+
+    parts = K.read_dir(knowledge_dir)
+    n, changed = 0, {}
+    for rel, doc in sorted(parts.items()):
+        if not rel.startswith("files/") or not isinstance(doc, dict):
+            continue
+        path = doc.get("path") or rel[len("files/"):-len(".json")]
+        note = doc.get("note")
+        if isinstance(note, dict) and note.get("plain") and not note.get("sha256") and path in file_sha:
+            note["sha256"] = file_sha[path]
+            log(f"file:{path}: sha256 of the indexed file")
+            n, changed[rel] = n + 1, doc
+        for key, e in (doc.get("symbols") or {}).items():
+            if not isinstance(e, dict) or not e.get("plain") or e.get("sha256"):
+                continue
+            q, _, at = key.partition("@")
+            p = at or e.get("file") or path
+            cands = sorted((r for r in syms.get(q, []) if r[0] == p), key=lambda r: (not r[3], r[1] or 0))
+            ls = lines(p)
+            if not cands or ls is None:
+                log(f"symbol:{key}: not stamped (no symbol {q} in {p})")
+                continue
+            _, a, b, _ = cands[0]
+            e["sha256"] = _h("\n".join(ls[a - 1:b]))
+            log(f"symbol:{q}@{p}: sha256 of lines {a}-{b}")
+            n, changed[rel] = n + 1, doc
+        ls = lines(path)
+        for r in doc.get("regions") or []:
+            if isinstance(r, dict) and r.get("kind") != "auto" and r.get("plain") and not r.get("sha256") and ls:
+                a, b = r["lines"]
+                r["sha256"] = _h("\n".join(ls[a - 1:b]))
+                log(f"{K.region_target(path, r)}: sha256 of lines {a}-{b}")
+                n, changed[rel] = n + 1, doc
+    if write and changed:
+        K.write_dir(changed, knowledge_dir)
+    log(f"stamp: {n} hashes written" + ("" if write else " (dry run: nothing written)"))
+    return n

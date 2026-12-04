@@ -2,7 +2,7 @@
 
 Input: a knowledge database (lantern build-db), which holds the index, the conceptual layers and
 plain explanations (the knowledge files), and the LaTeX notes whose equation labels the code cites
-in a comment tag ([math] code_tag; [IM label] by default). Nothing else is read. Output: one HTML file with inline CSS, JS and SVG.
+in a comment tag ([math] code_tag; none by default). Nothing else is read. Output: one HTML file with inline CSS, JS and SVG.
 
 Diagrams are laid out here with Graphviz 'dot'; equations are rendered here with latex and
 dvisvgm. Either tool may be missing: the page then lists nodes and links instead of drawing them,
@@ -29,8 +29,11 @@ LINK_KINDS = ("calls", "uses", "inherits", "overrides")
 UNPLACED = "_unplaced"
 UNLAYERED = "_unlayered"
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
-def code_tag_re(tag="IM"):
-    """The code comment that names the equation a line implements, [<tag> <label>] ([math] code_tag)."""
+def code_tag_re(tag=""):
+    """The code comment that names the equation a line implements, [<tag> <label>] ([math] code_tag); without a
+    tag set in lantern.toml nothing matches."""
+    if not tag:
+        return re.compile(r"(?!)")
     return re.compile(r"\[" + re.escape(tag) + r" ([A-Za-z0-9_.:\-]+)\]")
 BS = chr(92)
 
@@ -2270,7 +2273,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     except sqlite3.OperationalError:
         raise SystemExit(f"{db_path} is not a knowledge database: run lantern build-db first")
     M = kdb.read_math(st.db())
-    code_tag = kdb.meta(st.db()).get("code_tag") or "IM"
+    code_tag = kdb.meta(st.db()).get("code_tag") or ""
     stored = kdb.read_extra(st.db())
     root = st.commit["root"]
     paths = {r["path"] for r in st.q("SELECT path FROM files WHERE commit_id=?", st.cid)}
@@ -2418,6 +2421,19 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
                              (st.cid,)):
         occ[r[0]].append([r[1], r[2], r[3], r[4], r[5][0]])
 
+    def noted_symbol(path, a, b):
+        """(note, symbol id) of the largest symbol with a written note that starts on the first lines of a..b
+        and ends inside it, or None."""
+        f = B.file_by_path.get(path)
+        best = None
+        for s in (B.syms_by_file.get(f["id"]) or []) if f else []:
+            sa, sb = s["start_line"] or 0, s["end_line"] or 0
+            if a <= sa <= a + 2 and sb <= b:
+                e = B.sym_content(s) or {}
+                if e.get("plain") and (best is None or sb - sa > best[0]):
+                    best = (sb - sa, e["plain"], s["id"])
+        return (best[1], best[2]) if best else None
+
     def regions_of(path, text):
         """The written regions of one file: line ranges with a kind, a title
         and plain text, nested by "parent"; a range whose sha256 no longer matches is marked stale."""
@@ -2437,6 +2453,10 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
                 continue
             r = {"a": a, "b": b, "k": g.get("kind") or "section", "t": g.get("title") or "", "p": g.get("plain") or "",
                  "par": g.get("parent")}
+            if g.get("kind") == "auto":
+                own = noted_symbol(path, a, b)
+                if own:  # a generated region of a symbol with a written note shows that note
+                    r["p"], r["sn"] = own
             if g.get("math"):
                 r["m"] = list(g["math"])
             if g.get("sha256"):

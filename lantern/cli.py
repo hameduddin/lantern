@@ -1,4 +1,4 @@
-"""Command line: lantern index | prepare | packs | checks | build-db | build | reanchor | check | fill-regions | serve | info."""
+"""Command line: lantern index | prepare | packs | checks | build-db | build | reanchor | stamp | check | fill-regions | serve | info."""
 
 import argparse
 import os
@@ -63,7 +63,7 @@ def main(argv=None):
     p.add_argument("--index", required=True, help="index database (lantern index)")
     p.add_argument("--knowledge", required=True, help="knowledge directory (<repo>/docs/lantern)")
     p.add_argument("--math", help="directory with the LaTeX notes (.tex, macros.tex, anchors.tsv, the .aux of the PDF)")
-    p.add_argument("--pdf", help="the notes PDF to link to (default: <math>/implemented_math.pdf when present)")
+    p.add_argument("--pdf", help="the notes PDF to link to (default: [math] pdf of lantern.toml, relative to --math)")
     p.add_argument("--out", required=True, help="knowledge database to write")
     p.add_argument("--commit", help="commit hash prefix to take from the index (default: the latest indexed)")
     p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
@@ -96,6 +96,12 @@ def main(argv=None):
     p.add_argument("--index", help="index database of the current code (for symbol notes)")
     p.add_argument("--rev", action="append", default=[], help="git revision that holds the old text (repeatable; "
                    "default: the file's recent history)")
+    p.add_argument("--dry-run", action="store_true", help="report only; write nothing")
+
+    p = sub.add_parser("stamp", help="write the sha256 of every written note that has none (file, symbol, region)")
+    p.add_argument("--knowledge", required=True, help="knowledge directory (<repo>/docs/lantern)")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--index", required=True)
     p.add_argument("--dry-run", action="store_true", help="report only; write nothing")
 
     p = sub.add_parser("check", help="validate knowledge files against an index and the math anchors")
@@ -211,6 +217,11 @@ def main(argv=None):
         rep = reanchor(a.knowledge, a.repo, index=a.index, revs=a.rev, write=not a.dry_run,
                        log=lambda m: print(m, flush=True))
         return 0 if not rep["failed"] else 2
+    if a.cmd == "stamp":
+        from lantern.reanchor import stamp
+
+        stamp(a.knowledge, a.repo, a.index, write=not a.dry_run, log=lambda m: print(m, flush=True))
+        return 0
     if a.cmd == "check":
         from lantern.check import check
 

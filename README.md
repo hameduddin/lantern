@@ -48,6 +48,7 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
                      [--keep-root]
     lantern extract  <page.html> <outdir>                       # writes out what the page embeds
     lantern check    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--math <repo>/docs/math]
+    lantern stamp    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--dry-run]
     lantern reanchor --knowledge <repo>/docs/lantern --repo <repo> [--index <name.index.sqlite>] [--rev <git rev>] [--dry-run]
     lantern fill-regions --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--dry-run]
     lantern info     --db <file.sqlite>
@@ -428,7 +429,7 @@ names fewer than half.
 | --- | --- |
 | `MANIFEST.json` | per part: what it is, the steps that read it, input hashes, output hashes (sha256 per file); the commit, files differing from it, whether the clone is shallow; tool versions; timings; `later` lists `packs/` until `lantern packs` has run, which adds the part `packs`; with `--since`, the parts changed, the stale items (changed, added and removed files, the files that include, call or use them or that they use, one level, hubs and tests included, and the test cases that reach them) and the steps to rerun |
 | `index.sqlite`, `index.log` | the index database and the full log of the run (every warning). `--index <db>` reuses a database that holds HEAD with the files as they are now; `--since` reuses the old package's when files, config and compile commands are unchanged |
-| `skeleton/` | `inventory.json` (per file: language, lines, module, folder, class code/test/generated, sha256, symbol counts, build targets, first sentence of the leading comment), `declarations.jsonl`, `deps.json` (module and folder edges by kind, strongly connected components, include cycles between files), `entry_points.json` and `runpaths/` (call tree in call-site order from each `main`, configured entry point and Python main block; repeated subtrees and large subtrees marked), `types_crossing.json`, `missing_edges.jsonl` (functions used as values, callables stored in fields, registration calls), `long_functions.txt` (statement outlines), `labels.jsonl` (comments starting with a label such as TODO or NOTE: path, line, label, text) |
+| `skeleton/` | `inventory.json` (per file: language, lines, module, folder, class code/test/generated (a generated file carries `generated_marker`, the file:line of its marker, and `generated_rule`), sha256, symbol counts, build targets, first sentence of the leading comment after any licence paragraph (a comment block is split at empty comment lines; only the licence paragraph is skipped, with its lines)), `declarations.jsonl`, `deps.json` (module and folder edges by kind, strongly connected components, include cycles between files), `entry_points.json` and `runpaths/` (call tree in call-site order from each `main`, configured entry point and Python main block; repeated subtrees and large subtrees marked), `types_crossing.json`, `missing_edges.jsonl` (functions used as values, callables stored in fields, registration calls), `long_functions.txt` (statement outlines), `labels.jsonl` (comments starting with a label such as TODO or NOTE: path, line, label, text) |
 | `build/build.json` | from the build tree (the compile commands' directory or `[prepare] build_dir`): CMake File API targets with sources, dependencies and artifacts (when a reply exists; otherwise the status says how to get one), CTest tests with labels and their targets, generated headers with their templates, indexed sources without a compile command |
 | `docs/` | `documents.json` (kind, dates, authority), `sections.jsonl` (anchor, title, level, lines, date by git blame), `mentions.jsonl` (every file path and code name a document mentions, by line and section), `paths.json` and `names.json` (each with whether and how it resolves: file, folder, suffix, qualified name, name, external, label, or not), `labels.jsonl` (LaTeX labels; equations with their text and row), `symbol_tables.jsonl` (the `[math] anchors_file`), `code_tags.jsonl` (code comment lines that name a label), `records.json` (id, title, date, status, files and symbols named) |
 | `history/` | `commits.jsonl` (hash, date, subject, body, merge and mass flags), `files.json` (per file: commits without mass commits, the records and documents naming it), `summary.json` |
@@ -539,7 +540,12 @@ Where the instructions leave a formula open, the checks read it as follows:
   symbol's extent when it cites the symbol's file. The existence ratio is resolved / all `[[...]]`.
 - **Call claims.** A symbol note speaks for its symbol, a region for its innermost enclosing function, a
   file note for the file's functions; a claim elsewhere, or on Python code that the index lacks, is listed
-  as unchecked.
+  as unchecked. A claim needs a qualified name (a plain name is a miss that asks for one). It holds on a call
+  in the index, or virtually: the caller calls a base method that the other end overrides (the evidence
+  says "virtual: A calls B, which C overrides"). Reach, run paths, test reach, co-coverage, `--since` and
+  the questions follow the same base-to-override edges, marked virtual.
+- **Generated text.** Regions with kind `auto` or provenance `generated_by` "lantern ..." (what
+  `fill-regions` writes) are never counted: crosscheck, coverage and the audit skip them.
 - **Identifiers outside citations.** Outside `[[...]]`, backticks and `$math$`: a word with `::`, `_`, a dot
   or an inner capital that equals an indexed qualified name, the end (with `::`) of exactly one, or
   (without a dot) an indexed name.
@@ -552,8 +558,10 @@ Where the instructions leave a formula open, the checks read it as follows:
   lines), macros used in another file; in Python module-level functions and classes and methods of
   public classes, without a leading underscore; entry points always; test files only their test cases,
   keyed by the case name (`name` or `name@path`).
-- **Audit.** Written notes are file, symbol and region notes with text; when any carries
-  `provenance.verified` (or is in `--verified`), only those. The sample is max(30, ceil(5 percent)); the
+- **Audit.** Written notes are file, symbol and region notes with text, generated regions left out; when
+  any carries `provenance.verified` (or is in `--verified`), only those. `--verified` takes ids
+  (`file:<path>`, `symbol:<qualified name>@<path>`, `region:<path>:<a>-<b>`) or the keys as written in
+  the knowledge files (a file's path, a symbol note's key); a list that matches nothing is an error. The sample is max(30, ceil(5 percent)); the
   two-sided check takes the ceil(2 percent) most central files and a random ceil(3 percent) of the rest.
   Both rates are needed to pass.
 - **Questions.** Five kinds take turns (caller, document, equation, input, test); a kind without a source
@@ -610,7 +618,8 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     block = [["(*", "*)"]]
     nest = true
 
-    [math]                                  # the LaTeX conventions of the math notes (defaults shown)
+    [math]                                  # the LaTeX conventions of the math notes (defaults shown; without
+                                            # [math] no code tag is read and no PDF is linked)
     file_macro = "filesec"                  # \filesec{path}{label} starts the notes of one source file
     map_macro = "codemap"                   # \codemap{rows} maps symbols of that file to the notes
     code_macro = "code"                     # \code{name} marks code inside a cell
@@ -618,7 +627,8 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     anchors_file = "anchors.tsv"            # label, symbols, file, note per line
     skip_files = ["macros.tex"]             # .tex files that hold no notes
     prefer_paths = []                       # when a file section's path matches several files, these first
-    code_tag = "IM"                         # [IM label] in a code comment names the equation the line implements
+    code_tag = ""                           # e.g. "IM": [IM label] in a code comment names the equation the line implements
+    pdf = ""                                # the notes PDF, relative to --math, that the page links to
 
     [prepare]                               # lantern prepare (defaults in lantern/prepare/util.py DEFAULTS)
     documents = ["*.md", "*.rst", "*.tex", "README", "README.txt", ...]  # files read as documents (no other *.txt)

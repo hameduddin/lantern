@@ -204,8 +204,8 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
         if os.path.exists(mp):
             with open(mp, encoding="utf-8") as f:
                 meta["math_macros"] = f.read()
-        if pdf is None:
-            cand = os.path.join(math_dir, "implemented_math.pdf")
+        if pdf is None and R.MATH.get("pdf"):  # [math] pdf: the notes PDF, relative to the math directory
+            cand = os.path.join(math_dir, R.MATH["pdf"])
             pdf = cand if os.path.exists(cand) else None
     meta["pdf_url"] = "file://" + os.path.abspath(pdf) if pdf and os.path.exists(pdf) else ""
     tags = []

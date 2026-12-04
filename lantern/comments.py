@@ -265,11 +265,37 @@ def blocks(lines, path):
     return out
 
 
+def paragraphs(lines, a, b, path):
+    """The paragraphs of the comment block a..b (1-based), split at empty comment lines: [(first, last, text)].
+    A licence notice is one paragraph; the description after it is another."""
+    sp = spec(path)
+    out, cur = [], []
+    for k in range(a, b + 1):
+        t = _strip(lines[k - 1], sp)
+        if t and not is_directive(t, path):
+            cur.append((k, t))
+        elif cur and not t:
+            out.append((cur[0][0], cur[-1][0], " ".join(x for _, x in cur)))
+            cur = []
+    if cur:
+        out.append((cur[0][0], cur[-1][0], " ".join(x for _, x in cur)))
+    return out
+
+
 def clean(text, path):
-    """A comment's words without its markers, lines joined; None when empty, a directive or a licence notice."""
+    """A comment's words without its markers, lines joined; None when empty or only directives and licence
+    paragraphs (a block is split at empty comment lines, and only the licence paragraph is the notice)."""
     sp = spec(path) or TYPES.get("c-family", {})
-    t = " ".join(x for x in (_strip(ln, sp) for ln in (text or "").split("\n")) if x and not is_directive(x, path))
-    return None if not t or is_licence(t) else t
+    keep, cur = [], []
+    for ln in (text or "").split("\n") + [""]:
+        t = _strip(ln, sp)
+        if t and not is_directive(t, path):
+            cur.append(t)
+        elif not t and cur:
+            if not is_licence(" ".join(cur)):
+                keep.append(" ".join(cur))
+            cur = []
+    return " ".join(keep) or None
 
 
 def is_licence(text):
@@ -283,36 +309,17 @@ def _first_sentence(text):
 
 def leading_comment(text, path):
     """The first sentence of the first comment at the top of a file that is not a copyright or licence notice
-    or a tool directive (blank lines, a #! line and an include guard may come first); None without one."""
-    lines = (text or "").split("\n")
-    kinds = scan(lines, path)
-    sp = spec(path)
-    bl = {a: (b, t) for a, b, t in blocks(lines, path)}
-    i = 0
-    while i < len(lines):
-        s = lines[i].strip()
-        if not s or s.startswith("#!") and i == 0:
-            i += 1
-            continue
-        if (i + 1) in bl:
-            b, t = bl[i + 1]
-            if t and not is_licence(t):
-                return _first_sentence(t)
-            i = b
-            continue
-        if kinds[i] == "code" and sp.get("preprocessor") and re.match(r"#\s*(ifndef|define|pragma\s+once)\b", s):
-            i += 1  # an include guard before the comment
-            continue
-        return None
-    return None
+    or a tool directive (see leading_evidence); None without one."""
+    return leading_evidence(text, path)["text"]
 
 
 def comment_above(lines, line, path):
     """The text of the comment block that ends on the line just above a declaration at line (1-based), or None;
     a licence notice or a directive does not count."""
     for a, b, t in blocks(lines, path):
-        if b == line - 1 and t and not is_licence(t):
-            return t
+        if b == line - 1 and t:
+            paras = [p for p in paragraphs(lines, a, b, path) if not is_licence(p[2])] if is_licence(t) else [(a, b, t)]
+            return paras[-1][2] if paras else None
         if a >= line:
             break
     return None
@@ -344,7 +351,12 @@ def evidence(lines, line, path):
         return {"kind": "none", "lines": None, "text": None}
     marks = sp.get("doc_line", []) + [a for a, _ in sp.get("doc_block", [])] + sp.get("docstring", [])
     for a, b, t in blocks(lines, path):
-        if b == line - 1 and t and not is_licence(t):
+        if b == line - 1 and t and is_licence(t):
+            paras = [p for p in paragraphs(lines, a, b, path) if not is_licence(p[2])]
+            if not paras or paras[-1][1] != b:
+                break
+            a, t = paras[-1][0], paras[-1][2]
+        if b == line - 1 and t:
             doc = any(lines[k - 1].strip().startswith(m) for k in range(a, b + 1) for m in marks)
             return {"kind": "doc-form" if doc else "plain", "lines": [a, b], "text": t.split(". ")[0][:160]}
         if a >= line:
@@ -373,10 +385,14 @@ def leading_evidence(text, path):
             continue
         if (i + 1) in bl:
             b, t = bl[i + 1]
-            if t and not is_licence(t):
-                out.update(text=_first_sentence(t), lines=[i + 1, b])
-                return out
-            out["skipped"].append({"lines": [i + 1, b], "why": "licence" if t else "directive or empty"})
+            for pa, pb, pt in paragraphs(lines, i + 1, b, path) if not sp.get("docstring") or kinds[i] == "comment" \
+                    else [(i + 1, b, t)]:
+                if pt and not is_licence(pt):
+                    out.update(text=_first_sentence(pt), lines=[pa, pb])
+                    return out
+                out["skipped"].append({"lines": [pa, pb], "why": "licence"})
+            if not t:
+                out["skipped"].append({"lines": [i + 1, b], "why": "directive or empty"})
             i = b
             continue
         if kinds[i] == "code" and sp.get("preprocessor") and re.match(r"#\s*(ifndef|define|pragma\s+once)\b", s):

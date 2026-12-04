@@ -20,6 +20,7 @@ import random
 import re
 
 from lantern import comments
+from lantern.citations import lines_outside
 from lantern.prepare.packs import HEADER_EXTS, Context, concept_tree
 from lantern.prepare.util import FUNCTION_KINDS, IndexView, dumps, folder_of, is_function, write_json
 
@@ -472,13 +473,22 @@ def roundtrip_score(key, answers):
 
 # ---------------------------------------------------------------- step 13 cross-checks
 
+def generated_text(kind, x):
+    """True for text Lantern wrote, not the agent: a region of kind auto or with fill-regions provenance. The
+    checks never count it (it would grade Lantern's own output)."""
+    if kind != "region" or not isinstance(x, dict):
+        return False
+    gen = ((x.get("provenance") or {}).get("generated_by") or {}).get("model") or ""
+    return x.get("kind") == "auto" or str(gen).startswith("lantern")
+
+
 def _texts(content):
-    """[(item id, kind, item, text)] of every written text of the knowledge."""
+    """[(item id, kind, item, text)] of every text the agent wrote (generated regions left out)."""
     from lantern.knowledge import items
 
     out = []
     for kind, target, x in items(content):
-        if not isinstance(x, dict):
+        if not isinstance(x, dict) or generated_text(kind, x):
             continue
         for field in ("plain", "label", "title", "why", "limits"):
             v = x.get(field)
@@ -519,6 +529,19 @@ class Names:
                             self.labels, cons, layers, [(c["name"], c["path"]) for c in ctx.case_rows], docs, records,
                             lambda h: any(c.startswith(h) for c in commits))
         self.by_q, self.by_name = self.res.by_q, self.res.by_name
+        self.bases = {}  # method -> the base methods it overrides (all levels)
+        direct = {}
+        for r in ix.rels:
+            if r["kind"] == "overrides" and r["src"] is not None and r["dst"] is not None:
+                direct.setdefault(r["src"], set()).add(r["dst"])
+        for m in direct:
+            seen, todo = set(), list(direct[m])
+            while todo:
+                x = todo.pop()
+                if x not in seen:
+                    seen.add(x)
+                    todo += list(direct.get(x, ()))
+            self.bases[m] = seen
         self.functions = {}  # path -> function symbol ids
         self.by_q_path = {}
         for sid, s in ix.symbols.items():
@@ -540,6 +563,13 @@ class Names:
         """(kind, ok, why) for the text inside [[...]]; a plain name is not accepted."""
         r = self.res.resolve(body)
         return r.kind, r.ok and not r.short, r.why
+
+
+def _symbol_ids(names, item, target):
+    """Every symbol id a symbol note's key names (any kind)."""
+    n, _, p = target.split(":", 1)[1].partition("@")
+    path = p or item.get("file")
+    return names.by_q_path.get((n, path), []) if path else names.by_q.get(n, [])
 
 
 def _subject_functions(names, kind, item, target):
@@ -574,10 +604,12 @@ def crosscheck(package, knowledge, sections=None, added_edges=None, findings=Non
             if isinstance(r, dict):
                 r["_path"] = p
     texts = _texts(ctx.content)
-    calls = {}
+    calls, names.sites = {}, {}
     for r in ix.rels:
         if r["kind"] == "calls" and r["src"] is not None:
             calls.setdefault(r["src"], set()).add(r["dst"])
+            if r["site_file"] is not None:
+                names.sites.setdefault((r["src"], r["dst"]), f"{ix.path(r['site_file'])}:{r['site_line']}")
     added = _added(ctx, added_edges)
     cit, claims, idents, cited_docs, by_kind = [], [], [], set(), {}
     for target, kind, item, text in texts:
@@ -585,11 +617,11 @@ def crosscheck(package, knowledge, sections=None, added_edges=None, findings=Non
             body = m.group(1).split("|")[0].strip()
             k, ok, why = names.resolve(body)
             if k == "lines" and ok and kind == "symbol":
-                lm = LINES_RE.match(body)
-                same = [s for s in _subject_functions(names, "symbol", item, target) if ix.sym_path(s) == lm.group(1)]
-                a, b = int(lm.group(2)), int(lm.group(3) or lm.group(2))
-                if same and not any(ix.symbols[s]["start_line"] <= b and a <= ix.symbols[s]["end_line"] for s in same):
-                    ok, why = False, "lines do not overlap the symbol's extent"
+                ext = [(ix.sym_path(s), ix.symbols[s]["start_line"], ix.symbols[s]["end_line"])
+                       for s in _symbol_ids(names, item, target)]
+                bad = lines_outside(names.res.resolve(body), ext)
+                if bad:
+                    ok, why = False, bad
             bk = by_kind.setdefault(k, [0, 0])
             bk[0] += 1
             bk[1] += ok
@@ -616,6 +648,7 @@ def crosscheck(package, knowledge, sections=None, added_edges=None, findings=Non
         _gate("call claims", sum(1 for c in claims if c["status"] != "unchecked"),
               [dict(c, id=f"call:{c['item']}:{c['claim']}") for c in claims if c["status"] == "miss"], fnd,
               {"claims": len(claims), "matched": sum(1 for c in claims if c["status"] == "ok"),
+               "matched_with_evidence": [c for c in claims if c["status"] == "ok"],
                "unchecked": [c for c in claims if c["status"] == "unchecked"]}),
         _gate("identifiers outside citations", len(texts), idents, fnd, {"texts": len(texts)}),
     ]
@@ -641,15 +674,26 @@ def _claim(ctx, names, calls, added, kind, item, target, body, k):
     if not subj:
         return dict(row, status="unchecked", why="the note speaks for no function")
     n = body.split(":", 1)[1].strip()
-    other = names.symbols(n) or names.by_name.get(n, [])
+    other = names.symbols(n)
+    if not other:
+        return dict(row, status="miss", why="not a qualified name of the index: write the qualified name")
     if k == "calls":
-        hit = any(o in calls.get(s, ()) for s in subj for o in other)
+        pairs = [(s, o) for s in subj for o in other]
     else:
-        hit = any(s in calls.get(o, ()) for s in subj for o in other)
-    pa, pb = {ix.sym_path(s) for s in subj}, {ix.sym_path(o) for o in other}
-    hit = hit or any((a, b) in added or (b, a) in added for a in pa for b in pb)
+        pairs = [(o, s) for s in subj for o in other]  # (caller, callee)
+    hit = next(((a, b) for a, b in pairs if b in calls.get(a, ())), None)
     if hit:
-        return dict(row, status="ok")
+        return dict(row, status="ok", evidence="a call in the index at " + names.sites.get(hit, "an unknown line"))
+    bases = names.bases
+    for a, b in pairs:  # a calls a method that b overrides: a virtual call that may run b
+        hit = sorted(x for x in bases.get(b, ()) if x in calls.get(a, ()))
+        if hit:
+            return dict(row, status="ok", evidence=f"virtual: {ix.symbols[a]['qualified_name']} calls "
+                        f"{ix.symbols[hit[0]]['qualified_name']} at {names.sites.get((a, hit[0]), 'an unknown line')}, "
+                        f"which {ix.symbols[b]['qualified_name']} overrides")
+    pa, pb = {ix.sym_path(s) for s in subj}, {ix.sym_path(o) for o in other}
+    if any((a, b) in added or (b, a) in added for a in pa for b in pb):
+        return dict(row, status="ok", evidence="an added edge")
     if any((ctx.inv.get(p) or {}).get("language") == "python" for p in pa | pb):
         return dict(row, status="unchecked", why="Python: calls through objects are not in the index")
     return dict(row, status="miss", why="no such call in the index or the added edges")
@@ -698,7 +742,7 @@ def public_symbols(ctx):
         inv = ctx.inv.get(path) or {}
         name, kind = s["qualified_name"] or s["name"], s["kind"]
         parent = ix.symbols.get(s["parent_id"]) if s["parent_id"] else None
-        if not name or "(anonymous)" in name or "(lambda" in name:
+        if not name or "(anonymous" in name or "(unnamed" in name or "(lambda" in name:  # unnamed entities
             continue
         if (name, path) in eps:
             out.add((name, path, kind))
@@ -809,7 +853,8 @@ def _written_notes(ctx, verified=None):
         by_q_path.setdefault((sym["qualified_name"], ix.sym_path(s)), []).append(s)
     rows = []
     for kind, target, x in items(ctx.content):
-        if kind not in ("file", "symbol", "region") or not isinstance(x, dict) or not (x.get("plain") or "").strip():
+        if kind not in ("file", "symbol", "region") or not isinstance(x, dict) or not (x.get("plain") or "").strip() \
+                or generated_text(kind, x):
             continue
         if kind == "file":
             path = target[5:]
@@ -820,7 +865,7 @@ def _written_notes(ctx, verified=None):
             sids = by_q_path.get((n, path), [])
             lines = [ix.symbols[sids[0]]["start_line"], ix.symbols[sids[0]]["end_line"]] if sids else None
         else:
-            path = target[7:].split("#")[0] if target.startswith("region:") else None
+            path = target[7:].rsplit(":", 1)[0] if target.startswith("region:") else None
             lines = list(x["lines"])[:2]
         v = (x.get("provenance") or {}).get("verified")
         rows.append({"id": target, "kind": kind, "path": path, "lines": lines, "text": x["plain"],
@@ -830,6 +875,23 @@ def _written_notes(ctx, verified=None):
     return sorted(rows, key=lambda r: r["id"])
 
 
+def _note_id(ctx, key):
+    """The note id (file:..., symbol:...@..., region:...) of a key as written in the knowledge files or as an id."""
+    from lantern.knowledge import symbol_file, symbol_target
+
+    if key.split(":", 1)[0] in ("file", "symbol", "region"):
+        return key
+    if key in (ctx.content.get("files") or {}) or key in ctx.inv:
+        return "file:" + key
+    syms = ctx.content.get("symbols") or {}
+    if key in syms:
+        return symbol_target(key, symbol_file(key, syms[key]))
+    q, _, at = key.partition("@")  # name@path for a note keyed by its name alone
+    if at and q in syms:
+        return symbol_target(q, at)
+    return "symbol:" + key if at else key
+
+
 def audit_sample(package, knowledge, seed, verified=None):
     ctx = _ctx(package, knowledge)
     A = THRESHOLDS["audit"]
@@ -837,8 +899,14 @@ def audit_sample(package, knowledge, seed, verified=None):
     if verified:
         v = _read_any(verified)
         v = v if isinstance(v, list) else v.get("notes", [])
-        ver = {str(r.get("key") if isinstance(r, dict) else r) for r in v}
+        given = [str(r.get("key") if isinstance(r, dict) else r) for r in v]
+        ver = {_note_id(ctx, k) for k in given}
     notes = _written_notes(ctx, ver)
+    if verified and not any(r["verified"] for r in notes):
+        raise SystemExit(f"lantern checks audit-sample: none of the {len(ver)} entries of --verified {verified} names a "
+                         f"written note (first: {sorted(given)[:3]}). Use the ids of 'lantern checks' (file:<path>, "
+                         "symbol:<qualified name>@<path>, region:<path>:<a>-<b>) or the keys of the knowledge files "
+                         "(a file path, a symbol key such as ns::Class::method or ns::f@path)")
     rng = random.Random(seed)
     n = min(len(notes), max(A["min"], math.ceil(A["share"] * len(notes))))
     sample = sorted(rng.sample(notes, n), key=lambda r: r["id"])
@@ -918,7 +986,7 @@ def questions(package, seed, inputs=None, count=None):
         pools["input"] = [(f"Which function reads the input key {k}?", sorted(a)) for k, a in sorted(by_key.items())]
     tested = {}
     for c in _cases(ctx):
-        for fn in c.get("calls") or []:
+        for fn in (c.get("calls") or []) + (c.get("calls_virtual") or []):  # direct, or through a virtual call
             if any((ctx.inv.get(p) or {}).get("class") == "code" for p in ctx.sym_file.get(fn, ())):
                 tested.setdefault(fn, set()).add(c["name"])
     pools["test"] = [(f"Which test case checks {fn}?", sorted(a)) for fn, a in sorted(tested.items())]

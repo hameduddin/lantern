@@ -21,3 +21,6 @@ paths = ["src/main.cpp"]
 [plugin]
 module = "lantern_plugin.py"
 greeting = "hello"
+
+[math]
+code_tag = "IM"   # the sample's code cites equations as [IM label]

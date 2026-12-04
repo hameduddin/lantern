@@ -432,9 +432,10 @@ LOG_CPP_DEFAULT = LOG_CPP
 # The LaTeX conventions of the math notes (defaults; [math] in lantern.toml overrides): a file section
 # \filesec{path}{label}, a code map \codemap{rows}, code inside cells \code{name}; files that only define
 # macros are skipped; prefer_paths breaks ties when a section's path matches several indexed files;
-# code_tag is the word of the code comment that names the equation a line implements, [IM label].
+# code_tag is the word of the code comment that names the equation a line implements ([<tag> label]) and pdf
+# the notes PDF in the math directory; neither is set by default.
 MATH = {"file_macro": "filesec", "map_macro": "codemap", "code_macro": "code", "skip_files": ["macros.tex"],
-        "prefer_paths": [], "macros_file": "macros.tex", "anchors_file": "anchors.tsv", "code_tag": "IM"}
+        "prefer_paths": [], "macros_file": "macros.tex", "anchors_file": "anchors.tsv", "code_tag": "", "pdf": ""}
 MATH_DEFAULT = dict(MATH)
 
 

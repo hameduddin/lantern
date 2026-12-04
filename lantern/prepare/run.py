@@ -135,11 +135,11 @@ def _stale(old_dir, out, ix, s, cases):
     added, removed = sorted(set(n_inv) - set(o_inv)), sorted(set(o_inv) - set(n_inv))
     touched = set(changed) | set(added) | set(removed)
     # every include, call and use, hubs and tests included; removed files' edges come from the old index
-    edges = set(evidence.file_edges(ix, s))
+    edges = set(evidence.file_edges(ix, s, virtual=True))  # a virtual call depends on the overrides
     old_db = os.path.join(old_dir, "index.sqlite")
     if removed and os.path.exists(old_db):
         old_ix = IndexView(old_db)
-        edges |= {e for e in evidence.file_edges(old_ix, s) if e[0] in removed or e[1] in removed}
+        edges |= {e for e in evidence.file_edges(old_ix, s, virtual=True) if e[0] in removed or e[1] in removed}
         old_ix.db.close()
     dependents = sorted({a if b in touched else b for a, b in edges if (a in touched) != (b in touched)})
     o_docs = {r["path"]: r.get("sha256") for r in load("docs/documents.json", [])}
@@ -150,7 +150,20 @@ def _stale(old_dir, out, ix, s, cases):
     labels = sorted(k for k in set(o_lab) | set(n_lab) if o_lab.get(k) != n_lab.get(k))
     tests = sorted(f"{c['path']}:{c['line']} {c['name']}" for c in cases if touched & set(c["reaches_files"])
                    or c["path"] in touched)
-    return {"files_changed": changed, "files_added": added, "files_removed": removed,
+    why = []
+    if added or removed:
+        why.append(f"files added or removed (moved): {len(added)} added, {len(removed)} removed")
+    o_me = {(e["from"], e["to"]) for e in (load("skeleton/deps.json", {}).get("module") or {}).get("edges", [])}
+    n_me = {(e["from"], e["to"]) for e in new("skeleton/deps.json")["module"]["edges"]}
+    if o_me != n_me:
+        why.append("module edges changed: " + ", ".join(f"{a} -> {b}" for a, b in sorted(o_me ^ n_me)[:10]))
+    o_cl = sorted(sorted(c["files"]) for c in load("evidence/clusters.json", {}).get("clusters", []))
+    n_cl = sorted(sorted(c["files"]) for c in new("evidence/clusters.json")["clusters"])
+    if o_cl != n_cl:
+        why.append(f"graph clusters' members changed ({len(o_cl)} clusters before, {len(n_cl)} now; "
+                   "evidence/clusters.json)")
+    return {"structure_changed": bool(why), "structure_why": why,
+            "files_changed": changed, "files_added": added, "files_removed": removed,
             "files_depending_on_them": [p for p in dependents if p not in touched],
             "documents_changed": docs_changed, "labels_changed": labels, "test_cases_reaching_them": tests}
 
@@ -325,12 +338,17 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
         steps = sorted({st_ for k in changed for st_ in PARTS[k][1]}
                        | ({10, 11, 13, 14} if any(stale[k] for k in ("files_changed", "files_added", "files_removed"))
                           else set()))
+        if not stale["structure_changed"]:  # the concept design (steps 1 to 6) stands; only the later steps
+            steps = [x for x in steps if x > 6]
         manifest["since"] = {"package": os.path.abspath(since), "commit": old.get("repo", {}).get("commit"),
                              "parts_changed": changed, "stale": stale, "steps_to_rerun": steps,
                              "rule": "parts are recomputed; a part is changed when its output hashes differ; files "
                                      "changed, added or removed are stale with the files that call, include or use "
                                      "them or are used by them (one level, hubs and tests included) and the test "
-                                     "cases that reach them"}
+                                     "cases that reach them (calls through virtual methods included); steps 1 to 6 "
+                                     "are listed only when the structure changed (files added, removed or moved, "
+                                     "module edges, graph clusters' members), with the reasons in "
+                                     "stale.structure_why"}
     ix.db.close()
     with open(os.path.join(out, "MANIFEST.json"), "w", encoding="utf-8") as f:
         f.write(dumps(manifest))

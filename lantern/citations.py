@@ -88,8 +88,15 @@ class Resolver:
         for pre in ("calls:", "called-by:"):
             if b.startswith(pre):
                 n = b[len(pre):].strip()
-                sids = self.symbols(n) or self.by_name.get(n, [])
-                return _ref(pre[:-1], sids, bool(sids), "" if sids else "name not in the index")
+                sids = self.symbols(n)
+                if sids:
+                    return _ref(pre[:-1], sids)
+                plain = self.by_name.get(n, [])
+                if len({self.sym[s][0] for s in plain}) == 1:
+                    return _ref(pre[:-1], plain, True, "a plain name: write the qualified name", short=True)
+                if plain:
+                    return _ref(pre[:-1], plain, False, "a plain name of several symbols: write the qualified name")
+                return _ref(pre[:-1], [], False, "name not in the index")
         if b.startswith("eq:"):
             return _ref("eq", b[3:], b[3:] in self.labels, "label not in the notes")
         if b.startswith("doc:"):
@@ -147,6 +154,19 @@ class Resolver:
         if short:
             return _ref("symbol", short, False, "a plain name of several symbols: write the qualified name")
         return _ref("symbol", [], False, "resolves to nothing")
+
+
+def lines_outside(ref, extents):
+    """The rule both lantern check and lantern checks crosscheck apply to a line citation in a symbol note: when it
+    cites the symbol's own file, it must overlap the symbol's lines. extents: [(path, first, last)] of the note's
+    symbol. Returns why it fails, or None."""
+    if ref.kind != "lines" or not ref.ok:
+        return None
+    p, a, z = ref.target
+    same = [(s, e) for q, s, e in extents if q == p and s and e]
+    if same and not any(s <= z and a <= e for s, e in same):
+        return f"lines {a}-{z} do not overlap the symbol's lines ({', '.join(f'{s}-{e}' for s, e in same)})"
+    return None
 
 
 def repo_sources(repo, cfg):
