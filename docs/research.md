@@ -16,6 +16,12 @@ the first survey's claims. Every number is the authors' own claim; several paper
 
 ## Ideas to adopt
 
+0. Top down from the goals, then a reflexion model (Murphy, Notkin, Sullivan, "Software reflexion models:
+   bridging the gap between source and high-level models", FSE 1995; TSE 2001): deduce the intended structure from
+   the library's stated goals, map the code onto it, list convergences, divergences and absences, and revise the
+   structure until the mapping fits. Brooks (1983) describes comprehension the same way: hypotheses from the
+   domain, checked against beacons in the code. This is step 5 of the knowledge-agent instructions.
+
 1. Deterministic structure, LLM naming: keep the dependency graph and clustering deterministic and let the
    model name and assign groups, then recheck uncertain boundary files against evidence (ASNER 2026, SemRef
    2026, the ROS 2 blueprint paper 2026). Matches the instructions' "documents lead, index confirms".

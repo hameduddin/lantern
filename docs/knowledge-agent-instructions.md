@@ -275,17 +275,35 @@ Done when: every signal is read, or marked unavailable in the package with the r
   weighted by calls, includes and uses, with change coupling added: cohesive sets of files.
 
 
-**Step 5. Concepts: stages, groups, flows.**
-Reads: `03-skeleton.md`, `04-signals.md`, `02-types.md`. Does: stages and groups from the
-project's documents and design diagrams (signal D), in the documents' vocabulary, checked against
-the skeleton's run paths (A), the authors' grouping (C) and tests (E); clusters (G) only for code
-the documents do not place; every file in one
-leaf; tests, verification and tools in their own stages joined by flows to what they exercise;
-inputs and outputs beside the program at the top; flows from `02-types.md`, labelled with the data
-that passes. Structure first, with working titles and a one-line description per concept (enough for the
-round trip of step 6); full titles and descriptions come in step 8. Writes:
-`concepts.json` (draft) and `05-concepts.md` (for each concept: its files and the evidence that
-put them there). Done when: step 6 passes.
+**Step 5. Concepts: from the goals down, then mapped onto the code.**
+The structure is deduced from what the library is for, then tested against what the code is
+(a reflexion model: Murphy, Notkin and Sullivan, FSE 1995). Four parts, each writing its artifact:
+
+- **5a. Goals.** Reads: the documents (step 0), `03-skeleton.md` for the programs and their
+  inputs and outputs. Writes: `05a-goals.md`: what the library is for, the problems it solves,
+  its inputs and outputs, the main functions it offers, each with its source in the documents.
+- **5b. Intended structure.** Reads: `05a-goals.md` only, not the folder tree or the clusters
+  (so the structure is not anchored on the code's layout). Does: deduce the structure a competent
+  designer would build to meet those goals: stages in the order a run needs them, groups with one
+  responsibility each, and the data each stage hands to the next. Writes: `05b-intended.md`.
+- **5c. Mapping.** Reads: `05b-intended.md`, the mechanically generated tree (`03-skeleton.md`,
+  run paths, declarations, and the clusters of `04-signals.md`). Does: map every file (and, where a
+  file serves several roles, its symbols) to a node of the intended structure, each mapping with
+  its evidence; then compare the intended flows with the index: convergences (an intended flow the
+  code has), divergences (a dependency in the code the structure does not expect), absences (an
+  intended flow the code does not have), unmapped files, and nodes that receive files of unrelated
+  roles. Writes: `05c-mapping.md` with those lists and counts.
+- **5d. Revision.** Where the mapping does not fit cleanly, revise the structure, not the
+  evidence: split a node that receives unrelated files, merge nodes the code never separates, add
+  a node for a role the goals did not mention but the code has, reword a responsibility; each
+  change recorded with the mismatch that caused it. Repeat 5c and 5d until no file is unmapped, and
+  every divergence and absence is explained in `05c-mapping.md` (a real design choice, a layer
+  break, or a finding about the project).
+
+The result, with working titles and a one-line description per node, is `concepts.json` (draft),
+and `05-concepts.md` lists for each concept its files and the evidence. Tests, verification and
+tools are their own stages, joined by flows to what they exercise or generate; inputs and outputs
+sit beside the program at the top. Done when: step 6 passes.
 
 **Step 6. Acceptance tests for the concepts** (automatic; repeat step 5 until they pass).
 Reads: `concepts.json`, the signals, the file inventory. Writes: `06-concept-tests.md` with the
