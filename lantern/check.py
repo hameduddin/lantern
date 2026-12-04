@@ -22,7 +22,7 @@ from lantern import knowledge as K
 from lantern.build import read_anchors
 from lantern.reanchor import comment_only
 
-RKINDS = {"fgroup", "function", "section", "math", "check", "loop", "group", "line"}
+RKINDS = {"auto", "fgroup", "function", "section", "math", "check", "loop", "group", "line"}
 LV1 = {"section", "loop", "check", "math"}
 LV2 = {"group", "loop", "check", "math"}
 
@@ -204,7 +204,7 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print):
             math_ok(w, r.get("math"))
             p = r.get("parent")
             if p is None:
-                if k not in ("function", "fgroup"):
+                if k not in ("function", "fgroup", "auto"):
                     err(w + ": top-level region must be a function or fgroup")
             elif not (isinstance(p, int) and 0 <= p < i):
                 err(w + ": parent must be an earlier index")

@@ -43,6 +43,7 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
     lantern build    --db <name.lantern.sqlite> --out <page.html> [--cache <dir>] [--dot <path>] [--texbin <dir>]
     lantern check    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--math <repo>/docs/math]
     lantern reanchor --knowledge <repo>/docs/lantern --repo <repo> [--index <name.index.sqlite>] [--rev <git rev>] [--dry-run]
+    lantern fill-regions --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--dry-run]
     lantern info     --db <file.sqlite>
     lantern serve    --db <name.index.sqlite> [--port 8765]      # the older live page, see below
 
@@ -77,6 +78,16 @@ one commit.
 partitions, math labels, `[[references]]`, provenance, and that every sha256 still matches its
 text) and lists gaps (indexed files without a note, concept or layer) without failing on them.
 `reanchor` re-attaches knowledge after lines moved (next section but one).
+
+`fill-regions` makes the coverage of every indexed C++ file complete and deterministic: each line that
+no region covers (blank lines, and a closing brace right after a covered line, count as covered) is
+grouped into units taken from the index (includes, namespaces, using-declarations, classes and
+structs, functions, Catch2 test cases, comment blocks, declaration groups) and written as a top-level
+region of kind `auto` with provenance `generated_by "lantern fill-regions"`. A function or class
+takes its symbol note; without one the note is a standard form built from the signature. Written
+regions are never changed; earlier auto regions are replaced, so it can be run again after notes were
+added. `--dry-run` only reports the uncovered lines before and after. The knowledge database and the
+page read the auto regions like any other region (kind `auto`, role in the region JSON).
 
 Tests: `python3 -m unittest -v` from the repository root. They index the tiny C++ project in
 `tests/sample` (copied to a temporary git repository), build its knowledge database from

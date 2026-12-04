@@ -418,6 +418,34 @@ class SampleIndex(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_fill_regions(self):
+        from lantern.fill import run as fill_run, uncovered
+
+        tmp = tempfile.mkdtemp(prefix="lantern-fill-")
+        try:
+            kdir = os.path.join(tmp, "lantern")
+            shutil.copytree(self.knowledge, kdir)
+            rep = fill_run(kdir, self.db_path, self.repo, date="2026-12-04", log=lambda m: None)
+            self.assertGreater(rep["added"], 0)
+            self.assertEqual(rep["after"], 0)
+            data = K.load(kdir)
+            for path, regs in data["regions"].items():
+                with open(os.path.join(self.repo, path)) as f:
+                    lines = f.read().split("\n")
+                if lines[-1] == "":
+                    lines.pop()
+                self.assertEqual(uncovered(lines, regs)[0], [], path)
+            auto = [r for regs in data["regions"].values() for r in regs if r["kind"] == "auto"]
+            self.assertTrue(auto and all(r["provenance"]["generated_by"]["model"] == "lantern fill-regions" for r in auto))
+            # a second run replaces the auto regions instead of adding to them
+            again = fill_run(kdir, self.db_path, self.repo, date="2026-12-04", log=lambda m: None)
+            self.assertEqual(again["added"], rep["added"])
+            errs = []
+            check(kdir, self.db_path, self.repo, SAMPLE_MATH, log=errs.append)
+            self.assertFalse([e for e in errs if e.startswith("ERROR regions")], errs)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_reindex_replaces_commit(self):
         db2 = os.path.join(self.tmp, "again.sqlite")
         run_index(self.repo, None, db2, log=lambda m: None)

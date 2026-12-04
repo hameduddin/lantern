@@ -1,4 +1,4 @@
-"""Command line: lantern index | build-db | build | reanchor | check | serve | info."""
+"""Command line: lantern index | build-db | build | reanchor | check | fill-regions | serve | info."""
 
 import argparse
 import os
@@ -52,6 +52,12 @@ def main(argv=None):
     p.add_argument("--repo", required=True)
     p.add_argument("--math", help="directory with anchors.tsv")
 
+    p = sub.add_parser("fill-regions", help="give every uncovered line of every indexed C++ file an auto region")
+    p.add_argument("--knowledge", required=True)
+    p.add_argument("--index", required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--dry-run", action="store_true", help="measure only; write nothing")
+
     p = sub.add_parser("info", help="print counts for an index")
     p.add_argument("--db", required=True)
 
@@ -98,6 +104,11 @@ def main(argv=None):
 
         errors = check(a.knowledge, a.index, a.repo, a.math, log=lambda m: print(m, flush=True))
         return 1 if errors else 0
+    if a.cmd == "fill-regions":
+        from lantern.fill import run as fill_run
+
+        fill_run(a.knowledge, a.index, a.repo, write=not a.dry_run, log=lambda m: print(m, flush=True))
+        return 0
     if a.cmd == "info":
         from lantern.index import connect
 
