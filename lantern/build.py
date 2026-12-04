@@ -375,9 +375,12 @@ def _svg_uri(svg):
     return "data:image/svg+xml," + svg
 
 
-RELATION = re.compile(r"(?<![\\a-zA-Z])(=|<|>)|\\(le|ge|leq|geq|ne|neq|approx|sim|simeq|equiv|to|in|propto)(?![a-zA-Z])")
-REL_CMDS = {"le", "ge", "leq", "geq", "ne", "neq", "approx", "sim", "simeq", "equiv", "to", "in", "propto", "mapsto",
-            "ll", "gg", "subset", "subseteq", "Rightarrow", "Leftrightarrow", "rightarrow", "coloneqq", "lesssim", "gtrsim"}
+REL_CMDS = {"le", "ge", "leq", "geq", "leqslant", "geqslant", "ne", "neq", "approx", "sim", "simeq", "cong", "equiv",
+            "doteq", "asymp", "to", "in", "notin", "ni", "propto", "mapsto", "gets", "leftarrow", "longleftarrow",
+            "rightarrow", "longrightarrow", "Rightarrow", "Longrightarrow", "Leftarrow", "Leftrightarrow",
+            "leftrightarrow", "iff", "implies", "ll", "gg", "subset", "subseteq", "supset", "supseteq", "prec", "succ",
+            "preceq", "succeq", "perp", "parallel", "coloneqq", "eqqcolon", "lesssim", "gtrsim", "triangleq"}
+RELATION = re.compile(r"(?<![\\a-zA-Z])(=|<|>)|\\(" + "|".join(sorted(REL_CMDS, key=len, reverse=True)) + r")(?![a-zA-Z])")
 BIN_CMDS = {"pm", "mp"}
 OPEN_CMDS = {"left", "begin", "bigl", "Bigl", "biggl", "Biggl"}
 CLOSE_CMDS = {"right", "end", "bigr", "Bigr", "biggr", "Biggr"}
@@ -385,24 +388,36 @@ SEP_EM = {"quad": 1.0, "qquad": 2.0}
 
 
 def split_pieces(env, body):
-    r"""Where a display equation may break: the body cut into pieces at its top level (outside braces,
-    brackets, absolute values and environments), before each relation (=, \le, ...) and each binary
-    plus or minus, and at the separators \quad, \qquad and a comma between two relations.
-    [(kind, gap_em, tex)] with kind first, rel, bin or sep (gap_em: the space before a separator piece,
-    in em of the equation's 10 pt); None when there is no break point or the environment has several
-    lines of its own. The page sets the pieces in a row and lets the line break between them."""
-    if env not in ("equation", "displaymath", "gather") or "&" in body:
+    r"""Where a display equation may break: the body cut into pieces at its top level, never inside
+    braces (so never inside a fraction, a sub- or superscript or a \text), brackets, \left...\right
+    pairs, absolute values or environments (cases, matrix, ...). Three strengths of break, in the order
+    the page uses them: before each relation (=, \le, \to, ...; kind rel), before each binary plus or
+    minus (bin; a sign before a number, as in n-1, stays), and after each comma or at a \quad or \qquad
+    (comma, or sep with the gap before it; a comma between two relations counts as a sep with a thin
+    gap). The relation after a short left side (i, T_n) stays with it.
+    [(kind, gap_em, tex)] with kind first, line, rel, bin, comma or sep (gap_em: the space before a
+    separator piece, in em of the equation's 10 pt); None when there is no break point. A gathered
+    block breaks line by line; an aligned block too, its rows set flush left without the alignment
+    marks (the page keeps the whole block when it fits at 85 percent or more)."""
+    if env not in ("equation", "displaymath", "gather"):
         return None
     # centred lines (gather, or one gathered block): each line breaks on its own
     m = re.fullmatch(r"\s*\\begin\{gathered\}(.*)\\end\{gathered\}\s*", body, re.S)
-    if m or env == "gather":
+    al = re.fullmatch(r"\s*\\begin\{aligned\}(.*)\\end\{aligned\}\s*", body, re.S)
+    if al:
+        lines = _top_lines(al.group(1))
+        if not lines:
+            return None
+        lines = [_drop_top_amp(ln) for ln in lines]
+    elif m or env == "gather":
         lines = _top_lines(m.group(1) if m else body)
         if not lines:
             return None
-    elif "\\\\" in body:
-        return None
     else:
-        lines = [body]
+        # rows at the top level (outside cases, matrices, ...) without a gathered block: kept whole
+        lines = _top_lines(body)
+        if not lines or len(lines) > 1:
+            return None
     out = []
     for ln in lines:
         p = _line_pieces(ln)
@@ -411,6 +426,27 @@ def split_pieces(env, body):
         p[0] = ("line" if out else "first",) + p[0][1:]
         out += p
     return out if len(out) >= 2 else None
+
+
+def _drop_top_amp(line):
+    """A row of an aligned block without its alignment marks (the & outside braces and environments)."""
+    out, depth, i = [], 0, 0
+    while i < len(line):
+        if line[i] == "\\":
+            mm = re.match(r"\\(begin|end)\b", line[i:])
+            if mm:
+                depth += 1 if mm.group(1) == "begin" else -1
+            out.append(line[i:i + 2])
+            i += 2
+            continue
+        if line[i] == "{":
+            depth += 1
+        elif line[i] == "}":
+            depth -= 1
+        if not (line[i] == "&" and depth == 0):
+            out.append(line[i])
+        i += 1
+    return "".join(out)
 
 
 def _top_lines(body):
@@ -453,7 +489,7 @@ def _line_pieces(body):
     def short_lhs():
         # a clause that so far is one short symbol (i, T_n, \xi T_n) keeps its relation: a line holding
         # only "i" reads badly
-        return kind in ("first", "sep") and len("".join(cur).strip()) <= 8
+        return kind in ("first", "sep", "comma") and len("".join(cur).strip()) <= 8
 
     def operand_before():
         t = "".join(cur).rstrip()
@@ -501,14 +537,15 @@ def _line_pieces(body):
         elif top and c in "+-" and operand_before() and not re.match(r"[->]|\s*\d", body[i + 1:i + 4]):
             # (a sign before a number, as in n-1, stays with what precedes it)
             cut("bin")
+        elif top and c == "&":
+            return None  # an alignment mark outside an aligned block: kept whole
         elif top and c == ",":
             left, right = "".join(cur), body[i + 1:]
             nxt = re.split(r",|\\q?quad(?![a-zA-Z])", right, maxsplit=1)[0]
-            if RELATION.search(left) and RELATION.search(nxt):
-                cur.append(",")
-                cut("sep", 0.17)
-                i += 1
-                continue
+            cur.append(",")
+            cut("sep", 0.17) if RELATION.search(left) and RELATION.search(nxt) else cut("comma")
+            i += 1
+            continue
         cur.append(c)
         i += 1
     cut("end")
@@ -540,7 +577,7 @@ def build_math(math, labels, cache_dir, texbin, log, render=True):
             lab = lab.rsplit(".", 1)[0]
         return lab if lab in tex else None
 
-    eqs, todo, ptodo, split = {}, {}, {}, {}
+    eqs, todo, ptodo, split, wtodo = {}, {}, {}, {}, {}
     for lab in sorted(labels):
         real = resolve(lab)
         rec = {"label": lab}
@@ -557,6 +594,10 @@ def build_math(math, labels, cache_dir, texbin, log, render=True):
                 cuts = split_pieces(t["env"], rec["tex"])
                 if cuts:
                     split[lab] = cuts
+                    if "\\begin{" in rec["tex"]:
+                        # a block (aligned, gathered, cases): the whole block too, which the page
+                        # prefers while it fits at 85 percent or more
+                        wtodo[lab] = (t["env"], rec["tex"])
                     for j, (kind, _, ptex) in enumerate(cuts):
                         # a piece that starts with a relation or an operator gets an empty atom before it,
                         # so TeX spaces it as it does inside the whole equation
@@ -573,6 +614,7 @@ def build_math(math, labels, cache_dir, texbin, log, render=True):
     # a breakable equation is its pieces, each on the baseline, with the space before it: the page
     # sets them in a row that wraps between pieces
     prend = R.render(ptodo) if ptodo and render else {}
+    wrend = R.render(wtodo) if wtodo and render else {}
     for lab, cuts in split.items():
         out = []
         for j, (kind, gap, _) in enumerate(cuts):
@@ -585,6 +627,11 @@ def build_math(math, labels, cache_dir, texbin, log, render=True):
                         "d": round(max(0.0, vb[1] + vb[3]), 3), "k": kind, "g": gap})
         if out:
             eqs[lab].update({"img": "pieces", "pieces": out, "w": round(sum(p["w"] + p["g"] * 10 for p in out), 3)})
+            if wrend.get(lab):
+                w, h = _svg_size(wrend[lab])
+                eqs[lab]["whole"] = {"img": _svg_uri(wrend[lab]), "w": w, "h": h}
+            if re.match(r"\s*\\begin\{aligned\}", eqs[lab]["tex"]):
+                eqs[lab]["left"] = True  # the rows of an aligned block, broken, stay flush left
         elif render and R.latex and R.dvisvgm:
             # a piece failed alone: the whole equation as one image instead
             one = R.render({lab: (math["tex"][eqs[lab]["target"]]["env"], eqs[lab]["tex"])}).get(lab)

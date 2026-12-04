@@ -237,13 +237,23 @@ a.xr:hover { text-decoration: none; background: var(--accent-bg); }
 .eqimg { overflow: hidden; text-align: center; padding: 4px 0; }
 .eqimg img { max-width: none; height: auto; vertical-align: middle; }
 .eqimg img[hidden] { display: none; }
-/* a breakable equation: pieces in a row that wraps between them; continuation lines are indented */
+/* a breakable equation: pieces in a row that wraps between them; continuation lines are indented.
+   eqa: a part between relations, eqb: a part between signs; each wraps inside only when marked brk.
+   A block also holds its whole image (eqw), shown instead of the lines while it fits. */
 .eqflow { line-height: 1.5; padding: 6px 0; }
 .eqflow img.eqp { display: inline; }
 .eqflow .eqgap { display: inline-block; }
-.eqflow .eqc { display: inline-block; white-space: nowrap; text-indent: 0; }
-.eqflow .eqc.brk { display: inline; white-space: normal; }
+.eqflow .eqa, .eqflow .eqb { display: inline-block; white-space: nowrap; text-indent: 0; }
+.eqflow .eqa.brk, .eqflow .eqb.brk { display: inline; white-space: normal; }
+/* a break opportunity counts only where its part is open (Chromium breaks at wbr even in nowrap) */
+.eqflow wbr { display: none; }
+.eqflow .eql > wbr, .eqflow .brk > wbr { display: inline; }
+.eqflow img.eqw { display: none; }
+.eqflow.whole img.eqw { display: inline; }
+.eqflow.whole .eql { display: none; }
 .eqflow .eql.wrapped { text-align: left; padding-left: 2em; text-indent: -2em; }
+.eqflow.noind .eql.wrapped { padding-left: 0; text-indent: 0; }
+.eqflow.eqleft:not(.whole) .eql { text-align: left; }
 .eqflow .eql + .eql { margin-top: .3em; }
 .eqimg.scroll { overflow-x: auto; text-align: left; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
 .eqimg.scroll.atend { -webkit-mask-image: none; mask-image: none; }

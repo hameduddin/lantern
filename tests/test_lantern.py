@@ -817,6 +817,48 @@ class MathBreaks(unittest.TestCase):
         self.assertIsNone(split_pieces("equation", "a+b"[:1]))        # nothing to break
         self.assertIsNone(split_pieces("align", "a&=b"))              # alignment stays whole
 
+    def test_split_pieces_rules(self):
+        """Each break rule and each place that never breaks, on synthetic LaTeX."""
+        from lantern.build import split_pieces
+
+        def kinds(tex, env="equation"):
+            p = split_pieces(env, tex)
+            return p and [x[0] for x in p]
+
+        def texs(tex):
+            return [x[2] for x in split_pieces("equation", tex)]
+
+        # the three strengths: relation, binary plus or minus, comma and quad
+        self.assertEqual(kinds(r"\alpha_{ab}+\beta_{cd}=x_{1}\le y_{2}"), ["first", "bin", "rel", "rel"])
+        self.assertEqual(kinds(r"g_{ij}(x)=u_{1},u_{2},\dots,u_{n}"), ["first", "rel", "comma", "comma", "comma"])
+        self.assertEqual(texs(r"g_{ij}(x)=u_{1},u_{2}"), ["g_{ij}(x)", "=u_{1},", "u_{2}"])
+        self.assertEqual([x[:2] for x in split_pieces("equation", r"p_{\mathrm{in}}=1\quad q=2\qquad r=3")],
+                         [("first", 0.0), ("rel", 0.0), ("sep", 1.0), ("sep", 2.0)])
+        self.assertEqual(kinds(r"v_{i}\gets s_{i}v_{i}\to w_{longer}\Longrightarrow z"), ["first", "rel", "rel"])
+        # a comma between two relations is a separator with a thin gap
+        self.assertEqual(split_pieces("equation", r"a_{longer}=b, c_{longer}=d")[2][:2], ("sep", 0.17))
+        # never inside braces: fractions, scripts, \text
+        self.assertEqual(texs(r"\frac{a=b}{c+d}+e_{i,j=1}+x^{k-1,m}+\text{if a, b = c}"),
+                         [r"\frac{a=b}{c+d}", "+e_{i,j=1}", "+x^{k-1,m}", r"+\text{if a, b = c}"])
+        # nor inside brackets, \left...\right pairs, absolute values or environments
+        self.assertEqual(texs(r"\left(a+b=c,d\right)+[e-f,g=h]+(i, j)+|k_{1}+l_{2}=m|"),
+                         [r"\left(a+b=c,d\right)", "+[e-f,g=h]", "+(i, j)", "+|k_{1}+l_{2}=m|"])
+        self.assertEqual(texs(r"\begin{cases}a=b,&x>0\\c+d,&\text{else}\end{cases}+y_{1}"),
+                         [r"\begin{cases}a=b,&x>0\\c+d,&\text{else}\end{cases}", "+y_{1}"])
+        self.assertIsNone(split_pieces("equation", r"\begin{pmatrix}a&b\\c&d\end{pmatrix}"))
+        # a sign before a number stays, and so does the relation after a short left side
+        self.assertEqual(texs(r"x_{longname}+n-1=q"), ["x_{longname}", "+n-1", "=q"])
+        self.assertIsNone(split_pieces("equation", r"i=lo"))
+        # a gathered block line by line, cases inside it whole
+        self.assertEqual(kinds(r"\begin{gathered}\text{side}=\begin{cases}a,&b\\c,&d\end{cases},\\ e_{long}+f\end{gathered}"),
+                         ["first", "rel", "line", "bin"])
+        # an aligned block line by line, without its alignment marks
+        p = split_pieces("equation", r"\begin{aligned}a_{longer}&=b+c\\&=d,\quad e\end{aligned}")
+        self.assertEqual([x[0] for x in p], ["first", "rel", "bin", "line", "sep"])
+        self.assertFalse(any("&" in x[2] for x in p))
+        # an alignment mark outside an aligned block keeps the equation whole
+        self.assertIsNone(split_pieces("equation", r"a_{longer}&=b+c"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1155,25 +1155,40 @@
   // 1. Every piece of math is sized in em of the text around it: 10 pt of TeX is EQ_SCALE em, inline
   //    math sits on the text's baseline (its depth comes from the build). This holds wherever math
   //    appears: descriptions, the right pane, hovers, margin notes, the lookup pane and the canvas.
-  // 2. A display equation wider than its container breaks where the markup allows: the build cuts
-  //    it at its top level before each relation and each binary plus or minus, and at its \quad
-  //    separators; the pieces sit in a row that wraps between them, continuation lines indented.
-  // 3. An equation (or a piece) that is still too wide shrinks, to no less than EQ_MIN (85 percent)
-  //    of the surrounding size; past that it scrolls sideways, inside the equation only.
+  // 2. A display equation wider than its container breaks where the markup allows. The build cuts it
+  //    at its top level only (never inside braces, so never in a fraction, a script or a \text, nor
+  //    inside brackets, \left...\right pairs, absolute values or environments such as cases), with
+  //    three strengths of break: before a relation (rel), before a binary plus or minus (bin), and
+  //    after a comma or at a \quad or \qquad (comma, sep). The pieces sit in a row that wraps at the
+  //    strongest breaks first: between relations, then inside a part between relations only when
+  //    that part alone is too wide (at its plus and minus signs), then inside a part between signs
+  //    only when it alone is too wide (at its commas and quads). A line that wraps is set flush left
+  //    with its continuation lines indented. A gathered or aligned block breaks line by line.
+  // 3. A block (aligned, gathered, cases) is first shown whole and may shrink to EQ_MIN (85 percent)
+  //    of the surrounding size; only when it would need to be smaller does it break as in rule 2.
+  // 4. An equation (or a piece) that is still too wide shrinks, to no less than EQ_MIN of the
+  //    surrounding size; past that it scrolls sideways, inside the equation only.
   var EQ_SCALE = 1.05, EQ_EM = EQ_SCALE / 10, EQ_MIN = 0.85;
   function emw(pt) { return (pt * EQ_EM).toFixed(3) + "em"; }
   // the space TeX puts before a relation (5 mu) or a binary operator (4 mu), in pt of the 10 pt set:
   // a piece's image is cut at its ink, so the space before its first sign is added here
-  var EQ_LEAD = { rel: 50 / 18, bin: 40 / 18 };
+  // (and after a comma, 3 mu)
+  var EQ_LEAD = { rel: 50 / 18, bin: 40 / 18, comma: 30 / 18 };
   function eqImg(e, label) {
     if (e.pieces) {
-      // lines (eql) hold clauses (eqc, the parts between \quad separators), which hold the pieces;
-      // a line breaks between clauses first, and inside a clause only when the clause alone is too wide
-      return '<div class="eqimg eqflow" role="img" aria-label="' + esc(e.tex || label) + '"><div class="eql"><span class="eqc">' + e.pieces.map(function (p, i) {
-        var lead = p.k === "line" ? '</span></div><div class="eql"><span class="eqc">' :
-          p.k === "sep" ? '</span><span class="eqgap" style="width:' + (p.g * EQ_SCALE).toFixed(3) + 'em"></span><wbr><span class="eqc">' : i ? "<wbr>" : "";
-        return lead + '<img class="eqp" alt="" src="' + p.img + '" style="width:' + emw(p.w) + ";vertical-align:-" + emw(p.d) + (EQ_LEAD[p.k] ? ";margin-left:" + emw(EQ_LEAD[p.k]) : "") + '">';
-      }).join("") + "</span></div></div>";
+      // lines (eql) hold the parts between relations (eqa), which hold the parts between signs (eqb),
+      // which hold the pieces between commas and quads; a part may wrap inside only when it alone is
+      // too wide (eqFit marks it). A block also carries its whole image (eqw), preferred while it fits.
+      var O = '<span class="eqa"><span class="eqb">', C = "</span></span>";
+      return '<div class="eqimg eqflow' + (e.left ? " eqleft" : "") + '" role="img" aria-label="' + esc(e.tex || label) + '">' +
+        (e.whole ? '<img class="eq1 eqw" alt="" src="' + e.whole.img + '" style="width:' + emw(e.whole.w) + '">' : "") +
+        '<div class="eql">' + O + e.pieces.map(function (p, i) {
+          var lead = p.k === "line" ? C + '</div><div class="eql">' + O :
+            p.k === "rel" ? C + "<wbr>" + O :
+            p.k === "bin" ? '</span><wbr><span class="eqb">' :
+            p.k === "sep" ? '<span class="eqgap" style="width:' + (p.g * EQ_SCALE).toFixed(3) + 'em"></span><wbr>' : i ? "<wbr>" : "";
+          return lead + '<img class="eqp" alt="" src="' + p.img + '" style="width:' + emw(p.w) + ";vertical-align:-" + emw(p.d) + (EQ_LEAD[p.k] ? ";margin-left:" + emw(EQ_LEAD[p.k]) : "") + '">';
+        }).join("") + C + "</div></div>";
     }
     return '<div class="eqimg"><img class="eq1" alt="' + esc(e.tex || label) + '" src="' + e.img + '"' + (e.w ? ' style="width:' + emw(e.w) + '"' : "") + "></div>";
   }
@@ -1183,19 +1198,32 @@
     if (!m || !m.img) return '<span class="texsrc">' + esc(tex) + "</span>";
     return '<img class="imath" alt="' + esc(tex) + '" src="' + m.img + '" style="width:' + emw(m.w) + ";vertical-align:-" + emw(m.d) + '">';
   }
-  // apply rules 2 and 3 to every display equation under root
+  // apply rules 2 to 4 to every display equation under root
   function eqFit(root) {
     if (!root || !root.querySelectorAll) return;
     Array.prototype.forEach.call(root.querySelectorAll(".eqimg"), function (box) {
       if (!box.querySelector("img.eqp, img.eq1")) return;
       var lines = box.querySelectorAll(".eql");
       box.style.fontSize = "";
-      box.classList.remove("scroll", "atend");
+      box.classList.remove("scroll", "atend", "whole", "noind");
       var room = box.clientWidth;
       if (!room) return;
+      // rule 3: a block shown whole while it fits at EQ_MIN or more
+      var whole = box.querySelector("img.eqw");
+      if (whole) {
+        box.classList.add("whole");
+        var ww = whole.offsetWidth;
+        if (ww <= room + 1) return;
+        if (room / ww >= EQ_MIN) { box.style.fontSize = (100 * room / ww).toFixed(1) + "%"; return; }
+        box.classList.remove("whole");
+      }
       // a line that wraps is set flush left with its continuation lines indented
       function marks() {
-        Array.prototype.forEach.call(box.querySelectorAll(".eqc"), function (c) { c.classList.remove("brk"); if (c.offsetWidth > room) c.classList.add("brk"); });
+        // the widths are measured with every part unbroken, then the parts too wide are opened
+        var parts = box.querySelectorAll(".eqa, .eqb");
+        Array.prototype.forEach.call(parts, function (c) { c.classList.remove("brk"); });
+        var wide = Array.prototype.filter.call(parts, function (c) { return c.offsetWidth > room; });
+        wide.forEach(function (c) { c.classList.add("brk"); });
         Array.prototype.forEach.call(lines, function (l) {
           l.classList.remove("wrapped");
           var im = l.querySelectorAll("img.eqp");
@@ -1208,6 +1236,8 @@
         box.style.fontSize = (100 * Math.max(EQ_MIN, room / over)).toFixed(1) + "%";
         marks();
       }
+      // continuation lines lose their indent before the equation scrolls
+      if (box.scrollWidth > room + 1 && box.querySelector(".eql.wrapped")) { box.classList.add("noind"); marks(); }
       if (box.scrollWidth <= room + 1) return;
       box.classList.add("scroll");
       box.scrollLeft = 0;

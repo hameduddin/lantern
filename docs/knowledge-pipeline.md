@@ -261,17 +261,24 @@ One self-contained HTML file, built from the knowledge database alone. Rules it 
   is 1.05 em), so inline math matches the sentence it sits in and display math matches its pane,
   wherever it appears: descriptions, the right pane, hovers, margin notes, the lookup pane and the
   canvas. Inline math sits on the text's baseline.
-- A display equation wider than its container breaks where the markup allows. The build cuts each
-  one-line equation (and each line of a gathered block) at its top level, outside braces,
-  brackets, absolute values and environments: at its \quad and \qquad separators and a comma
-  between two relations first, then before each relation and each binary plus or minus (a sign
-  before a number, as in n-1, stays put, and so does the relation after a short left side such as
-  i). The page sets the pieces in a row: it breaks between the
-  parts separated by \quad first and inside a part only when the part alone is too wide; a line that
-  wraps is set flush left with its continuation lines indented.
-- An equation that still does not fit (no break points, as in aligned blocks, or one piece wider
-  than the pane) shrinks, to no less than 85 percent of the surrounding size, and past that it
-  scrolls sideways inside the equation only; the page never scrolls sideways.
+- A display equation wider than its container breaks where the markup allows. The rule is generic
+  (nothing in it knows a project, a file or a label). The build cuts each one-line equation, each
+  line of a gathered block and each row of an aligned block (without its alignment marks) at its
+  top level only: never inside braces (so never inside a fraction, a sub- or superscript or a
+  \text), brackets, \left...\right pairs, absolute values or environments such as cases and
+  matrices. Breaks come in three strengths: before a relation, before a binary plus or minus (a
+  sign before a number, as in n-1, stays put, and so does the relation after a short left side such
+  as i), and after a comma or at a \quad or \qquad. The page sets the pieces in a row and breaks at
+  the strongest breaks first: between relations; inside a part between relations only when that
+  part alone is too wide (at its signs); inside a part between signs only when it alone is too wide
+  (at its commas and quads). A line that wraps is set flush left with its continuation lines
+  indented.
+- A block (aligned, gathered, cases) is shown whole while it fits at 85 percent of the surrounding
+  size or more, so its alignment stays; only below that does it break line by line as above.
+- An equation that still does not fit (one unbreakable piece wider than the pane, or a table)
+  shrinks, to no less than 85 percent of the surrounding size; then its continuation lines lose
+  their indent; past that it scrolls sideways inside the equation only; the page never scrolls
+  sideways.
 - The code that applies these rules carries the same list in a comment (viewer.js, before eqImg;
   build.py, split_pieces).
 
