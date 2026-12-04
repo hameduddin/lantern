@@ -36,6 +36,9 @@
   function save(k, v) { try { if (STORE) STORE.setItem("lantern." + k, JSON.stringify(v)); } catch (e) { /* private mode */ } }
   var SET = load("prefs", {});
   [["notes", true], ["outline", true], ["log", true], ["imlabels", false], ["panel", true]].forEach(function (x) { if (typeof SET[x[0]] !== "boolean") SET[x[0]] = x[1]; });
+  // two layouts over the same data and routes: "panes" (three panes) or "canvas" (the diagram fills
+  // the window, the explanation opens in a side sheet)
+  if (SET.layout !== "canvas") SET.layout = "panes";
   function savePrefs() { save("prefs", SET); }
 
   function $(id) { return document.getElementById(id); }
@@ -134,6 +137,7 @@
   }
   function go(h) { if (location.hash !== h) location.hash = h; else render(); }
   function up() {
+    if (isCanvas()) { cvLeave(); return; }
     var c = chain(parse(location.hash));
     if (c.length > 1) go(c[c.length - 2].href);
   }
@@ -162,6 +166,7 @@
   }
   function conceptLevel(id) { return id === SINGLE_ROOT ? "Overview" : (D.concepts[id].children.length ? "Stage" : "Group"); }
   function tag(name, cls) { return '<span class="level' + (cls ? " " + cls : "") + '">' + esc(name) + "</span>"; }
+  var SHEET_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="10" y1="3" x2="10" y2="13" stroke="currentColor"/></svg>';
   var OUTLINE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="6" y1="3" x2="6" y2="13" stroke="currentColor"/></svg>';
   // one line, every place shown whole; when they do not fit, the middle places fold into one "..."
   // button whose menu lists them
@@ -216,7 +221,7 @@
   function renderCrumbs(c, r) {
     CRUMBS = { c: c, k: 0 };
     var on = outlineShown();
-    var html = '<button type="button" id="outline-btn" data-outline="1" aria-controls="outline" aria-pressed="' + (on ? "true" : "false") +
+    var html = isCanvas() ? "" : '<button type="button" id="outline-btn" data-outline="1" aria-controls="outline" aria-pressed="' + (on ? "true" : "false") +
       '" title="' + (on ? "Hide" : "Show") + ' the outline (O)">' + OUTLINE_ICON + "<span>Outline</span></button>";
     html += '<div class="path">' + crumbPath(c, 0) + "</div>";
     html += c.length > 1 ? '<span class="up"><kbd>Esc</kbd> <a href="' + esc(c[c.length - 2].href) + '">up one level</a></span>' : "";
@@ -226,6 +231,8 @@
     html += '<div class="ladder" title="The levels of this view; the current one is marked">' + steps.map(function (n) {
       return '<span class="' + (n === here ? "on" : "") + '">' + esc(n) + "</span>";
     }).join("<i>&rsaquo;</i>") + "</div>";
+    if (isCanvas()) html += '<button type="button" id="sheet-btn" data-sheet="1" aria-controls="side" aria-pressed="' + (SHEET ? "true" : "false") +
+      '" title="' + (SHEET ? "Hide" : "Show") + ' the details (i)">' + SHEET_ICON + "<span>Details</span></button>";
     $("crumbs").innerHTML = html;
     fitCrumbs();
   }
@@ -262,16 +269,29 @@
   }
   // the right pane can fold to a thin strip, so the code gets the width; the choice is kept
   function applyPanel() {
-    if (document.body && document.body.classList) document.body.classList.toggle("no-panel", !SET.panel);
+    var cv = isCanvas();
+    if (document.body && document.body.classList) document.body.classList.toggle("no-panel", !SET.panel && !cv);
     var b = $("panel-btn");
     if (b && b.setAttribute) {
-      b.setAttribute("aria-pressed", SET.panel ? "false" : "true");
-      b.setAttribute("aria-expanded", SET.panel ? "true" : "false");
-      b.setAttribute("title", (SET.panel ? "Hide" : "Show") + " the explanation pane ( ] )");
-      b.innerHTML = SET.panel ? "&rsaquo;" : "&lsaquo;";
+      if (cv) {
+        // in the canvas layout the pane is the side sheet, and this button closes it
+        b.removeAttribute("aria-pressed");
+        b.setAttribute("aria-expanded", "true");
+        b.setAttribute("title", "Close the details (Esc or i)");
+        b.setAttribute("aria-label", "Close the details");
+        b.innerHTML = "&times;";
+      } else {
+        b.removeAttribute("aria-label");
+        b.setAttribute("aria-pressed", SET.panel ? "false" : "true");
+        b.setAttribute("aria-expanded", SET.panel ? "true" : "false");
+        b.setAttribute("title", (SET.panel ? "Hide" : "Show") + " the explanation pane ( ] )");
+        b.innerHTML = SET.panel ? "&rsaquo;" : "&lsaquo;";
+      }
     }
     var p = $("panel");
-    if (p && p.setAttribute) p.setAttribute("aria-hidden", SET.panel ? "false" : "true");
+    if (p && p.setAttribute) p.setAttribute("aria-hidden", SET.panel || cv ? "false" : "true");
+    var t = $("side") && $("side").querySelector ? $("side").querySelector(".sidet") : null;
+    if (t) t.textContent = cv ? "Details" : "Explanation";
   }
   function togglePanel() {
     SET.panel = !SET.panel;
@@ -408,6 +428,7 @@
     div.innerHTML = '<h3>Equation cited in the code <a href="#" class="small" data-close="1">close</a></h3>' + eqBlock(label, true);
     p.insertBefore(div, p.firstChild);
     p.scrollTop = 0;
+    if (isCanvas() && !SHEET) toggleSheet(true);
   }
 
   // ------------------------------------------------------------------ panel
@@ -743,8 +764,9 @@
     var h = head("Layers", "How it is built", "layer");
     h += '<p class="lede">The code in layers, top to bottom: each layer may use the layers below it. ' +
       (D.layer_breaks.length ? '<span class="brk">' + plural(D.layer_breaks.length, "layer break") +
-        "</span> (a lower layer using a higher one) are drawn in red and listed on the right." : "No layer breaks: every layer uses only the layers below it.") + "</p>";
-    showView(h + diagram(D.views.L, LHINT), D.views.L);
+        "</span> (a lower layer using a higher one) are drawn in red and listed " + (isCanvas() ? "in the details" : "on the right") + "." : "No layer breaks: every layer uses only the layers below it.") + "</p>";
+    if (isCanvas() && D.views.L && D.views.L.svg) cvShow("Layers", "layer", "How it is built", h.slice(h.indexOf('<p class="lede">')), D.views.L);
+    else showView(h + diagram(D.views.L, LHINT), D.views.L);
     setPanel("#L", layersPanel());
   }
   function renderLayer(id) {
@@ -758,7 +780,8 @@
   function renderTop() {
     var v = D.views[""];
     var h = head("Overview", D.project.title) + lede(D.project.plain);
-    showView(h + diagram(v, HINT), v);
+    if (isCanvas() && v && v.svg) cvShow("Overview", "", D.project.title, ledeMore(D.project.plain), v);
+    else showView(h + diagram(v, HINT), v);
     setPanel("#", topPanel());
   }
   // a level with no files: one line instead of an empty box
@@ -774,12 +797,13 @@
     var h = head(conceptLevel(id), c.title) + lede(id === SINGLE_ROOT && D.project.plain ? D.project.plain : c.plain, c.analogy);
     if (leaf && c.members.length) showView(h + fileGrid(v, null), null);
     else if (leaf) showView(h + emptyLine(c), null);
+    else if (isCanvas() && v && v.svg) cvShow(conceptLevel(id), "", c.title, ledeMore(id === SINGLE_ROOT && D.project.plain ? D.project.plain : c.plain), v);
     else showView(h + diagram(v, HINT), v);
     setPanel("#c/" + id, conceptPanel(id));
   }
   function renderMissing(r) {
     var v = $("view");
-    if (v.classList) v.classList.remove("codemode", "dmode");
+    if (v.classList) { v.classList.remove("codemode", "dmode"); v.classList.toggle("cvdoc", isCanvas()); }
     v.innerHTML = head("", "Not found") + '<p class="lede">There is no page at <code>#' + esc(r.h) + '</code> in this snapshot. ' +
       '<a href="#">Go to the overview</a>.</p>';
     CODE = null; DG = null;
@@ -788,7 +812,7 @@
   }
   function showView(html, view) {
     var v = $("view");
-    if (v.classList) { v.classList.remove("codemode"); v.classList.toggle("dmode", !!(view && view.svg)); }
+    if (v.classList) { v.classList.remove("codemode"); v.classList.toggle("dmode", !!(view && view.svg)); v.classList.toggle("cvdoc", isCanvas()); }
     v.innerHTML = html;
     CODE = null;
     setupDiagram(view);
@@ -900,7 +924,7 @@
     }
     h += bar;
     var v = $("view");
-    if (v.classList) { v.classList.add("codemode"); v.classList.remove("dmode"); }
+    if (v.classList) { v.classList.add("codemode"); v.classList.remove("dmode", "cvdoc"); }
     DG = null;
     CODE = null;
     if (f.text == null) {
@@ -1309,7 +1333,7 @@
     return '<span class="nt">' + esc(d.label) + "</span>" + (sub && d.sub ? '<span class="ns">' + esc(d.sub) + "</span>" : "");
   }
   function fitLabels() {
-    if (!DG) return;
+    if (!DG || DG.cv) return;
     DG.fitS = Z.s;
     DG.lab.style.visibility = "";
     function tryFit(n, i) {
@@ -1348,7 +1372,7 @@
     return d && d.querySelector(".zoomer") ? d : null;
   }
   function applyZoom() {
-    if (!DG) return;
+    if (!DG || DG.cv) return;
     sizeSvg();
     DG.z.style.transform = Z.x || Z.y ? "translate(" + Math.round(Z.x) + "px," + Math.round(Z.y) + "px)" : "";
     layoutLabels();
@@ -1474,6 +1498,7 @@
     var W = window.innerWidth || 1200, H = window.innerHeight || 800, w = t.offsetWidth || 300, h = t.offsetHeight || 80;
     var pane = $("view").getBoundingClientRect ? $("view").getBoundingClientRect() : { left: 0, right: W };
     var lo = Math.max(8, pane.left + 8), hi = Math.min(W, pane.right || W) - 8;
+    if (isCanvas() && SHEET && $("side").getBoundingClientRect) hi = Math.min(hi, $("side").getBoundingClientRect().left - 8);
     var left = Math.max(lo, Math.min(rect.left, hi - w));
     var top = rect.bottom + 10;
     if (top + h > H - 8) top = rect.top - h - 10;
@@ -1554,6 +1579,369 @@
   }
 
 
+  // ------------------------------------------------------------------ canvas layout
+  // A second layout over the same data and the same routes. The diagram of the current level fills
+  // the window under the top bars; the explanation opens on demand in a side sheet. Zooming changes
+  // the SVG viewBox, so the drawing is redrawn as vectors at every step; the names in the boxes are
+  // HTML at one fixed type size per level, shown only where they fit with 10 px to spare (the title
+  // first, then the one-line summary). A box that fills 40 percent of the view opens; zooming out
+  // past the whole level goes up, and the box you came from is outlined there.
+  var CV = null;
+  var SHEET = false;
+  var CV_FILL = 0.4, CV_KCAP = 2, CV_PAD = 10, CV_SIZES = [15, 13, 12], CV_UP = 1.3;
+  var CVLOG = { dives: [], leaves: 0 };
+  function isCanvas() { return SET.layout === "canvas"; }
+  function reducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { return false; }
+  }
+  function applyLayout() {
+    var on = isCanvas();
+    if (document.body && document.body.classList) document.body.classList.toggle("canvas", on);
+    var nav = $("layout");
+    if (nav && nav.querySelectorAll) Array.prototype.forEach.call(nav.querySelectorAll("button"), function (b) {
+      var me = b.getAttribute("data-layout") === SET.layout;
+      b.classList.toggle("on", me);
+      b.setAttribute("aria-pressed", me ? "true" : "false");
+    });
+    applyOutline();
+    applyPanel();
+    applySheet();
+  }
+  function setLayout(l) {
+    if (l === SET.layout) return;
+    SET.layout = l;
+    savePrefs();
+    tipHide();
+    CV = null;
+    applyLayout();
+    logEv("toggle", "layout", { layout: l });
+    render();
+  }
+  function applySheet() {
+    var on = isCanvas() && SHEET;
+    if (document.body && document.body.classList) document.body.classList.toggle("sheet", on);
+    var b = $("sheet-btn");
+    if (b && b.setAttribute) {
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.setAttribute("title", (on ? "Hide" : "Show") + " the details (i)");
+    }
+    var s = $("side");
+    if (s && s.setAttribute) { if (isCanvas()) s.setAttribute("aria-hidden", on ? "false" : "true"); else s.removeAttribute("aria-hidden"); }
+  }
+  function toggleSheet(on) {
+    if (!isCanvas()) return;
+    SHEET = on == null ? !SHEET : !!on;
+    applySheet();
+    tipHide();
+    logEv("toggle", "sheet", { on: SHEET });
+    if (CV) cvSheetMoved();
+    else if (CODE) setTimeout(function () { placeNotes(); syncMargin(); }, 240);
+  }
+  function sheetWidth() { var s = $("side"); return SHEET && s ? s.offsetWidth || 0 : 0; }
+
+  function cvShow(level, cls, title, ledeHtml, view) {
+    var v = $("view");
+    if (v.classList) { v.classList.remove("codemode", "dmode", "cvdoc"); v.classList.add("cvmode"); }
+    var tools = (view.codelinks ? '<button type="button" data-code="1" aria-pressed="' + showCode + '" title="' + (view.codelabel ? "Links that skip a layer, and the links of the tests and tools" :
+      "Dashed grey lines: calls and references the indexer found between parts that also have a described flow") + '">' +
+      (showCode ? "Hide " : "Show ") + view.codelinks + " more link" + (view.codelinks === 1 ? "" : "s") + "</button>" : "") +
+      '<button type="button" class="ib" data-zoom="0.8" aria-label="Zoom out" title="Zoom out (-). Zooming out past the whole level goes up one level.">&minus;</button>' +
+      '<button type="button" class="ib" data-zoom="1.25" aria-label="Zoom in" title="Zoom in (+). A box that fills 40 percent of the view opens.">+</button>' +
+      '<button type="button" data-fit="1" title="Show the whole level (0)">Fit</button>';
+    v.innerHTML = '<div class="cvhead"><div class="cvt">' + head(level, title, cls) + ledeHtml +
+      '<p class="hint">Scroll or pinch to zoom, drag to move. Zoom into a box, or click it, to open it; zoom out to go up a level.</p></div>' +
+      '<div class="cvtools">' + tools + "</div></div>" +
+      '<div class="diagram cvstage htmltext' + (showCode ? "" : " hidecode") + '">' + view.svg + '<div class="cvlabels" aria-hidden="true"></div></div>';
+    CODE = null;
+    DG = null;
+    cvSetup(view);
+  }
+  function cvSetup(view) {
+    CV = null;
+    var st = $("view").querySelector ? $("view").querySelector(".cvstage") : null;
+    if (!st || !st.getBoundingClientRect) return;
+    var svg = st.querySelector("svg"), lab = st.querySelector(".cvlabels");
+    if (!svg || !lab || !svg.getAttribute) return;
+    var vb = String(svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
+    if (!(vb[2] > 0 && vb[3] > 0)) return;
+    svg.removeAttribute("width");
+    svg.removeAttribute("height");
+    svg.setAttribute("preserveAspectRatio", "none");
+    // node boxes in viewBox units: their own box plus the translation of the graph group
+    var g0 = svg.querySelector("g.graph");
+    var tr = /translate\(\s*([-\d.]+)[\s,]+([-\d.]+)\s*\)/.exec(g0 ? g0.getAttribute("transform") || "" : "");
+    var ox = tr ? +tr[1] : 0, oy = tr ? +tr[2] : 0;
+    CV = { st: st, svg: svg, lab: lab, view: view, g: { x: vb[0], y: vb[1], w: vb[2], h: vb[3] }, vb: null, k: 1, kfit: 1,
+      nodes: [], size: CV_SIZES[0], atFit: true, busy: false, anim: false, sel: null, drag: null, moved: false, settle: null };
+    var byId = {};
+    (view.nodes || []).forEach(function (n) { byId[n.id] = n; });
+    Array.prototype.forEach.call(svg.querySelectorAll("g.node"), function (g) {
+      var shape = g.querySelector("polygon, path, ellipse"), data = byId[g.getAttribute("id")];
+      if (!shape || !data || data.nolabel || !shape.getBBox) return;
+      var b = shape.getBBox();
+      var el = document.createElement("div");
+      el.className = "cvl";
+      lab.appendChild(el);
+      CV.nodes.push({ g: g, data: data, el: el, href: hrefOf(g), u: { x: b.x + ox, y: b.y + oy, w: b.width, h: b.height }, fit: false, show: 0, w: -1, h: -1 });
+    });
+    Array.prototype.forEach.call(svg.querySelectorAll("g.edge"), function (g) {
+      var p = g.querySelector("path");
+      if (!p || !p.cloneNode) return;
+      var hit = p.cloneNode(false);
+      hit.setAttribute("class", "ehit");
+      hit.removeAttribute("stroke-dasharray");
+      g.insertBefore(hit, g.firstChild);
+    });
+    // the hover code of the panes (box and arrow highlights, tooltips) works on this shape
+    DG = { cv: true, d: st, svg: svg, view: view, nodes: CV.nodes };
+    st.addEventListener("wheel", cvWheel, { passive: false });
+    var g1 = 1;
+    st.addEventListener("gesturestart", function (e) { e.preventDefault(); g1 = 1; });
+    st.addEventListener("gesturechange", function (e) { e.preventDefault(); cvZoomAt(e.clientX, e.clientY, e.scale / g1); g1 = e.scale; });
+    st.addEventListener("mousedown", function (e) {
+      if (!CV || e.button !== 0 || CV.busy) return;
+      CV.drag = { x: e.clientX, y: e.clientY, vx: CV.vb.x, vy: CV.vb.y };
+      CV.moved = false;
+    });
+    st.addEventListener("click", function (e) {
+      if (!CV) return;
+      if (CV.moved) { e.preventDefault(); e.stopPropagation(); CV.moved = false; return; }
+      var g = e.target.closest ? e.target.closest("g.node") : null;
+      var n = g && CV.nodes.filter(function (x) { return x.g === g; })[0];
+      if (n && n.href && n.href.charAt(0) === "#") { e.preventDefault(); cvDive(n); }
+    });
+    cvFitNow();
+    // the box we came from, outlined; it is the selection the sheet keeps clear of
+    var prev = lastHash, from = null;
+    if (prev) {
+      var hrefs = chain(parse(prev)).map(function (x) { return x.href; });
+      from = CV.nodes.filter(function (n) { return n.href && n.href !== location.hash && hrefs.indexOf(n.href) >= 0; })[0] || null;
+    }
+    if (from) { from.g.classList.add("camefrom"); CV.sel = from; }
+    var fit = CV.vb, ms = reducedMotion() ? 0 : 340;
+    if (pendingEnter === "out" && from) {
+      cvSet(cvBoxVB(from, 0.9));
+      cvAnimate(fit, ms, cvSettled);
+    } else if (pendingEnter === "in") {
+      cvSet(cvScaled(fit, 1.8));
+      cvAnimate(fit, ms, cvSettled);
+    }
+  }
+  // the part of the stage not under the sheet
+  function cvAvail() {
+    var W = CV.st.clientWidth || 1, H = CV.st.clientHeight || 1;
+    return { W: W, H: H, w: Math.max(160, W - sheetWidth()), h: H };
+  }
+  // the whole level, centred in the free part of the stage, never larger than CV_KCAP px per point
+  function cvFitVB() {
+    var a = cvAvail(), pad = 40;
+    var k = Math.max(0.05, Math.min((a.w - 2 * pad) / CV.g.w, (a.h - 2 * pad) / CV.g.h, CV_KCAP));
+    var cx = CV.g.x + CV.g.w / 2, cy = CV.g.y + CV.g.h / 2;
+    return { x: cx - a.w / 2 / k, y: cy - a.h / 2 / k, w: a.W / k, h: a.H / k };
+  }
+  // a view in which box n fills the fraction f of the free part of the stage
+  function cvBoxVB(n, f) {
+    var a = cvAvail();
+    var k = Math.min(a.w * f / n.u.w, a.h * f / n.u.h);
+    var cx = n.u.x + n.u.w / 2, cy = n.u.y + n.u.h / 2;
+    return { x: cx - a.w / 2 / k, y: cy - a.h / 2 / k, w: a.W / k, h: a.H / k };
+  }
+  // vb zoomed out (s > 1) or in about the centre of the free part
+  function cvScaled(vb, s) {
+    var a = cvAvail(), k = a.W / vb.w;
+    var cx = vb.x + a.w / 2 / k, cy = vb.y + a.h / 2 / k, k2 = k / s;
+    return { x: cx - a.w / 2 / k2, y: cy - a.h / 2 / k2, w: a.W / k2, h: a.H / k2 };
+  }
+  function cvSet(vb) {
+    var W = CV.st.clientWidth || 1, H = CV.st.clientHeight || 1;
+    CV.vb = { x: vb.x, y: vb.y, w: vb.w, h: vb.w * H / W };
+    CV.k = W / vb.w;
+    CV.svg.setAttribute("viewBox", [CV.vb.x, CV.vb.y, CV.vb.w, CV.vb.h].map(function (x) { return x.toFixed(3); }).join(" "));
+    cvLabels();
+  }
+  function cvFitNow() {
+    var f = cvFitVB();
+    cvSet(f);
+    CV.kfit = CV.k;
+    CV.atFit = true;
+    cvChooseSize();
+  }
+  // one title size for the level: the largest of the type scale at which every name fits at the fit
+  function cvChooseSize() {
+    for (var i = 0; i < CV_SIZES.length; i++) {
+      cvSize(CV_SIZES[i]);
+      if (CV.nodes.every(function (n) { return n.show > 0; })) return;
+    }
+  }
+  function cvSize(s) {
+    CV.size = s;
+    CV.lab.className = "cvlabels s" + s + (CV.anim ? " moving" : "");
+    CV.nodes.forEach(function (n) { n.w = -1; });
+    cvLabels();
+  }
+  // place every name over its box; while the view animates only the places change
+  function cvLabels() {
+    var k = CV.k, vb = CV.vb;
+    CV.nodes.forEach(function (n) {
+      var x = Math.round((n.u.x - vb.x) * k), y = Math.round((n.u.y - vb.y) * k);
+      var w = Math.round((n.u.x + n.u.w - vb.x) * k) - x, h = Math.round((n.u.y + n.u.h - vb.y) * k) - y;
+      var s = n.el.style;
+      s.transform = "translate(" + x + "px," + y + "px)";
+      n.x = x; n.y = y;
+      if (w === n.w && h === n.h) return;
+      n.w = w; n.h = h;
+      s.width = w + "px";
+      s.height = h + "px";
+      if (!CV.anim) cvFitOne(n);
+    });
+  }
+  // the title when it fits whole with CV_PAD on every side, then the summary when it fits too
+  function cvFitOne(n) {
+    var el = n.el, d = n.data, t = '<span class="nt">' + esc(d.label) + "</span>";
+    n.show = 0;
+    n.fit = false;
+    if (n.w - 2 * CV_PAD < 24 || n.h - 2 * CV_PAD < 12) { el.innerHTML = ""; return; }
+    el.innerHTML = '<div class="cvi">' + t + "</div>";
+    if (!cvFits(el, n)) { el.innerHTML = ""; return; }
+    n.show = 1;
+    if (d.sub) {
+      el.innerHTML = '<div class="cvi">' + t + '<span class="ns">' + esc(d.sub) + "</span></div>";
+      if (cvFits(el, n)) n.show = 2; else el.innerHTML = '<div class="cvi">' + t + "</div>";
+    }
+    n.fit = n.show === 2 || !d.sub;
+  }
+  function cvFits(el, n) {
+    var i = el.firstChild;
+    return i.scrollWidth <= i.clientWidth + 0.5 && i.offsetHeight <= n.h - 2 * CV_PAD + 0.5;
+  }
+  function cvAnimate(to, ms, done) {
+    var me = CV, from = CV.vb, t0 = Date.now();
+    var fx = from.x + from.w / 2, fy = from.y + from.h / 2, tx = to.x + to.w / 2, ty = to.y + to.w * from.h / from.w / 2;
+    CV.anim = true;
+    CV.lab.classList.add("moving");
+    (function step() {
+      if (CV !== me) return;
+      var t = ms > 0 ? Math.min(1, (Date.now() - t0) / ms) : 1;
+      var e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      // the scale moves geometrically, so a large zoom feels even
+      var w = from.w * Math.pow(to.w / from.w, e), h = w * from.h / from.w;
+      cvSet({ x: fx + (tx - fx) * e - w / 2, y: fy + (ty - fy) * e - h / 2, w: w });
+      if (t < 1) { raf(step); return; }
+      CV.anim = false;
+      CV.lab.classList.remove("moving");
+      CV.nodes.forEach(function (n) { n.w = -1; });
+      cvLabels();
+      if (done) done();
+    })();
+  }
+  function cvSettled() { if (CV) { CV.atFit = true; CV.busy = false; } }
+  function cvWheel(e) {
+    if (!CV) return;
+    e.preventDefault();
+    if (CV.busy) return;
+    var dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY, dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
+    // a sideways swipe pans; the wheel and a pinch zoom
+    if (!e.ctrlKey && Math.abs(dx) > Math.abs(dy)) { cvPan(-dx, 0); return; }
+    cvZoomAt(e.clientX, e.clientY, Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.002)));
+  }
+  function cvPan(dx, dy) {
+    cvSet({ x: CV.vb.x - dx / CV.k, y: CV.vb.y - dy / CV.k, w: CV.vb.w });
+    CV.atFit = false;
+  }
+  function cvNodeAt(px, py) {
+    return CV.nodes.filter(function (n) { return px >= n.x && px <= n.x + n.w && py >= n.y && py <= n.y + n.h; })[0] || null;
+  }
+  // the share of the free part of the stage that box n covers
+  function cvFill(n) {
+    var a = cvAvail();
+    var w = Math.max(0, Math.min(a.w, n.x + n.w) - Math.max(0, n.x)), h = Math.max(0, Math.min(a.h, n.y + n.h) - Math.max(0, n.y));
+    return w * h / (a.w * a.h);
+  }
+  function cvZoomAt(cx, cy, f) {
+    if (!CV || CV.busy) return;
+    var r = CV.st.getBoundingClientRect(), a = cvAvail();
+    var px = cx == null ? a.w / 2 : cx - r.left, py = cy == null ? a.h / 2 : cy - r.top;
+    var hasUp = chain(parse(location.hash)).length > 1;
+    var nk = Math.min(CV.kfit * 12, Math.max(CV.kfit / (hasUp ? 1.6 : 1.15), CV.k * f));
+    var ux = CV.vb.x + px / CV.k, uy = CV.vb.y + py / CV.k;
+    cvSet({ x: ux - px / nk, y: uy - py / nk, w: a.W / nk });
+    CV.atFit = false;
+    if (CV.settle) clearTimeout(CV.settle);
+    if (f > 1) {
+      var n = cvNodeAt(px, py);
+      if (n && n.href && n.href.charAt(0) === "#" && n.href !== location.hash && cvFill(n) >= CV_FILL) { cvDive(n); return; }
+    } else if (hasUp && CV.k <= CV.kfit / CV_UP) { cvLeave(); return; }
+    // smaller than the whole level and not leaving: spring back
+    CV.settle = setTimeout(function () {
+      if (CV && !CV.busy && CV.k < CV.kfit * 0.999) { CV.busy = true; cvAnimate(cvFitVB(), 200, cvSettled); }
+    }, 450);
+  }
+  function cvDive(n) {
+    if (!CV || CV.busy) return;
+    CV.busy = true;
+    CVLOG.dives.push({ from: location.hash || "#", to: n.href, fill: Math.round(cvFill(n) * 1000) / 1000, zoom: Math.round(CV.k / CV.kfit * 100) / 100 });
+    logEv("dive", n.href);
+    tipHide();
+    CV.st.classList.add("diving");
+    n.g.classList.add("diving");
+    cvAnimate(cvBoxVB(n, 0.92), reducedMotion() ? 0 : 300, function () { pendingEnter = "in"; go(n.href); });
+  }
+  function cvLeave() {
+    var c = chain(parse(location.hash));
+    if (c.length < 2) { if (CV && !CV.busy) { CV.busy = true; cvAnimate(cvFitVB(), 200, cvSettled); } return; }
+    var to = c[c.length - 2].href;
+    CVLOG.leaves++;
+    logEv("leave", location.hash);
+    tipHide();
+    if (CV && !CV.busy) {
+      CV.busy = true;
+      CV.st.classList.add("leaving");
+      cvAnimate(cvScaled(CV.vb, 2.2), reducedMotion() ? 0 : 260, function () { pendingEnter = "out"; go(to); });
+    } else if (!CV) { pendingEnter = "out"; go(to); }
+  }
+  function cvResize() {
+    if (!CV) return;
+    if (CV.atFit) { cvFitNow(); return; }
+    var W = CV.st.clientWidth || 1, cx = CV.vb.x + CV.vb.w / 2, cy = CV.vb.y + CV.vb.h / 2, k = CV.k;
+    cvSet({ x: cx - W / 2 / k, y: cy - (CV.st.clientHeight || 1) / 2 / k, w: W / k });
+    CV.kfit = CV.st.clientWidth / cvFitVB().w;
+  }
+  // the sheet came or went: a level shown whole is fitted to the free part; otherwise the view moves
+  // just enough that the selected box (or the box nearest the middle) stays clear of the sheet
+  function cvSheetMoved() {
+    if (!CV || CV.busy) return;
+    var f = cvFitVB();
+    if (CV.atFit) {
+      CV.busy = true;
+      cvAnimate(f, reducedMotion() ? 0 : 220, function () { CV.kfit = CV.k; cvSettled(); cvChooseSize(); });
+      return;
+    }
+    CV.kfit = (CV.st.clientWidth || 1) / f.w;
+    if (!SHEET) return;
+    var a = cvAvail(), n = CV.sel;
+    if (!n) {
+      var best = Infinity;
+      CV.nodes.forEach(function (m) {
+        var d = Math.abs(m.x + m.w / 2 - a.W / 2) + Math.abs(m.y + m.h / 2 - a.H / 2);
+        if (d < best) { best = d; n = m; }
+      });
+    }
+    if (!n) return;
+    var dx = n.x + n.w - (a.w - 24);
+    if (dx > 0) dx = Math.min(dx, Math.max(0, n.x - 24));
+    if (dx > 0) { CV.busy = true; cvAnimate({ x: CV.vb.x + dx / CV.k, y: CV.vb.y, w: CV.vb.w }, reducedMotion() ? 0 : 220, function () { CV.busy = false; }); }
+  }
+  // for checks from outside (the screenshot scripts): where each box is and how much it fills
+  window.LanternCanvas = {
+    log: CVLOG,
+    state: function () {
+      if (!CV) return null;
+      return { zoom: CV.k / CV.kfit, k: CV.k, size: CV.size, atFit: CV.atFit, busy: CV.busy, nodes: CV.nodes.map(function (n) {
+        return { href: n.href, label: n.data.label, x: n.x, y: n.y, w: n.w, h: n.h, show: n.show, fill: cvFill(n) };
+      }) };
+    }
+  };
+
   // ------------------------------------------------------------------ main
   var CODE = null;
   function render() {
@@ -1569,6 +1957,8 @@
     });
     $("view").scrollTop = 0;
     $("panel").scrollTop = 0;
+    CV = null;
+    if ($("view").classList) $("view").classList.remove("cvmode", "cvdoc");
     if (r.t === "top") renderTop();
     else if (r.t === "layers") renderLayers();
     else if (r.t === "layer") renderLayer(r.id);
@@ -1613,6 +2003,14 @@
       Z.moved = false;
     });
     window.addEventListener("mousemove", function (e) {
+      if (CV && CV.drag) {
+        var cdx = e.clientX - CV.drag.x, cdy = e.clientY - CV.drag.y;
+        if (!CV.moved && Math.abs(cdx) + Math.abs(cdy) < 5) return;
+        CV.moved = true;
+        CV.atFit = false;
+        cvSet({ x: CV.drag.vx - cdx / CV.k, y: CV.drag.vy - cdy / CV.k, w: CV.vb.w });
+        return;
+      }
       if (!Z.drag) return;
       var dx = e.clientX - Z.drag.x, dy = e.clientY - Z.drag.y;
       if (!Z.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
@@ -1621,7 +2019,17 @@
       Z.y = Z.drag.zy + dy;
       applyZoom();
     });
-    window.addEventListener("mouseup", function () { Z.drag = null; });
+    window.addEventListener("mouseup", function () { Z.drag = null; if (CV) CV.drag = null; });
+    // in the canvas layout a pinch out on a page of files or of code goes up a level
+    var pinchOut = 0, pinchT = null;
+    v.addEventListener("wheel", function (e) {
+      if (!isCanvas() || CV || !e.ctrlKey) return;
+      e.preventDefault();
+      pinchOut = Math.max(0, pinchOut + e.deltaY);
+      if (pinchT) clearTimeout(pinchT);
+      pinchT = setTimeout(function () { pinchOut = 0; }, 400);
+      if (pinchOut > 60) { pinchOut = 0; cvLeave(); }
+    }, { passive: false });
     // a drag is not a click
     v.addEventListener("click", function (e) {
       if (Z.moved) { e.preventDefault(); e.stopPropagation(); Z.moved = false; }
@@ -1631,7 +2039,7 @@
       applyOutline();
       if (was !== isNarrow()) renderCrumbs(chain(parse(location.hash)), parse(location.hash));
       else fitCrumbs();
-      if (DG) setupDiagram(DG.view); else { placeNotes(); syncMargin(); }
+      if (CV) cvResize(); else if (DG && !DG.cv) setupDiagram(DG.view); else { placeNotes(); syncMargin(); }
     });
 
     // hover: arrows, file tiles, boxes too small for their names, notes and code lines
@@ -1674,8 +2082,7 @@
     $("commit").textContent = (D.project.commit || "").slice(0, 12) + (D.project.branch ? " on " + D.project.branch : "");
     $("commit").title = "The commit this page shows";
     if (HAS_LAYERS) $("modes").hidden = false;
-    applyOutline();
-    applyPanel();
+    applyLayout();
     var cb = $("notes");
     if (cb) cb.checked = SET.notes;
     if (document.body && document.body.classList) {
@@ -1687,7 +2094,7 @@
     window.addEventListener("hashchange", render);
     window.addEventListener("pagehide", logFlush);
     $("notes").addEventListener("change", function () { setNotes(!!this.checked); });
-    $("help-btn").addEventListener("click", function () { $("panel").innerHTML = helpPanel(); $("panel").scrollTop = 0; logEv("help", "open"); });
+    $("help-btn").addEventListener("click", function () { $("panel").innerHTML = helpPanel(); $("panel").scrollTop = 0; logEv("help", "open"); if (isCanvas()) toggleSheet(true); });
     $("q").addEventListener("input", showHits);
     $("q").addEventListener("keydown", function (e) {
       var links = $("hits").querySelectorAll("a");
@@ -1710,8 +2117,13 @@
       if (!t.closest) return;
       if (!$("hits").contains(t) && t !== $("q")) $("hits").hidden = true;
       if (!t.closest("#crmenu,[data-crumbs]")) closeCrumbMenu();
-      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act]");
+      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit]");
       if (!a) return;
+      if (a.hasAttribute("data-layout")) { e.preventDefault(); setLayout(a.getAttribute("data-layout")); return; }
+      if (a.hasAttribute("data-sheet")) { e.preventDefault(); toggleSheet(); return; }
+      if (a.hasAttribute("data-fit")) { e.preventDefault(); if (CV && !CV.busy) { CV.busy = true; cvAnimate(cvFitVB(), 220, cvSettled); } return; }
+      if (a.hasAttribute("data-panel") && isCanvas()) { e.preventDefault(); toggleSheet(false); return; }
+      if (a.hasAttribute("data-zoom") && isCanvas()) { e.preventDefault(); cvZoomAt(null, null, +a.getAttribute("data-zoom")); return; }
       if (a.hasAttribute("data-outline")) { e.preventDefault(); toggleOutline(); return; }
       if (a.hasAttribute("data-panel")) { e.preventDefault(); togglePanel(); return; }
       if (a.hasAttribute("data-crumbs")) { e.preventDefault(); crumbMenu(); return; }
@@ -1721,6 +2133,7 @@
         if (rest) rest.hidden = false;
         if (a.parentNode) a.parentNode.removeChild(a);
         if (CODE) { placeNotes(); syncMargin(); }
+        if (CV) cvResize();
         return;
       }
       if (a.hasAttribute("data-imlabels")) { e.preventDefault(); setLabels(!SET.imlabels); return; }
@@ -1753,14 +2166,24 @@
     document.addEventListener("keydown", function (e) {
       var inField = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "");
       if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
-      var k = e.key;
-      if (k === "Escape") { e.preventDefault(); if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu(); else up(); }
+      var k = e.key, cv = isCanvas();
+      if (k === "Escape") {
+        e.preventDefault();
+        if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu();
+        else if (cv && SHEET) toggleSheet(false);
+        else up();
+      }
+      else if (k === "v" || k === "V") { e.preventDefault(); setLayout(cv ? "panes" : "canvas"); }
+      else if (cv && (k === "i" || k === "I" || k === "]")) { e.preventDefault(); toggleSheet(); }
+      else if (cv && (k === "+" || k === "=")) { e.preventDefault(); cvZoomAt(null, null, 1.3); }
+      else if (cv && (k === "-" || k === "_")) { e.preventDefault(); cvZoomAt(null, null, 1 / 1.3); }
+      else if (cv && k === "0") { e.preventDefault(); if (CV && !CV.busy) { CV.busy = true; cvAnimate(cvFitVB(), 220, cvSettled); } }
       else if (k === "]") { e.preventDefault(); togglePanel(); }
       else if (k === "+" || k === "=") { e.preventDefault(); zoomAt(null, null, 1.3); }
       else if (k === "-" || k === "_") { e.preventDefault(); zoomAt(null, null, 1 / 1.3); }
       else if (k === "0") { e.preventDefault(); resetZoom(true); }
       else if (k === "/") { e.preventDefault(); $("q").focus(); $("q").select(); }
-      else if (k === "o" || k === "O") { e.preventDefault(); toggleOutline(); }
+      else if (!cv && (k === "o" || k === "O")) { e.preventDefault(); toggleOutline(); }
       else if (k === "a" || k === "A") { e.preventDefault(); setNotes(!SET.notes); }
     });
     render();

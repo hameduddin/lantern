@@ -284,3 +284,59 @@ a.im { color: var(--accent); border-bottom: 1px solid var(--accent); cursor: poi
 .mn a.im { border-bottom-style: dotted; }
 .k { color: #8b2fa0; } .s { color: #a3411d; } .c { color: #5b6b7f; font-style: italic; } .nm { color: #1c7a6f; } .pp { color: #9a6700; }
 pre.raw { margin: 0; padding: var(--sp3); font: 12.5px/1.6 var(--mono); }
+
+/* the layout switch in the top bar: the same look as the view switch */
+#top .modes button { background: none; border: none; border-radius: 0; color: #cfd7e3; padding: 4px 12px; font-size: var(--fs-body); cursor: pointer; }
+#top .modes button:hover { background: #2b3a52; }
+#top .modes button.on { background: var(--bar-text); color: var(--bar); font-weight: 600; }
+
+/* ---------------------------------------------------------------- the canvas layout */
+/* The same tokens as the panes. The level fills the window under the bars; the explanation is a
+   sheet that slides in from the right over it. */
+:root { --sheet-w: clamp(340px, 30vw, 420px); }
+body.canvas #outline { display: none; }
+body.canvas #main { display: block; position: relative; }
+body.canvas #view { position: absolute; inset: 0; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+body.canvas #view.cvdoc { display: block; overflow: auto; padding: var(--sp4) max(20px, calc((100% - 1240px) / 2)) 40px; }
+body.canvas #view.codemode { padding: var(--sp4) 20px var(--sp3); }
+body.canvas.sheet #view.cvdoc, body.canvas.sheet #view.codemode { padding-right: calc(var(--sheet-w) + 20px); }
+#sheet-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--surface); color: var(--text-2); font-size: var(--fs-body); cursor: pointer; }
+#sheet-btn:hover { border-color: var(--accent); color: var(--accent); }
+#sheet-btn[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); box-shadow: inset 0 1px 3px rgba(36, 87, 166, .25); font-weight: 600; }
+body.canvas #crumbs { padding-left: var(--sp4); }
+
+/* the head of a level: its name and first sentence, the zoom buttons beside them */
+.cvhead { flex: none; display: flex; align-items: flex-start; gap: var(--sp4); padding: 14px 20px 10px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.cvt { flex: 1; min-width: 0; }
+.cvt .lede { margin: 4px 0 0; }
+.cvt .hint { margin: 4px 0 0; }
+.cvtools { flex: none; display: flex; gap: var(--sp2); align-items: center; padding-top: 2px; }
+.cvtools button { font-size: var(--fs-meta); color: var(--text-2); border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-sm); padding: 3px 9px; cursor: pointer; white-space: nowrap; }
+.cvtools button:hover { border-color: var(--accent); color: var(--accent); }
+.cvtools button.ib { width: 28px; padding: 3px 0; font-size: 14px; line-height: 1.2; }
+
+/* the stage: the SVG fills it and zooms by its viewBox; lines keep their width */
+.diagram.cvstage { flex: 1; min-height: 0; position: relative; overflow: hidden; padding: 0; border: none; border-radius: 0; background: var(--surface); cursor: grab; touch-action: none; }
+.diagram.cvstage:active { cursor: grabbing; }
+.cvstage svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; }
+.cvstage svg path, .cvstage svg polygon, .cvstage svg ellipse, .cvstage svg polyline { vector-effect: non-scaling-stroke; }
+.cvstage.leaving svg, .cvstage.leaving .cvlabels { opacity: 0; transition: opacity .24s; }
+.cvstage.diving .cvl:not(.diving) { opacity: 0; }
+.cvlabels { position: absolute; inset: 0; pointer-events: none; transition: opacity .12s; }
+.cvlabels.moving .cvl { visibility: hidden; }
+.cvl { position: absolute; left: 0; top: 0; padding: 10px; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; color: var(--text); }
+.cvi { width: 100%; line-height: 1.25; }
+.cvi .nt { font-weight: 600; overflow-wrap: normal; }
+.cvi .ns { display: block; margin-top: 3px; font-size: var(--fs-meta); font-weight: 400; color: var(--text-3); line-height: 1.3; white-space: nowrap; }
+.cvlabels.s15 .nt { font-size: var(--fs-title); }
+.cvlabels.s13 .nt { font-size: var(--fs-body); }
+.cvlabels.s12 .nt { font-size: var(--fs-meta); }
+
+/* the side sheet: exactly the right pane, sliding in over the stage */
+body.canvas #side { position: absolute; top: 0; right: 0; bottom: 0; width: var(--sheet-w); z-index: 30; border-left: 1px solid var(--line);
+  box-shadow: -10px 0 28px rgba(16, 24, 40, .12); transform: translateX(100%); visibility: hidden; transition: transform .22s ease, visibility 0s linear .22s; }
+body.canvas.sheet #side { transform: none; visibility: visible; transition: transform .22s ease; }
+body.canvas .sidehead { padding: 10px 14px 0 18px; }
+body.canvas #panel-btn { width: 28px; height: 28px; font-size: 18px; line-height: 24px; }
+@media (prefers-reduced-motion: reduce) { body.canvas #side, body.canvas.sheet #side { transition: none; } }
