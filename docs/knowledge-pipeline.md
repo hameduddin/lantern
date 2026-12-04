@@ -81,6 +81,15 @@ so another LLM can be plugged in later.
   serving the page; a desktop shell (Tauri) only if those fall short. Keep the knowledge database
   and the renderer independent of the shell so this stays a swap, not a rewrite.
 
+## Interaction log as the assistant's context (owner, 2026-12-03)
+
+The page records semantic interaction events (views, zoom levels, viewport contents, clicks,
+dwell hovers, searches, sheet state) with stable target ids that resolve in the knowledge
+database. Given the log plus the knowledge database, any external LLM agent can reconstruct what
+the user is looking at and working on (recent targets weighted by dwell, the current viewport,
+failed searches) and offer live support without the user restating context. Live use needs the
+local helper endpoint; the exported JSONL serves offline analysis. The log stays local.
+
 ## Appendix: the prompts used for vesuvius (first drafts of the skills)
 
 These were run as one-off agents on 2026-12-03. Paths refer to that session's scratch folders.
