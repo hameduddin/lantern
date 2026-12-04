@@ -804,6 +804,46 @@
     }
     $("vopt").innerHTML = voptHtml();
   }
+  // Export menu: what the build embedded (lantern build --snapshot, --snapshot-git, --embed-db),
+  // each a zip with a manifest; an export not built in is not offered, and with none the menu is gone
+  var XP = { files: ["Export files", "The source files at commit {c}, as a zip with a manifest of SHA-256 sums."],
+    history: ["Export with history", "A git bundle of commit {c} and its history (git clone it), with a manifest."],
+    database: ["Export knowledge database", "The database this page was built from, byte for byte, with a manifest."] };
+  function xpList() {
+    if (!document.querySelectorAll) return [];
+    return Array.prototype.slice.call(document.querySelectorAll('script[type="application/x-lantern-export"]'));
+  }
+  function xpInit() {
+    var xs = xpList(), box = document.querySelector ? document.querySelector(".xport") : null;
+    if (!box || !xs.length) return;
+    var c = (D.project.commit || "").slice(0, 12) || "(none)";
+    $("xmenu").innerHTML = xs.map(function (s, i) {
+      var k = s.getAttribute("data-kind"), t = XP[k] || [k, ""], mb = (+s.getAttribute("data-size") / 1e6);
+      return '<button type="button" role="menuitem" data-xp="' + i + '"><b>' + esc(t[0]) + '</b><span class="xpsz">zip, ' +
+        (mb < 0.1 ? "under 0.1" : mb.toFixed(1)) + " MB</span><span class=\"xpd\">" + esc(t[1].replace("{c}", c)) + "</span></button>";
+    }).join("");
+    box.hidden = false;
+  }
+  function xpToggle(on) {
+    var m = $("xmenu"), b = $("export-btn");
+    if (!m || !b) return;
+    if (on == null) on = m.hidden;
+    m.hidden = !on;
+    b.setAttribute("aria-expanded", on ? "true" : "false");
+  }
+  function xpSave(i) {
+    var s = xpList()[i];
+    if (!s) return;
+    var bin = atob(s.textContent.trim()), n = bin.length, a = new Uint8Array(n);
+    for (var j = 0; j < n; j++) a[j] = bin.charCodeAt(j);
+    var url = URL.createObjectURL(new Blob([a], { type: "application/zip" })), el = document.createElement("a");
+    el.href = url;
+    el.download = s.getAttribute("data-name");
+    document.body.appendChild(el); el.click(); document.body.removeChild(el);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+    logEv("export", s.getAttribute("data-kind"));
+    xpToggle(false);
+  }
   function voptToggle(on) {
     var m = $("vopt"), b = $("vopt-btn");
     if (!m || !b) return;
@@ -4441,6 +4481,7 @@
     window.addEventListener("hashchange", render);
     window.addEventListener("pagehide", logFlush);
     $("notes").addEventListener("change", function () { setNotes(!!this.checked); });
+    xpInit();
     $("help-btn").addEventListener("click", function () {
       logEv("help", "open");
       if (isCanvas()) { lkOpen("help", false); return; }
@@ -4504,6 +4545,10 @@
       if (vr) { e.preventDefault(); e.stopPropagation(); voptReset(vr.getAttribute("data-vreset") === "undo"); return; }
       var vo = t.closest("[data-vopt]");
       if (vo) { e.preventDefault(); voptSet(vo.getAttribute("data-vopt"), vo.getAttribute("data-v")); return; }
+      if (t.closest("#export-btn")) { e.preventDefault(); xpToggle(); return; }
+      var xb = t.closest("[data-xp]");
+      if (xb) { e.preventDefault(); xpSave(+xb.getAttribute("data-xp")); return; }
+      if (!t.closest("#xmenu")) xpToggle(false);
       if (t.closest("#vopt-btn")) { e.preventDefault(); voptToggle(); return; }
       if (!t.closest("#vopt")) voptToggle(false);
       var rh = t.closest("[data-rawhl]");
@@ -4566,7 +4611,8 @@
       var k = e.key, cv = isCanvas();
       if (k === "Escape") {
         e.preventDefault();
-        if (FOCUS) setFocus(false);
+        if ($("xmenu") && !$("xmenu").hidden) xpToggle(false);
+        else if (FOCUS) setFocus(false);
         else if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu();
         else if (LK.open) { lkShow(false); logEv("escape", "lookup"); }
         else up();

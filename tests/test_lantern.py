@@ -4,6 +4,7 @@ Run from the repository root:  python3 -m unittest -v
 Needs git and the Homebrew LLVM (libclang) under /opt/homebrew/opt/llvm (or index.llvm_prefix).
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -260,6 +261,56 @@ class SampleIndex(unittest.TestCase):
             shutil.rmtree(away, ignore_errors=True)
             shutil.rmtree(alone, ignore_errors=True)
         self.assertEqual(before, after)
+
+    def test_exports_round_trip(self):
+        # --snapshot, --snapshot-git, --embed-db: lantern extract gives back the tree of the commit,
+        # a bundle that clones to it, and the knowledge database byte for byte
+        from lantern.export import extract
+
+        _, html, out, _ = self.build_page("exports.html", dot=False, render_math=False,
+                                          exports=["files", "history", "database"])
+        self.assertEqual(html.count('<script type="application/x-lantern-export"'), 3)
+        dest = tempfile.mkdtemp(prefix="lantern-extract-")
+        try:
+            extract(out, dest, log=lambda m: None)
+            tree = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", self.head], cwd=self.repo,
+                                  capture_output=True, check=True).stdout.decode().split("\0")
+            tree = sorted(p for p in tree if p)
+            got = sorted(os.path.relpath(os.path.join(d, f), os.path.join(dest, "files")).replace(os.sep, "/")
+                         for d, _, fs in os.walk(os.path.join(dest, "files")) for f in fs)
+            self.assertEqual(got, tree)
+            for p in tree:
+                with open(os.path.join(self.repo, p), "rb") as a, open(os.path.join(dest, "files", p), "rb") as b:
+                    self.assertEqual(hashlib.sha256(a.read()).hexdigest(), hashlib.sha256(b.read()).hexdigest(), p)
+            with open(os.path.join(dest, "manifest-files.json")) as f:
+                man = json.load(f)
+            self.assertEqual(man["commit"], self.head)
+            self.assertEqual(sorted(x["path"] for x in man["files"]), tree)
+            clone = os.path.join(dest, "clone")
+            subprocess.run(["git", "clone", "-q", os.path.join(dest, "sample.bundle"), clone], check=True)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=clone, capture_output=True, text=True, check=True)
+            self.assertEqual(head.stdout.strip(), self.head)
+            with open(self.kdb_path, "rb") as a, open(os.path.join(dest, os.path.basename(self.kdb_path)), "rb") as b:
+                self.assertEqual(a.read(), b.read())
+        finally:
+            shutil.rmtree(dest, ignore_errors=True)
+
+    def test_build_is_deterministic(self):
+        # the same database gives a byte-identical page, with and without the exports
+        for kw in ({}, {"exports": ["files", "history", "database"]}):
+            _, a, _, _ = self.build_page("det-a.html", dot=False, render_math=False, **kw)
+            _, b, _, _ = self.build_page("det-b.html", dot=False, render_math=False, **kw)
+            self.assertEqual(a, b)
+
+    def test_exports_cap_and_absence(self):
+        from lantern.export import ExportError
+
+        with self.assertRaises(ExportError) as cm:
+            self.build_page("cap.html", dot=False, render_math=False, exports=["database"], max_mb=0.001)
+        self.assertIn("MB", str(cm.exception))
+        self.assertIn("--snapshot-max-mb", str(cm.exception))
+        _, html, _, _ = self.build_page("none.html", dot=False, render_math=False)
+        self.assertNotIn('<script type="application/x-lantern-export"', html)
 
     def test_build_page_without_tools(self):
         data, html, out, log = self.build_page("plain.html", dot=False, render_math=False)

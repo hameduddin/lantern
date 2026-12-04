@@ -37,6 +37,15 @@ def main(argv=None):
     p.add_argument("--cache", help="cache directory for rendered equations (default: .lantern-cache/math next to --out)")
     p.add_argument("--dot", help="Graphviz dot binary (default: dot on PATH, then /opt/homebrew/bin/dot)")
     p.add_argument("--texbin", default="/Library/TeX/texbin", help="directory searched first for latex and dvisvgm")
+    p.add_argument("--snapshot", action="store_true", help="embed the source files at the commit (Export files)")
+    p.add_argument("--snapshot-git", action="store_true", help="embed a git bundle of the commit and its history (Export with history)")
+    p.add_argument("--embed-db", action="store_true", help="embed the knowledge database (Export knowledge database)")
+    p.add_argument("--snapshot-max-mb", type=float, default=50, help="largest the embedded exports may be together (default 50)")
+    p.add_argument("--repo", help="repository for --snapshot and --snapshot-git (default: the root recorded in the database)")
+
+    p = sub.add_parser("extract", help="write out the exports embedded in a page and check them against their manifests")
+    p.add_argument("page", help="HTML page from lantern build")
+    p.add_argument("outdir", help="directory to write to")
 
     p = sub.add_parser("reanchor", help="move regions and refresh hashes after line shifts")
     p.add_argument("--knowledge", required=True, help="knowledge directory (<repo>/docs/lantern)")
@@ -91,7 +100,22 @@ def main(argv=None):
 
         if not os.path.exists(a.db):
             sys.exit(f"no such database: {a.db}")
-        build(a.db, a.out, cache_dir=a.cache, dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True))
+        from lantern.export import ExportError
+
+        kinds = [k for k, on in (("files", a.snapshot), ("history", a.snapshot_git), ("database", a.embed_db)) if on]
+        try:
+            build(a.db, a.out, cache_dir=a.cache, dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True),
+                  exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb)
+        except ExportError as e:
+            sys.exit(f"lantern build: {e}")
+        return 0
+    if a.cmd == "extract":
+        from lantern.export import ExportError, extract
+
+        try:
+            extract(a.page, a.outdir, log=lambda m: print(m, flush=True))
+        except ExportError as e:
+            sys.exit(f"lantern extract: {e}")
         return 0
     if a.cmd == "reanchor":
         from lantern.reanchor import reanchor

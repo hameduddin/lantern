@@ -286,6 +286,26 @@ One self-contained HTML file, built from the knowledge database alone. Rules it 
 - When the code moved (tags inserted), 1,843 regions were re-attached by reanchor, not rewritten.
 - A cross-check of the notes' symbol tables found 36 names filed under the wrong file.
 
+### Exports
+
+`lantern build` can embed up to three exports, offered by an Export menu in the page header. An
+export not built in is not offered; with none the menu is absent. Each is one zip with a manifest
+(the commit if any, the date, and every file with its SHA-256):
+
+- `--snapshot`: "Export files", the source files at the described commit (`git ls-tree` of that
+  commit; the working tree when the repository has no git), under `files/`.
+- `--snapshot-git`: "Export with history", a git bundle of the commit and its history; `git clone
+  <project>.bundle` checks it out. Made in a temporary bare repository that fetches from the source
+  one, so nothing is written there.
+- `--embed-db`: "Export knowledge database", the database the page was built from, byte for byte.
+
+The files and history come from `--repo` (default: the root recorded in the database); the page
+data itself still reads only the database. `--snapshot-max-mb N` (default 50) caps the exports
+together; over it the build stops and names the sizes. `lantern extract <page.html> <outdir>` writes
+every export out and checks each file against its manifest. The build is deterministic: zip entries
+are sorted and stamped with the commit date, and git packs with one thread, so the same database
+and commit give a byte-identical page.
+
 ## What must exist now (hooks), so all of the above stays an extension, not a rewrite
 
 Owner decision (2026-12-03): do not build the items above yet; make sure the structure allows them.

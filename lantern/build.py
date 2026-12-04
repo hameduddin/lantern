@@ -1957,14 +1957,20 @@ class Builder:
 # ---------------------------------------------------------------------------------------------
 
 
-def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print):
+def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print,
+          exports=(), repo=None, max_mb=50):
     """Write the page for a knowledge database to out_path and return the data embedded in it.
     dot=False skips the diagrams (lists instead); render_math=False shows every equation as its
-    LaTeX source."""
+    LaTeX source. exports names what the page's Export menu offers (files, history, database;
+    see export.py); repo is where the files and history come from (default: the root recorded
+    in the database). The page data itself reads only the database."""
+    from lantern.export import make_exports
+
+    xs = make_exports(db_path, exports, repo=repo, max_mb=max_mb, log=log)  # first: a cap stops the build early
     if cache_dir is None:
         cache_dir = os.path.join(os.path.dirname(os.path.abspath(out_path)), ".lantern-cache", "math")
     data = page_data(db_path, cache_dir=cache_dir, dot=dot, texbin=texbin, render_math=render_math, log=log)
-    page = render_page(data)
+    page = render_page(data, xs)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(page)
     log(f"wrote {out_path} ({len(page) / 1e6:.1f} MB): {len(data['concepts'])} concepts, {len(data['layers'])} layers, "
@@ -2417,7 +2423,9 @@ def resolve_refs(C, B, sym_out, files_out, eqs, warn):
     return xref, dict(mentions)
 
 
-def render_page(data):
+def render_page(data, exports=()):
+    from lantern.export import export_tags
+
     def read(n):
         with open(os.path.join(VIEWER, n), encoding="utf-8") as f:
             return f.read()
@@ -2427,7 +2435,7 @@ def render_page(data):
     for ch in ("<", ">", chr(0x2028), chr(0x2029)):
         blob = blob.replace(ch, BS + "u%04x" % ord(ch))
     title = html.escape(data["project"]["title"]) + " | Lantern"
-    page = read("page.html").replace("<!--TITLE-->", title)
+    page = read("page.html").replace("<!--TITLE-->", title).replace("<!--EXPORTS-->", export_tags(exports), 1)
     page = page.replace("/*CSS*/", read("viewer.css"), 1).replace("/*JS*/", read("viewer.js"), 1)
     return page.replace("/*DATA*/", blob, 1)  # last, so nothing searches the project's text
 
