@@ -48,6 +48,7 @@ def main(argv=None):
     p.add_argument("--only", help="coverage: the files to check (JSON list or one path per line)")
     p.add_argument("--verified", help="audit-sample: verified notes (work/14-verify.json: rows with key)")
     p.add_argument("--verdicts", help="audit-score: JSON {note id: correct | error}")
+    p.add_argument("--sample", help="audit-score: the audit-sample result (--out of audit-sample)")
     p.add_argument("--claims", help="audit-score: JSON {path: [{claim, stated}]} of the two-sided check")
     p.add_argument("--inputs", help="questions: JSON rows {key, path, line} of 02-inputs")
     p.add_argument("--questions", help="questions-score: the questions result")
@@ -156,7 +157,7 @@ def main(argv=None):
 
         need = {"concepts": ["knowledge"], "roundtrip-sample": ["knowledge", "dir"], "roundtrip-score": ["key", "answers"],
                 "coverage": ["knowledge"], "crosscheck": ["knowledge"], "audit-sample": ["knowledge"],
-                "audit-score": ["verdicts"], "questions": [], "questions-score": ["questions", "answers"]}[a.name]
+                "audit-score": ["verdicts", "sample"], "questions": [], "questions-score": ["questions", "answers"]}[a.name]
         missing = [f"--{k.replace('_', '-')}" for k in need if not getattr(a, k)]
         if missing:
             sys.exit(f"lantern checks {a.name}: needs {' '.join(missing)}")

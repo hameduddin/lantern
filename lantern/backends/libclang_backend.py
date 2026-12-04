@@ -282,6 +282,17 @@ def _assign_op(text):
 _TRANSPARENT = {"TRANSLATION_UNIT", "LINKAGE_SPEC", "UNEXPOSED_DECL"}
 
 
+def _unscoped_unnamed(c):
+    """An enum without a name and without class/struct: its enumerators belong to the enclosing scope."""
+    s = c.spelling or ""
+    if s and not s.startswith(("(unnamed", "(anonymous")):
+        return False
+    try:
+        return not c.is_scoped_enum()
+    except Exception:  # noqa: BLE001
+        return True
+
+
 _UNNAMED = re.compile(r"(\((?:unnamed|anonymous)[^()]*?) at ((?:[A-Za-z]:)?[^():]+):(\d+:\d+)\)")
 
 
@@ -363,7 +374,9 @@ class _Walker:
         parts = []
         cur = c
         while cur is not None and cur.kind.name != "TRANSLATION_UNIT":
-            if cur.kind.name not in _TRANSPARENT:
+            if cur is not c and cur.kind.name == "ENUM_DECL" and _unscoped_unnamed(cur):
+                pass  # an enumerator of an unnamed unscoped enum lives in the enclosing scope, as C++ scopes it
+            elif cur.kind.name not in _TRANSPARENT:
                 s = cur.spelling
                 if cur.kind.name == "NAMESPACE" and not s:
                     s = "(anonymous)"

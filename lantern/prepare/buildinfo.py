@@ -152,8 +152,15 @@ def build(repo, out_dir, cfg, s, ix, tracked, log):
         return {"status": info["status"], "targets_of": {}, "ctest": []}
     api = file_api(repo, bdir)
     if api is None:
-        info["status"]["file_api"] = ("no CMake File API reply in the build tree: targets unknown. To get one, "
-                                      "create <build>/.cmake/api/v1/query/codemodel-v2 and configure again")
+        import shlex
+
+        q = os.path.join(bdir, ".cmake", "api", "v1", "query")
+        cmd = (f"mkdir -p {shlex.quote(q)} && touch {shlex.quote(os.path.join(q, 'codemodel-v2'))} && "
+               f"cmake -S {shlex.quote(os.path.abspath(repo))} -B {shlex.quote(bdir)}")
+        info["status"]["file_api"] = ("no CMake File API reply in the build tree: targets unknown. Lantern never "
+                                      "writes into the build tree; to get a reply run: " + cmd + " and prepare again")
+        info["file_api_command"] = cmd
+        log("build: no CMake File API reply; run: " + cmd)
         info["targets"] = []
     else:
         info["status"]["file_api"] = "read"

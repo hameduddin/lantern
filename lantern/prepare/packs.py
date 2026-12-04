@@ -156,35 +156,50 @@ def _sym_line(d):
 
 
 def file_entries(ctx, path, central):
-    """[(tier, section, text)] for one file. Tier 1 survives cuts first, tier 3 last."""
+    """[(tier, section, text, id)] for one file. Tier 1 survives cuts first, tier 3 last. The id names the entry
+    in the package's data (CUT_SOURCES), so a worker can fetch an entry the pack had to cut."""
+    return [e if len(e) == 4 else e + (None,) for e in _entries(ctx, path, central)]
+
+
+CUT_SOURCES = {"concept": "concepts.json (concept id)", "layer": "layers.json (layer id)",
+               "declarations": "skeleton/declarations.jsonl (key)",
+               "callers": "index.sqlite relationships of kind calls, by this file's called symbol",
+               "callees": "index.sqlite relationships of kind calls, by this file's calling symbol",
+               "math": "docs/code_tags.jsonl and docs/symbol_tables.jsonl (label)",
+               "documents": "docs/mentions.jsonl (doc:line)", "tests": "tests/cases.jsonl (reaches_files holds the path)",
+               "history": "history/files.json (commit hash or record)"}
+
+
+def _entries(ctx, path, central):
     out = []
     inv = ctx.inv.get(path, {})
     cons = ctx.group.get(path, [])
     for cid in cons:
         chain = " > ".join(ctx.cons[i].get("title") or i for i in ctx.chain(cid))
-        out.append((1, "concept", f"- {cid} ({chain}): {ctx.cons[cid].get('plain') or ''}"))
+        out.append((1, "concept", f"- {cid} ({chain}): {ctx.cons[cid].get('plain') or ''}", cid))
     if ctx.content is not None and not cons:
         out.append((1, "concept", "- not placed in any concept"))
     lay = ctx.layer.get(path)
     if lay:
-        out.append((1, "layer", f"- {lay.get('id')} ({lay.get('title') or ''}): {lay.get('plain') or ''}"))
+        out.append((1, "layer", f"- {lay.get('id')} ({lay.get('title') or ''}): {lay.get('plain') or ''}", lay.get("id")))
     for d in sorted(ctx.decls.get(path, []), key=lambda d: (d["line"], d["name"])):
-        out.append((3 if d["kind"] in NOTE_KINDS_LOW else 1, "declarations", _sym_line(d)))
+        out.append((3 if d["kind"] in NOTE_KINDS_LOW else 1, "declarations", _sym_line(d), d.get("key") or d["name"]))
     for sec, table, arrow in (("callers", ctx.callers, "called by"), ("callees", ctx.callees, "calls")):
         for name, refs in sorted(table.get(path, {}).items()):
             refs = sorted(refs, key=lambda r: (ctx.rank.get(r[1], 10 ** 9), r[1], r[2] or 0, r[0]))
             head = ", ".join(f"{r[0]} ({r[1]}:{r[2]})" for r in refs[:MAX_REFS])
-            out.append((2, sec, f"- {name} {arrow} {head}"))
+            out.append((2, sec, f"- {name} {arrow} {head}", name))
             if refs[MAX_REFS:]:
-                out.append((3, sec, f"- {name} {arrow} also " + ", ".join(f"{r[0]} ({r[1]}:{r[2]})" for r in refs[MAX_REFS:])))
+                out.append((3, sec, f"- {name} {arrow} also " + ", ".join(f"{r[0]} ({r[1]}:{r[2]})" for r in refs[MAX_REFS:]),
+                            name + " (beyond the first " + str(MAX_REFS) + ")"))
     for t in sorted(ctx.tags.get(path, []), key=lambda t: (t["line"], t["label"])):
         lab = ctx.labels.get(t["label"]) or {}
         text = f": {' '.join(lab['text'].split())[:400]}" if lab.get("text") else ""
         where = f" ({lab['path']}:{lab['line']})" if lab.get("path") else ""
-        out.append((2, "math", f"- line {t['line']} cites {t['label']}{where}{text}"))
+        out.append((2, "math", f"- line {t['line']} cites {t['label']}{where}{text}", t["label"]))
     for t in sorted(ctx.symtab.get(path, []), key=lambda t: (t.get("label") or "", t.get("symbol") or "")):
         out.append((2, "math", f"- table {t.get('_table')}: {t.get('label')} maps {t.get('symbol')}"
-                    + (f" ({t['note']})" if t.get("note") else "")))
+                    + (f" ({t['note']})" if t.get("note") else ""), t.get("label")))
     seen = set()
     for m in sorted(ctx.mentions.get(path, []), key=lambda m: (m["doc"], m["line"], m["text"])):
         k = (m["doc"], m.get("section"), m["text"])
@@ -193,17 +208,17 @@ def file_entries(ctx, path, central):
         seen.add(k)
         sec = ctx.sections.get((m["doc"], m.get("section"))) or {}
         out.append((2, "documents", f"- {m['doc']}#{m.get('section')} ({sec.get('title', '')}, {sec.get('date', '')}) "
-                    f"line {m['line']} names {m['text']}"))
+                    f"line {m['line']} names {m['text']}", f"{m['doc']}:{m['line']}"))
     cases = sorted(ctx.cases.get(path, []), key=lambda c: (c["path"] != path, c["path"], c["line"]))
     if cases:  # one entry: the cases in the file itself first, then those that reach it from other files
         shown = "; ".join(f"{c['name']} ({c['path']}:{c['line']})" for c in cases[:MAX_CASES])
         more = f"; and {len(cases) - MAX_CASES} more" if len(cases) > MAX_CASES else ""
-        out.append((3, "tests", f"- {len(cases)} test cases: {shown}{more}"))
+        out.append((3, "tests", f"- {len(cases)} test cases: {shown}{more}", path))
     h = ctx.history.get(path) or {}
     for i, c in enumerate(h.get("commits") or []):
-        out.append((2 if central and i < 3 else 3, "history", f"- {c['hash']} {c['date']} {c['subject']}"))
+        out.append((2 if central and i < 3 else 3, "history", f"- {c['hash']} {c['date']} {c['subject']}", c["hash"]))
     for r in h.get("records") or []:
-        out.append((2, "history", f"- record {r}"))
+        out.append((2, "history", f"- record {r}", f"record {r}"))
     return out
 
 
@@ -214,8 +229,10 @@ TITLES = {"concept": "Concept", "layer": "Layer", "declarations": "Declarations 
           "history": "History (commits without mass commits, records)"}
 
 
-def render_pack(ctx, batch, files, budget, style):
-    """(text, tokens, cut counts per section) for one batch."""
+CUT_RESERVE = 80  # tokens kept for the cut summary at the end
+
+
+def render_head(ctx, batch, files, budget, style):
     head = [f"# Context pack {batch}", "",
             f"Pack size {budget} tokens (characters / 4). The files' text is not in this pack: read each file "
             "at the path given and check its sha256.", ""]
@@ -228,21 +245,25 @@ def render_pack(ctx, batch, files, budget, style):
         head.append(f"- {p} ({i.get('language')}, {i.get('lines')} lines, {i.get('class')}, centrality rank "
                     f"{ctx.rank.get(p)}, sha256 {(i.get('sha256') or '')[:16]}){lead}")
     head.append("")
-    head_text = "\n".join(head)
-    reserve = 80  # the cut summary at the end
-    left = budget - tokens(head_text) - reserve
+    return "\n".join(head)
+
+
+def render_pack(ctx, batch, files, budget, style):
+    """(text, tokens, cut counts per section) for one batch."""
+    head_text = render_head(ctx, batch, files, budget, style)
+    left = budget - tokens(head_text) - CUT_RESERVE
     if left < 0:
         raise SystemExit(f"lantern packs: the style card and file list of {batch} need {tokens(head_text)} tokens, "
                          f"more than the pack size {budget}")
     n_central = max(1, len(ctx.rank) // 20)  # the 5 percent most central files get their history in tier 2
     cand = []
     for fi, p in enumerate(files):
-        for seq, (tier, sec, text) in enumerate(file_entries(ctx, p, ctx.rank.get(p, 10 ** 9) <= n_central)):
-            cand.append((tier, ctx.rank.get(p, 10 ** 9), fi, seq, p, sec, text))
+        for seq, (tier, sec, text, eid) in enumerate(file_entries(ctx, p, ctx.rank.get(p, 10 ** 9) <= n_central)):
+            cand.append((tier, ctx.rank.get(p, 10 ** 9), fi, seq, p, sec, text, eid))
     cand.sort(key=lambda e: e[:4])
-    chosen, opened, cut = [], set(), {}
+    chosen, opened, cut, cut_ids = [], set(), {}, {}
     for e in cand:
-        tier, _, fi, seq, p, sec, text = e
+        tier, _, fi, seq, p, sec, text, eid = e
         cost = tokens(text + "\n")
         if p not in opened:
             cost += tokens(f"\n## {p}\n\n")
@@ -254,6 +275,7 @@ def render_pack(ctx, batch, files, budget, style):
             opened |= {p, (p, sec)}
         else:
             cut[sec] = cut.get(sec, 0) + 1
+            cut_ids.setdefault(p, {}).setdefault(sec, []).append(eid)
     body = []
     by_file = {}
     for e in chosen:
@@ -266,15 +288,39 @@ def render_pack(ctx, batch, files, budget, style):
             rows = sorted(by_file[p].get(sec, []), key=lambda e: e[3])
             if rows:
                 body += [f"### {TITLES[sec]}", ""] + [e[6] for e in rows] + [""]
-    tail = ["## Cut", "", ("Entries left out to fit the pack size, per section: "
-                           + ", ".join(f"{k} {v}" for k, v in sorted(cut.items()))) if cut else "Nothing was cut.", ""]
+    tail = ["## Cut", ""]
+    if cut:
+        tail += ["Entries left out to fit the pack size, per section: " + ", ".join(f"{k} {v}" for k, v in sorted(cut.items()))
+                 + ". Each is listed by id; fetch it from the data named after its section.", ""]
+        for p in files:
+            for sec in SECTIONS:
+                ids = cut_ids.get(p, {}).get(sec)
+                if ids:
+                    tail.append(f"- {p}, {sec} ({CUT_SOURCES[sec]}): " + "; ".join(str(x) for x in ids))
+        tail.append("")
+    else:
+        tail += ["Nothing was cut.", ""]
     text = head_text + "\n" + "\n".join(body) + "\n".join(tail)
     return text, tokens(text), dict(sorted(cut.items()))
 
 
-def batches_by_group(ctx, paths, batch_files):
-    """Files grouped by leaf concept in tree order (by module without knowledge), groups joined up to
-    batch_files files, a larger group split evenly; batches in order of their most central file."""
+def file_tokens(ctx, path):
+    """The tokens one file takes in a pack with nothing cut: its line in the file list, its heading, its section
+    headings and every entry."""
+    n_central = max(1, len(ctx.rank) // 20)
+    es = file_entries(ctx, path, ctx.rank.get(path, 10 ** 9) <= n_central)
+    i = ctx.inv.get(path, {})
+    n = tokens(f"- {path} ({i.get('language')}, {i.get('lines')} lines, {i.get('class')}, centrality rank "
+               f"{ctx.rank.get(path)}, sha256 {'0' * 16}) {i.get('leading_comment') or ''}\n") + tokens(f"\n## {path}\n\n")
+    n += sum(tokens(f"### {TITLES[s]}\n\n") for s in {e[1] for e in es})
+    return n + sum(tokens(e[2] + "\n") for e in es)
+
+
+def batches_by_group(ctx, paths, batch_files, budget=None, base=0):
+    """Files grouped by leaf concept in tree order (by module without knowledge). Groups are joined while the
+    batch fits the token budget (base: the pack's own head, style card included) and has at most batch_files
+    files; a group that does not fit one pack is split by tokens. Only a file larger than a pack alone is cut.
+    Batches in order of their most central file."""
     groups = []
     if ctx.content is not None:
         def walk(pid):
@@ -296,24 +342,39 @@ def batches_by_group(ctx, paths, batch_files):
         for p in paths:
             mods.setdefault(ctx.inv.get(p, {}).get("module") or "(none)", []).append(p)
         groups = [(m, ctx.order(fs)) for m, fs in sorted(mods.items())]
+    out = split_by_tokens(ctx, groups, batch_files, budget, base)
+    out.sort(key=lambda b: (min(ctx.rank.get(p, 10 ** 9) for p in b[1]), b[1]))
+    return out
+
+
+def split_by_tokens(ctx, groups, batch_files, budget=None, base=0):
+    """[(group ids, files)]: groups in order, joined while the files fit the pack with nothing cut (budget less
+    base) and number at most batch_files; a group that does not fit one pack is split in its own order."""
+    cap = (budget - base) if budget else None
+    size = {p: file_tokens(ctx, p) for _, fs in groups for p in fs} if cap else {}
+
+    def fits(fs):
+        return len(fs) <= batch_files and (cap is None or sum(size[p] for p in fs) <= cap)
     out, cur, cur_g = [], [], []
     for gid, fs in groups:
-        if len(fs) > batch_files:
-            if cur:
-                out.append((cur_g, cur))
-                cur, cur_g = [], []
-            n = -(-len(fs) // batch_files)
-            size = -(-len(fs) // n)
-            for i in range(0, len(fs), size):
-                out.append(([gid], fs[i:i + size]))
+        if fits(cur + fs):
+            cur, cur_g = cur + fs, cur_g + [gid]
             continue
-        if len(cur) + len(fs) > batch_files:
+        if cur:
             out.append((cur_g, cur))
             cur, cur_g = [], []
-        cur, cur_g = cur + fs, cur_g + [gid]
+        if fits(fs):
+            cur, cur_g = fs, [gid]
+            continue
+        part = []
+        for p in fs:  # a group larger than a pack: split by tokens, in centrality order
+            if part and not fits(part + [p]):
+                out.append(([gid], part))
+                part = []
+            part.append(p)
+        cur, cur_g = part, [gid]
     if cur:
         out.append((cur_g, cur))
-    out.sort(key=lambda b: (min(ctx.rank.get(p, 10 ** 9) for p in b[1]), b[1]))
     return out
 
 
@@ -333,10 +394,12 @@ def run(package, knowledge=None, style=None, pack_tokens=15000, files=None, pilo
         missing = [p for p in files if p not in ctx.inv]
         if missing:
             raise SystemExit(f"lantern packs: not indexed: {', '.join(missing)}")
-        plan = [(["pilot"], files[i:i + batch_files]) for i in range(0, len(files), batch_files)]
+        base = tokens(render_head(ctx, "batch-000", [], pack_tokens, style_text)) + CUT_RESERVE
+        plan = split_by_tokens(ctx, [("pilot", list(files))], batch_files, pack_tokens, base)
         sub = f"pilot-{pack_tokens}"
     else:
-        plan = batches_by_group(ctx, sorted(ctx.inv), batch_files)
+        base = tokens(render_head(ctx, "batch-000", [], pack_tokens, style_text)) + CUT_RESERVE
+        plan = batches_by_group(ctx, sorted(ctx.inv), batch_files, pack_tokens, base)
         sub = "batches"
     d = os.path.join(package, "packs", sub)
     if os.path.isdir(d):

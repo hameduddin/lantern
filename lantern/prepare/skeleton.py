@@ -233,7 +233,9 @@ def build(out_dir, ix, g, s, build_info, log):
             doc = (sym["documentation"] or "").strip().split("\n")[0][:200] or None
             if f["id"] not in flines:
                 flines[f["id"]] = (f["text"] or "").split("\n")
-            ev = comments.evidence(flines[f["id"]], sym["name_line"] or sym["start_line"] or 0, f["path"])
+            # the comment is looked up at the declaration's first line (template and return-type lines included)
+            first = min([x for x in (sym["start_line"], sym["name_line"]) if x] or [0])
+            ev = comments.evidence(flines[f["id"]], first, f["path"])
             decl.append({"path": f["path"], "line": sym["start_line"], "end_line": sym["end_line"], "comment": ev,
                          "kind": sym["kind"], "name": sym["qualified_name"], "key": sym["key"],
                          "defined": bool(sym["is_defined"]), "signature": sym["signature"], "doc": doc,

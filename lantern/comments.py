@@ -342,6 +342,20 @@ def doc_form(lines, line, path):
     return False
 
 
+def declaration_start(lines, line, path, most=4):
+    """The first line (1-based) of a declaration whose name is spelled at line: walks up over code lines that
+    continue it (a template<...> line, a return type on its own line), stopping at a blank or comment line,
+    a preprocessor line, or a line that ends a statement or block (; { } or an access label)."""
+    first = line
+    while first > 1 and line - first < most:
+        prev = lines[first - 2]
+        t = prev.strip()
+        if not t or t.startswith("#") or t.endswith((";", "{", "}", ":", ",")) or scan([prev], path)[0] != "code":
+            break
+        first -= 1
+    return first
+
+
 def evidence(lines, line, path):
     """The comment a declaration at line (1-based) carries, as evidence the reader can check:
     {"kind": "doc-form" | "plain" | "none", "lines": [first, last] or None, "text": its first line or None}.

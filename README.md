@@ -459,7 +459,8 @@ kind `doc-form`, `plain` or `none`, the comment's lines, its first line); the in
 each file's leading comment and the comments passed over (`comments_skipped`: licence notices,
 directives); mass commits carry `mass_why`; hubs list `used_by` and `uses`; document names and paths list
 where they are mentioned (`at`, doc:line); groups exempt from gate 3 carry the rule and their files; the
-round trip key lists what was left out of each file (include guards).
+round trip key lists what was left out of each file (include guards) and what was scrubbed; matched call
+claims carry their evidence with the call site; a pack lists every entry it cut by id.
 
 ## Context packs (lantern packs)
 
@@ -475,15 +476,19 @@ callers and callees in other files, math references (code lines citing a label, 
 symbol table rows), document references (section, date, line), test cases that reach it, and history. The
 files' text is not in the pack: a worker reads the files the pack lists and checks their sha256.
 
-- **Batches.** With `--knowledge`: groups (concepts without children) in tree order, joined while a batch
-  stays at `--batch-files` (20) files or fewer, a larger group split evenly; files in centrality order; batches
+- **Batches.** With `--knowledge`: groups (concepts without children) in tree order, joined while the batch's
+  entries fit `--pack-tokens` with nothing cut and the batch has at most `--batch-files` (20) files; a group
+  that does not fit one pack is split by tokens, so only a file larger than a pack alone is cut; files in
+  centrality order; batches
   in the order of their most central file. Files in no group form the last batches. With `--pilot`: the
-  files given, in that order, 20 per batch, in `packs/pilot-<N>/` so pilots of two sizes sit side by side.
+  files given, in that order, split the same way by tokens (at most 20 per batch), in `packs/pilot-<N>/` so pilots of two sizes sit side by side.
 - **Ranking for the cut.** Tier 1: concept, layer, declarations (fields, enumerators and namespaces are tier
   3). Tier 2: callers and callees (eight per symbol; the rest tier 3), math and document references, the
   last three commits of the 5 percent most central files. Tier 3: the rest. Entries are taken in the order
-  (tier, the file's centrality rank, their order in the file) while they fit; the end of each pack and
-  `packs/index.json` count what was cut per section.
+  (tier, the file's centrality rank, their order in the file) while they fit; `packs/index.json` counts what
+  was cut per section, and the Cut section at the end of the pack lists every cut entry by id (a declaration's
+  key, a symbol name, a label, doc:line, a commit hash) with the data file it comes from, so a worker can
+  fetch it; that list may take the pack a few tokens past its size.
 - `packs/index.json` records each run (pack size, style card and knowledge hashes, batches with files,
   tokens and cuts); MANIFEST.json gets the part `packs`. With `--knowledge`, `packs/digest/10.md` to
   `16.md` are the digests of steps 10 to 16 (batches with public symbols, the most central files,
@@ -503,7 +508,7 @@ copied with the module's hash into `checks/checks.json` by `lantern prepare`. Ea
 | `roundtrip-sample`, `roundtrip-score` | 6, gate 5 | `--knowledge --seed --dir`; then `--key <dir>/key.json --answers` (JSON {file id: group id}) |
 | `coverage` | 10 | `--knowledge`, `--only` (the files processed within the budget) |
 | `crosscheck` | 13 | `--knowledge`, `--sections` (JSON rows {doc, anchor, kind, no_code} of step 4b), `--added-edges` |
-| `audit-sample`, `audit-score` | 14 | `--knowledge --seed [--verified]`; then `--verdicts` (JSON {note id: correct or error}) and `--claims` (JSON {path: [{claim, stated}]}) |
+| `audit-sample`, `audit-score` | 14 | `--knowledge --seed [--verified]` (a key that names no written note is an error); then `--sample <audit-sample result> --verdicts` (JSON {note id: correct or error}) and `--claims` (JSON {path: [{claim, stated}]}): it fails when a sampled id has no verdict, a verdict names an id outside the sample, fewer than the minimum are judged, or a two-sided file has no claims |
 | `questions`, `questions-score` | 15 | `--seed [--inputs]` (JSON rows {key, path, line} of step 2); then `--questions <result> --answers` |
 
 `--findings` (a JSON list of miss ids, or {id: reason}) records misses as findings about the project: a
@@ -535,10 +540,14 @@ Where the instructions leave a formula open, the checks read it as follows:
   shaped like code (`::`, `_`, an inner capital); at most three.
 - **Round trip.** The sample is 200 files (all, if fewer) placed in exactly one group, drawn with `--seed`.
   The goldfish gets the groups (id, title, description, titles above) and per anonymous file its language,
-  leading comment (licence notices skipped) and declarations (kind, qualified name, signature, doc;
-  include guard macros left out), with every repository path, folder and module name in the text
-  replaced, also when written with `_` for `/` and `.` and in any case. A file's folder matches its group when it is the most
-  common folder among the group's files.
+  leading comment (licence notices skipped), declarations (kind, qualified name, signature, doc; include
+  guard macros left out; prototypes and extern declarations of symbols defined in another file, with the
+  comment above them) and test case names. A file with none of these is left out of the sample and listed
+  in key.json (`left_out_no_evidence`). Repository paths, folders and module names are replaced as whole
+  path tokens only, case-sensitive: a name with `/` or `.` as a token (also in its include-guard form), a
+  bare folder or module name only where a path starts with it or quoted, never inside a word or as a plain
+  English word; key.json lists per file what was replaced (`scrubbed`). A file's folder matches its group
+  when it is the most common folder among the group's files.
 - **Citations.** One resolver (lantern/citations.py) serves `lantern check`, `build-db`, the page and
   these checks. `[[name]]` resolves to a qualified name defined in one file, a partly qualified name
   (`Class::method`) that is the end of exactly one qualified name, `name@path`, a test case's name, or a
@@ -550,8 +559,8 @@ Where the instructions leave a formula open, the checks read it as follows:
   file note for the file's functions; a claim elsewhere, or on Python code that the index lacks, is listed
   as unchecked. A claim needs a qualified name (a plain name is a miss that asks for one). It holds on a call
   in the index, or virtually: the caller calls a base method that the other end overrides (the evidence
-  says "virtual: A calls B, which C overrides"). Reach, run paths, test reach, co-coverage, `--since` and
-  the questions follow the same base-to-override edges, marked virtual.
+  says "virtual: A calls B at file:line, which C overrides"). Reach, run paths, test reach, co-coverage and
+  `--since` follow the same base-to-override edges, marked virtual; the questions show them only as evidence.
 - **Generated text.** Regions with kind `auto` or provenance `generated_by` "lantern ..." (what
   `fill-regions` writes) are never counted: crosscheck, coverage and the audit skip them.
 - **Identifiers outside citations.** Outside `[[...]]`, backticks and `$math$`: a word with `::`, `_`, a dot
@@ -569,7 +578,7 @@ Where the instructions leave a formula open, the checks read it as follows:
 - **Audit.** Written notes are file, symbol and region notes with text, generated regions left out; when
   any carries `provenance.verified` (or is in `--verified`), only those. `--verified` takes ids
   (`file:<path>`, `symbol:<qualified name>@<path>`, `region:<path>:<a>-<b>`) or the keys as written in
-  the knowledge files (a file's path, a symbol note's key); a list that matches nothing is an error. The sample is max(30, ceil(5 percent)); the
+  the knowledge files (a file's path, a symbol note's key); any key that names no written note is an error. The sample is max(30, ceil(5 percent)); the
   two-sided check takes the ceil(2 percent) most central files and a random ceil(3 percent) of the rest.
   Both rates are needed to pass.
 - **Questions.** Five kinds take turns (caller, document, equation, input, test); a kind without a source
@@ -577,7 +586,10 @@ Where the instructions leave a formula open, the checks read it as follows:
   backticks, `@path` and `()`, it equals one of them, or is a partly qualified name (with `::` or `.`)
   that ends exactly one qualified name of the index and that name is accepted. Symbols a test macro
   generates (gtest's `*_Test` classes, `TestBody`) go by their test case's name in questions, packs and
-  declarations.
+  declarations. A test question's answers are the cases that call the function directly; cases that reach it
+  only through a virtual call are listed as evidence (`through_virtual_calls_not_accepted`), not accepted.
+- **Document coverage** needs `--sections`; without it crosscheck lists the gate under `not_run` and the
+  other gates decide the result.
 
 ## Configuration: lantern.toml
 
@@ -647,8 +659,8 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     code_macros = ["texttt", "lstinline"]   # LaTeX macros whose arguments are code (with [math] code_macro)
     external_prefixes = ["std::"]           # names of other libraries: reported as external, not as drift
     section_dates = true                    # date sections by git blame
-    mass_commit_files = 50                  # a mass commit touches more than this many files or more than
-    mass_commit_fraction = 0.2              #   this fraction of the tracked files, and always more than 20
+    mass_commit_files = 50                  # a mass commit touches more than min(this, max(20, the fraction
+    mass_commit_fraction = 0.2              #   below x the tracked files)) files; summary.json states the limit
     tests = ["test/**", "tests/**", "*_test.*", "test_*.*", ...]     # test files
     test_macros = ["TEST_CASE", "TEST", "TEST_F", "BOOST_AUTO_TEST_CASE", ...]  # where a C/C++ case starts
     entry_points = []                       # qualified names of extra entry points (framework callbacks)

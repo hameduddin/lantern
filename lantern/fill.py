@@ -441,7 +441,9 @@ def describe(ctx, r, notes, first_of_type):
                                                   + "." + tg)
     if typ == "type":
         words = type_words(sym)
-        inner = [s for s in syms_in(ctx, a, b) if s["id"] != sym["id"]]
+        # the type's own members (parent is the type), counted over its whole extent, wherever its regions split it,
+        # so the head line's note is true
+        inner = [s for s in syms_in(ctx, sym["a"], sym["b"]) if s["id"] != sym["id"] and s["parent"] == sym["id"]]
         if r["a"] <= sym["a"] <= r["b"]:
             note = notes.get(sym["q"])
             plain = note or (f"A {words} with " + count_words([s["kind"] for s in inner]) + "."

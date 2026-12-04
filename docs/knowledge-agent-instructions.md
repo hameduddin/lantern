@@ -62,7 +62,9 @@ Missing items are marked again where a step uses them.
   by it, so a header of macros or forward declarations does not come first.
 - **Utility hub**: a file whose fan-in is over ten times the median and whose role is generic (logging,
   basic types, error helpers); hubs are listed in the package.
-- **Mass commit**: a commit touching more than 50 files or 20 percent of the files.
+- **Mass commit**: a commit touching more files than the limit min(50, max(20, 20 percent of the tracked
+  files)): more than 50 files or more than 20 percent of the tracked files, whichever is fewer, but never a
+  commit of 20 files or fewer. `history/summary.json` states the limit applied (`mass_rule`).
 - **Large subtree**: a call subtree holding more than 5 percent of the functions reachable from its
   entry point. **Long function**: over 250 lines.
 - **Test co-coverage**: static; the files that the same test file calls into.
@@ -124,7 +126,11 @@ configuration names the languages, a copy of the build's compile commands, and e
 code, build trees and data files.
 
 If the project has no compile commands, configure it (never build it) into a scratch directory outside
-the project, with network access off where possible. Headers that the build would generate
+the project, with network access off where possible. For a CMake project, create the CMake File API query
+file before configuring, so the build targets and the tests' targets are known: `mkdir -p
+<build>/.cmake/api/v1/query && touch <build>/.cmake/api/v1/query/codemodel-v2`, then `cmake -S <repo> -B
+<build> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. Lantern never writes into the build tree; when it finds no
+reply, `lantern prepare` prints the exact command and `build/build.json` holds it (`file_api_command`). Headers that the build would generate
 (configuration headers, generated code) are then missing; translation units that need them fail to
 parse. List them as an index gap; generate only those headers, and only if the project's rules allow it.
 
@@ -320,7 +326,9 @@ documents name by path, with the group or component they place it in. Writes: `0
 every item has an answer with its source, or "none" with where it was looked for.
 
 **Step 1. Prepare the input package (phase 1).**
-Reads: `00-facts.md`. Does: write `docs/lantern/lantern.toml`, run `lantern prepare`, read
+Reads: `00-facts.md`. Does: for a CMake project, create `<build>/.cmake/api/v1/query/codemodel-v2` before
+configuring (section 5; without it there are no build targets); write `docs/lantern/lantern.toml`, run
+`lantern prepare` (it prints the command when the build tree has no File API reply), read
 `MANIFEST.json`, check index coverage. Until the `diagnostics` table exists, keep the full index output
 in `work/01-index.log`. Writes: `01-index.md` (files, symbols, relationships per language; files that
 failed to parse and why; files excluded and why; generated headers missing). Done when: every source file
@@ -490,9 +498,9 @@ whose notes needed fewer fixes, or 15,000 tokens if they tie (a provisional rule
 shows only large differences). Then run `lantern packs` (phase 2). Done when: in the second round,
 verification fixed under 10 percent of the claims (provisional).
 
-**Step 10. File and symbol notes** (workers, parallel batches of 10 to 20 files by group, in centrality
-order within the budget).
-Reads: the batch's pack. Writes: `files/<path>.json` notes: every indexed file (3 to 6 sentences);
+**Step 10. File and symbol notes** (workers, parallel batches by group, as many files as fit the pack size
+and at most 20, in centrality order within the budget).
+Reads: the batch's pack (when its Cut section lists entries, fetch those by id from the data it names). Writes: `files/<path>.json` notes: every indexed file (3 to 6 sentences);
 every public symbol (1 to 3 sentences). Public: in C and C++, declared in a header; in Python,
 module-level names and methods of public classes without a leading underscore. Kinds that need notes:
 functions, methods, classes and structs, free variables and constants, macros used outside their file,
@@ -553,7 +561,8 @@ restate their parent. Audit (reading goldfish, fresh): the package's sampler pic
 verified notes at random (at least 30), and a goldfish checks each against its code. Two-sided check on
 the 2 percent most central files plus a random 3 percent: one goldfish reads only the code and lists the
 file's main claims, each with a line citation; another, given only the notes, marks each claim as
-stated or not stated. Writes: `14-verify.md` with counts, examples, the audit error rate and the
+stated or not stated. `lantern checks <package> audit-score --sample <audit-sample result> --verdicts ...
+--claims ...` scores them; it fails while a sampled note has no verdict. Writes: `14-verify.md` with counts, examples, the audit error rate and the
 omission rate. Done when: every written note in the budget is verified, the audit finds errors in under
 5 percent of the notes, and the omission rate is under 20 percent (both provisional).
 

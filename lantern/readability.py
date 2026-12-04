@@ -818,14 +818,14 @@ def _name_regex(text):
 
 
 def compile_mentions(cat):
-    """[(regex, ref, kind, scope, len)] longest names first. A block name of three words or more also
+    """[(regex, ref, kind, scope, len, text)] longest names first. A block name of three words or more also
     matches in another case ('the solve the eigenproblem stage'); shorter ones only as written."""
     out = []
     for t, r, k, s in sorted(cat, key=lambda x: -len(x[0])):
         rx = _name_regex(t)
         if k == "block" and len(t.split()) >= 3:
             rx = re.compile(rx.pattern, re.I)
-        out.append((rx, r, k, s, len(t)))
+        out.append((rx, r, k, s, len(t), t))
     return out
 
 
@@ -843,28 +843,58 @@ def item_file(target):
     return None
 
 
-def match_mentions(target, item, compiled, blocked_by_field):
+WORD = re.compile(r"[A-Za-z0-9_]+")
+
+
+def mention_index(compiled):
+    """A token lookup over the compiled names: {first word, lower case: [entry index]}, plus the indexes of names
+    that do not start with a word character (scanned whole). A name can only match where a word starts that
+    equals its first word, so each text is read once instead of once per name."""
+    by_word, rest = defaultdict(list), []
+    for i, e in enumerate(compiled):
+        m = WORD.match(e[5])
+        if m:
+            by_word[m.group(0).lower()].append(i)
+        else:
+            rest.append(i)
+    return by_word, rest
+
+
+def match_mentions(target, item, compiled, blocked_by_field, index=None):
     """Rows (target, field, offset, length, ref, kind, text): every non-overlapping occurrence, longest
     first, outside code spans, math, [[links]] and glossary matches; existing [[id]] links too (kind
-    link). An item does not mention itself."""
+    link). An item does not mention itself. Candidates come from a token lookup (mention_index); the longest
+    name wins an overlap, as when each name was matched in turn."""
     rows = []
     own = item_file(target)
+    by_word, rest = index or mention_index(compiled)
+
+    def usable(i):
+        ref, scope = compiled[i][1], compiled[i][3]
+        if scope is not None and scope != own:
+            return False
+        return not (ref == target or (ref.startswith("file:") and ref[5:] == own and target.startswith("file:")))
     for field, text in item_text_fields(item):
         taken = [(m.start(), m.end()) for m in MASK.finditer(text)] + list(blocked_by_field.get(field, []))
         for m in LINK.finditer(text):
             rows.append((target, field, utf16(text, m.start()), utf16(text, m.end()) - utf16(text, m.start()),
                          m.group(1).strip(), "link", m.group(0)))
-        for rx, ref, kind, scope, _ in compiled:
-            if scope is not None and scope != own:
+        cand = []
+        for w in WORD.finditer(text):
+            for i in by_word.get(w.group(0).lower(), ()):
+                if usable(i):
+                    m = compiled[i][0].match(text, w.start())
+                    if m:
+                        cand.append((i, m.start(), m.end()))
+        for i in rest:
+            if usable(i):
+                cand += [(i, m.start(), m.end()) for m in compiled[i][0].finditer(text)]
+        for i, a, b in sorted(cand):  # entry order is longest first, then left to right
+            if any(a < y and x < b for x, y in taken):
                 continue
-            if ref == target or (ref.startswith("file:") and ref[5:] == own and target.startswith("file:")):
-                continue
-            for m in rx.finditer(text):
-                a, b = m.start(), m.end()
-                if any(a < y and x < b for x, y in taken):
-                    continue
-                taken.append((a, b))
-                rows.append((target, field, utf16(text, a), utf16(text, b) - utf16(text, a), ref, kind, text[a:b]))
+            taken.append((a, b))
+            ref, kind = compiled[i][1], compiled[i][2]
+            rows.append((target, field, utf16(text, a), utf16(text, b) - utf16(text, a), ref, kind, text[a:b]))
     return rows
 
 
@@ -880,9 +910,12 @@ def write_mentions(db, cid, content, knowledge_dir, files, glossary_rows, log=la
     gblock = defaultdict(lambda: defaultdict(list))
     for target, field, tid, off, ln, txt in glossary_rows:
         gblock[target][field].append((off, off + ln))  # UTF-16 offsets; equal to str offsets for BMP text
-    rows = []
+    rows, index = [], mention_index(compiled)
     for kind, target, item in K.items(content) + folder_items(knowledge_dir):
-        rows += match_mentions(target, item, compiled, gblock.get(target, {}))
+        gen = ((item.get(K.PROV) or {}).get("generated_by") or {}).get("model") or ""
+        if kind == "region" and (item.get("kind") == "auto" or str(gen).startswith("lantern")):
+            continue  # Lantern's own generated text links nothing
+        rows += match_mentions(target, item, compiled, gblock.get(target, {}), index)
     db.executemany("INSERT INTO mentions VALUES (?,?,?,?,?,?,?)", rows)
     db.executemany("INSERT INTO mention_ambiguous VALUES (?,?)", ambiguous)
     log(f"mentions: {len(rows)} in the text, {len(ambiguous)} ambiguous names left as text")

@@ -95,7 +95,8 @@ def _result(check, gates=None, numbers=None, inputs=None, extra=None):
     out = {"check": check, "thresholds": THRESHOLDS, "code_sha256": code_hash(), "inputs": inputs or {}}
     if gates is not None:
         out["gates"] = {g["gate"]: g for g in gates}
-        out["pass"] = all(g["pass"] for g in gates)
+        out["pass"] = all(g["pass"] for g in gates if g["pass"] is not None)  # a gate not run (pass None) is listed
+        out["not_run"] = sorted(g["gate"] for g in gates if g["pass"] is None)
     if numbers is not None:
         out["numbers"] = numbers
     out.update(extra or {})
@@ -397,6 +398,54 @@ def _cohesion_exempt(ctx, t, c):
     return None
 
 
+SCRUB_RULE = ("indexed paths, their folders and module names are replaced by <path> or <module> only as whole path "
+              "tokens, case-sensitive: not after a letter, digit, _, /, . or -, and not before a letter, digit, _ or -; "
+              "a bare name without / or . only where a path starts with it (db/...) or quoted; a path with / or . "
+              "also in its include-guard form (upper case, / and . as _); never inside a word or a plain English word")
+
+
+def _token_re(x):
+    """SCRUB_RULE as a pattern: a name with / or . as a whole token; a bare name (db, table) only where it is
+    part of a path (followed by /) or quoted, since as a plain word it is English, not a path."""
+    e = re.escape(x)
+    if re.search(r"[/.]", x):
+        return re.compile(r"(?<![\w/.\-])" + e + r"(?![\w\-])")
+    return re.compile(r"(?<![\w/.\-])" + e + r"(?=/)|(?<=[`'\"])" + e + r"(?=[`'\"])")
+
+
+def _roundtrip_evidence(ctx):
+    """Per file what the goldfish sees: its declarations (those the index files under it, and prototypes declared
+    there of symbols defined elsewhere) with their comments, and its test case names. {path: {...}} only for
+    files with a leading comment, a declaration or a test case."""
+    ix = ctx.ix
+    out = {}
+    protos = {}
+    for sid, fid, line in ix.db.execute("SELECT symbol_id, file_id, start_line FROM occurrences "
+                                        "WHERE role='declaration' AND commit_id=?", (ix.cid,)):
+        s = ix.symbols.get(sid)
+        if s is None or s["file_id"] == fid or ix.files.get(fid) is None or not (is_function(s) or s["kind"] == "variable"):
+            continue  # prototypes and extern declarations; a forward class declaration says nothing
+        protos.setdefault(ix.files[fid]["path"], {}).setdefault(sid, line)
+    cases = {}
+    for c in _cases(ctx):
+        cases.setdefault(c["path"], []).append(c["name"])
+    for p in ctx.inv:
+        f = ix.file_by_path.get(p) or {}
+        guard = comments.include_guard(f.get("text"), p)
+        decl = [{"kind": d["kind"], "name": d["name"], "signature": d.get("signature"), "doc": d.get("doc")}
+                for d in sorted(ctx.decls.get(p, []), key=lambda d: (d["line"], d["name"])) if d["name"] != guard]
+        lines = (f.get("text") or "").split("\n")
+        for sid, line in sorted(protos.get(p, {}).items(), key=lambda kv: (kv[1], kv[0])):
+            s = ix.symbols[sid]
+            ev = comments.evidence(lines, comments.declaration_start(lines, line, p), p)
+            decl.append({"kind": s["kind"], "name": s["qualified_name"], "signature": s["signature"],
+                         "doc": ev["text"], "declared_here": True})
+        tc = sorted(cases.get(p, []))
+        if decl or tc or ctx.inv[p].get("leading_comment"):
+            out[p] = {"declarations": decl, "test_cases": tc, "guard": guard}
+    return out
+
+
 def roundtrip_sample(package, knowledge, seed, out):
     """Writes <out>/goldfish.json (the groups and the anonymous files) and <out>/key.json (the answers)."""
     ctx = _ctx(package, knowledge)
@@ -406,6 +455,10 @@ def roundtrip_sample(package, knowledge, seed, out):
         for p in t.files[g]:
             assign.setdefault(p, []).append(g)
     one = sorted(p for p, gs in assign.items() if len(gs) == 1)
+    evid = _roundtrip_evidence(ctx)
+    no_evidence = [{"path": p, "why": "no leading comment, no declarations or prototypes, no test case names"}
+                   for p in one if not evid.get(p)]
+    one = [p for p in one if evid.get(p)]
     rng = random.Random(seed)
     n = min(THRESHOLDS["roundtrip"]["sample"], len(one))
     sample = rng.sample(one, n)
@@ -419,39 +472,43 @@ def roundtrip_sample(package, knowledge, seed, out):
     hide = sorted(set(ctx.inv) | {d for p in ctx.inv for d in _parents(p)}, key=lambda x: (-len(x), x))
     mods = sorted({(i.get("module") or "") for i in ctx.inv.values()} - {"", "(none)"}, key=lambda x: (-len(x), x))
 
-    hide_re = [re.compile(re.escape(x), re.I) for x in hide]
-    hide_re += [re.compile(re.escape(re.sub(r"[/.]", "_", x)), re.I) for x in hide if re.search(r"[/.]", x)]
+    hide_re = [(x, _token_re(x)) for x in hide + [m for m in mods if m not in hide]]
+    hide_re += [(x, re.compile(r"(?<![A-Za-z0-9])" + re.escape(re.sub(r"[/.]", "_", x).upper()) + r"(?![A-Za-z0-9])"))
+                for x in hide if re.search(r"[/.]", x)]  # as in include guards: DB_BUILDER_H
 
-    def scrub(s):
+    def scrub(s, seen):
+        """SCRUB_RULE; what was replaced goes into seen."""
         if not s:
             return s
-        for x in hide_re:  # paths as written and with / and . turned into _ (as in include guards)
-            s = x.sub("<path>", s)
-        for m in mods:
-            if len(m) > 3:
-                s = re.sub(r"(?<![\w])" + re.escape(m) + r"(?![\w])", "<module>", s)
+        for x, rx in hide_re:
+            s, n = rx.subn("<module>" if x in mods and x not in hide else "<path>", s)
+            if n:
+                seen.add(x)
         return s
     files, key = [], {}
     for i, p in enumerate(sample, 1):
         fid = f"F{i:03d}"
-        guard = comments.include_guard((ctx.ix.file_by_path.get(p) or {}).get("text"), p)
-        decl = [{"kind": d["kind"], "name": d["name"], "signature": d.get("signature"), "doc": scrub(d.get("doc"))}
-                for d in sorted(ctx.decls.get(p, []), key=lambda d: (d["line"], d["name"])) if d["name"] != guard]
+        seen = set()
+        e = evid[p]
+        decl = [dict(d, doc=scrub(d.get("doc"), seen)) for d in e["declarations"]]
         files.append({"id": fid, "language": ctx.inv[p].get("language"),
-                      "leading_comment": scrub(ctx.inv[p].get("leading_comment")), "declarations": decl})
+                      "leading_comment": scrub(ctx.inv[p].get("leading_comment"), seen), "declarations": decl,
+                      "test_cases": [scrub(c, seen) for c in e["test_cases"]]})
         g = assign[p][0]
         key[fid] = {"path": p, "group": g, "folder_matches_group": folder_of(p) == main_folder.get(g),
-                    "left_out": {"include_guard": guard} if guard else {}}
+                    "left_out": {"include_guard": e["guard"]} if e["guard"] else {}, "scrubbed": sorted(seen)}
     groups = [{"id": g, "title": t.cons[g].get("title"), "plain": t.cons[g].get("plain"),
                "under": [t.cons[x].get("title") for x in t.chain(g)[:-1]]} for g in t.leaves]
     os.makedirs(out, exist_ok=True)
     write_json(os.path.join(out, "goldfish.json"), {
         "task": "Assign each file to the one group whose description fits it best. Answer with JSON "
                 "{file id: group id} for every file.", "groups": groups, "files": files})
-    write_json(os.path.join(out, "key.json"), {"seed": seed, "files": key})
+    write_json(os.path.join(out, "key.json"), {"seed": seed, "scrub_rule": SCRUB_RULE, "files": key,
+                                                "left_out_no_evidence": no_evidence})
     return _result("roundtrip-sample", numbers={"files": n, "groups": len(groups), "seed": seed, "off_folder": sum(
-        1 for v in key.values() if not v["folder_matches_group"])}, extra={
-        "pass": True, "goldfish": os.path.join(out, "goldfish.json"), "key": os.path.join(out, "key.json")})
+        1 for v in key.values() if not v["folder_matches_group"]), "left_out_no_evidence": len(no_evidence)}, extra={
+        "pass": True, "goldfish": os.path.join(out, "goldfish.json"), "key": os.path.join(out, "key.json"),
+        "left_out_no_evidence": no_evidence})
 
 
 def roundtrip_score(key, answers):
@@ -659,7 +716,7 @@ def crosscheck(package, knowledge, sections=None, added_edges=None, findings=Non
                 if not r.get("no_code") and f"{r['doc']}#{r['anchor']}" not in cited_docs]
         gates.append(_gate("document coverage", len(need), miss, fnd, {"sections": len(rows), "need_citation": len(need)}))
     else:
-        gates.append({"gate": "document coverage", "pass": False, "items": 0, "misses": [], "recorded": [],
+        gates.append({"gate": "document coverage", "pass": None, "items": 0, "misses": [], "recorded": [],
                       "findings_allowed": 0, "numbers": {}, "not_run": "give --sections: the section table of step 4b "
                       "as JSON rows {doc, anchor, kind, no_code}"})
     gates.append(_math_gate(ctx, names, fnd))
@@ -787,7 +844,8 @@ def _evidence(ix, sid, path):
     if "_lines" not in f:
         f["_lines"] = (f.get("text") or "").split("\n")
     s = ix.symbols[sid]
-    return comments.evidence(f["_lines"], s["name_line"] or s["start_line"] or 0, path)
+    first = min([x for x in (s["start_line"], s["name_line"]) if x] or [0])  # the declaration's first line
+    return comments.evidence(f["_lines"], first, path)
 
 
 def _doc_form(ix, sid, path):
@@ -902,11 +960,15 @@ def audit_sample(package, knowledge, seed, verified=None):
         given = [str(r.get("key") if isinstance(r, dict) else r) for r in v]
         ver = {_note_id(ctx, k) for k in given}
     notes = _written_notes(ctx, ver)
-    if verified and not any(r["verified"] for r in notes):
-        raise SystemExit(f"lantern checks audit-sample: none of the {len(ver)} entries of --verified {verified} names a "
-                         f"written note (first: {sorted(given)[:3]}). Use the ids of 'lantern checks' (file:<path>, "
-                         "symbol:<qualified name>@<path>, region:<path>:<a>-<b>) or the keys of the knowledge files "
-                         "(a file path, a symbol key such as ns::Class::method or ns::f@path)")
+    if verified:
+        known = {r["id"] for r in notes}
+        bad = sorted(k for k in given if _note_id(ctx, k) not in known)
+        if bad:
+            raise SystemExit(f"lantern checks audit-sample: {len(bad)} of the {len(given)} entries of --verified {verified} "
+                             f"name no written note: {', '.join(bad[:20])}{' ...' if len(bad) > 20 else ''}. Use the ids "
+                             "of 'lantern checks' (file:<path>, symbol:<qualified name>@<path>, region:<path>:<a>-<b>) or "
+                             "the keys of the knowledge files (a file path, a symbol key such as ns::Class::method or "
+                             "ns::f@path); a generated region is not a written note")
     rng = random.Random(seed)
     n = min(len(notes), max(A["min"], math.ceil(A["share"] * len(notes))))
     sample = sorted(rng.sample(notes, n), key=lambda r: r["id"])
@@ -921,14 +983,30 @@ def audit_sample(package, knowledge, seed, verified=None):
                    extra={"pass": True, "sample": sample, "two_sided": two})
 
 
-def audit_score(verdicts, claims=None):
-    """verdicts: {note id: "correct" | "error"}; claims: {path: [{"claim": text, "stated": bool}]}."""
+def audit_score(verdicts, claims=None, sample=None):
+    """verdicts: {note id: "correct" | "error"}; claims: {path: [{"claim": text, "stated": bool}]}; sample: the
+    audit-sample result. Fails when a sampled id has no verdict, a verdict names an id outside the sample, the
+    sample is below its minimum, or a two-sided file has no claims."""
     A = THRESHOLDS["audit"]
+    if not sample:
+        raise SystemExit("lantern checks audit-score: give --sample, the audit-sample result the verdicts answer")
+    s = _read_any(sample)
+    ids = [r["id"] for r in s.get("sample") or []]
     v = _read_any(verdicts)
-    errors = sorted(k for k, x in v.items() if str(x).lower() not in ("correct", "ok"))
-    rate = len(errors) / len(v) if v else 0.0
-    nums = {"audited": len(v), "errors": len(errors), "error_rate": rate, "omission_rate": None}
-    ok = bool(v) and rate < A["error_max"]
+    unknown = sorted(k for k in v if k not in set(ids))
+    missing = sorted(k for k in ids if k not in v)
+    bad_value = sorted(k for k, x in v.items() if str(x).lower() not in ("correct", "ok", "error"))
+    need = min(A["min"], (s.get("numbers") or {}).get("notes", len(ids)))
+    errors = sorted(k for k, x in v.items() if k in set(ids) and str(x).lower() not in ("correct", "ok"))
+    judged = [k for k in ids if k in v]
+    rate = len(errors) / len(judged) if judged else 0.0
+    nums = {"sampled": len(ids), "audited": len(judged), "minimum": need, "errors": len(errors), "error_rate": rate,
+            "omission_rate": None}
+    problems = ([f"no verdict for sampled id {k}" for k in missing] + [f"verdict for {k}, which is not in the sample"
+                                                                        for k in unknown]
+                + [f"verdict for {k} is neither correct nor error" for k in bad_value]
+                + ([f"{len(judged)} notes audited, fewer than the minimum {need}"] if len(judged) < need else []))
+    ok = bool(judged) and not problems and rate < A["error_max"]
     if claims:
         rows = [x for r in _read_any(claims).values() for x in r]
         missed = sum(1 for x in rows if not x.get("stated"))
@@ -936,7 +1014,13 @@ def audit_score(verdicts, claims=None):
         ok = ok and bool(rows) and nums["omission_rate"] < A["omission_max"]
     else:
         ok = False
-    return _result("audit-score", numbers=nums, extra={"pass": ok, "errors": errors,
+    if claims:
+        two = {r["path"] for r in s.get("two_sided") or []}
+        cl = _read_any(claims)
+        problems += [f"two-sided file {p} has no claims" for p in sorted(two - set(cl))]
+        problems += [f"claims for {p}, which is not a two-sided file of the sample" for p in sorted(set(cl) - two)]
+        ok = ok and not problems
+    return _result("audit-score", numbers=nums, extra={"pass": ok, "errors": errors, "problems": problems,
                                                        "not_run": None if claims else "give --claims for the omission rate"})
 
 
@@ -984,12 +1068,16 @@ def questions(package, seed, inputs=None, count=None):
             sid = _enclosing(ix, r["path"], int(r["line"]))
             by_key.setdefault(r["key"], set()).add(ctx.shown(ix.symbols[sid], r["path"]) if sid is not None else r["path"])
         pools["input"] = [(f"Which function reads the input key {k}?", sorted(a)) for k, a in sorted(by_key.items())]
-    tested = {}
+    tested, virt = {}, {}
     for c in _cases(ctx):
-        for fn in (c.get("calls") or []) + (c.get("calls_virtual") or []):  # direct, or through a virtual call
+        for fn in c.get("calls") or []:  # the answer key: direct calls only
             if any((ctx.inv.get(p) or {}).get("class") == "code" for p in ctx.sym_file.get(fn, ())):
                 tested.setdefault(fn, set()).add(c["name"])
-    pools["test"] = [(f"Which test case checks {fn}?", sorted(a)) for fn, a in sorted(tested.items())]
+        for fn in c.get("calls_virtual") or []:  # evidence only: a virtual call may run another override
+            virt.setdefault(fn, set()).add(c["name"])
+    pools["test"] = [(f"Which test case checks {fn}?", sorted(a),
+                      {"through_virtual_calls_not_accepted": sorted(virt[fn] - a)} if virt.get(fn, set()) - a else None)
+                     for fn, a in sorted(tested.items())]
     named = {}
     for p, ms in ctx.mentions.items():
         for m in ms:
@@ -1014,8 +1102,9 @@ def questions(package, seed, inputs=None, count=None):
     while len(qs) < count and any(pools.values()):
         for k in QUESTION_KINDS:
             if pools[k] and len(qs) < count:
-                q, a = pools[k].pop()
-                qs.append({"id": f"Q{len(qs) + 1:02d}", "kind": k, "question": q, "answers": a})
+                q, a, *ev = pools[k].pop()
+                qs.append({"id": f"Q{len(qs) + 1:02d}", "kind": k, "question": q, "answers": a,
+                           **({"evidence": ev[0]} if ev and ev[0] else {})})
     return _result("questions", numbers={"questions": len(qs), "by_kind": _count(q["kind"] for q in qs), "seed": seed,
                                          "kinds_without_source": sorted(k for k in QUESTION_KINDS
                                                                         if not any(q["kind"] == k for q in qs))},
@@ -1116,7 +1205,7 @@ def main(package, name, a):
         "coverage": lambda: coverage(pk, a.knowledge, a.only, a.findings),
         "crosscheck": lambda: crosscheck(pk, a.knowledge, a.sections, a.added_edges, a.findings),
         "audit-sample": lambda: audit_sample(pk, a.knowledge, a.seed, a.verified),
-        "audit-score": lambda: audit_score(a.verdicts, a.claims),
+        "audit-score": lambda: audit_score(a.verdicts, a.claims, getattr(a, "sample", None)),
         "questions": lambda: questions(pk, a.seed, a.inputs),
         "questions-score": lambda: questions_score(a.questions, a.answers, package),
     }
