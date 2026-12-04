@@ -448,15 +448,21 @@
   var VOPTS = [
     { g: "Appearance", id: "names", label: "Names in text", choices: [["dot", "link with dot"], ["outline", "outlined"]], dflt: "dot" },
     { g: "Appearance", id: "colorBy", label: "Colour by", choices: [["position", "position"], ["layer", "layer"]], dflt: "position", when: function () { return HAS_LAYERS; } },
-    { g: "Code", id: "rawhl", label: "Syntax colours in the raw view", choices: ONOFF,
+    { g: "Diagrams", id: "margins", label: "White space around a diagram", choices: [["on", "roomy"], ["off", "tight"]], dflt: "on" },
+    { g: "Code", id: "rawhl", label: "Syntax colours in the raw view", choices: ONOFF, dflt: "on",
       get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
-    { g: "Code", id: "imlabels", label: "Equation labels", choices: ONOFF,
+    { g: "Code", id: "imlabels", label: "Equation labels", choices: ONOFF, dflt: "off",
       get: function () { return SET.imlabels ? "on" : "off"; }, set: function (v) { setLabels(v === "on"); } },
-    { g: "Layout", id: "layout", label: "Layout", choices: [["panes", "Panes"], ["canvas", "Canvas"]],
+    { g: "Layout", id: "layout", label: "Layout", choices: [["panes", "Panes"], ["canvas", "Canvas"]], dflt: "panes",
       get: function () { return isCanvas() ? "canvas" : "panes"; }, set: function (v) { setLayout(v); } },
-    { g: "Layout", id: "panel", label: "Right pane", choices: [["on", "open"], ["off", "closed"]], when: function () { return !isCanvas(); },
+    { g: "Layout", id: "panel", label: "Right pane", choices: [["on", "open"], ["off", "closed"]], dflt: "on", when: function () { return !isCanvas(); },
       get: function () { return SET.panel === false ? "off" : "on"; }, set: function (v) { if ((v === "on") !== (SET.panel !== false)) togglePanel(); } }
   ];
+  // the white space a diagram's fit leaves on each side: 6 percent of the view, at least 24 px
+  function fitMargins(w, h) {
+    if (vopt("margins") === "off") return { x: 12, y: 12 };
+    return { x: Math.max(24, 0.06 * w), y: Math.max(24, 0.06 * h) };
+  }
   function vopt(id) {
     var o = VOPTS.filter(function (x) { return x.id === id; })[0];
     if (o && o.get) return o.get();
@@ -478,7 +484,41 @@
         o.choices.map(function (c) {
           return '<button type="button" data-vopt="' + esc(o.id) + '" data-v="' + esc(c[0]) + '" aria-pressed="' + (vopt(o.id) === c[0]) + '">' + esc(c[1]) + "</button>";
         }).join("") + "</span></div>";
-    }).join("");
+    }).join("") + '<div class="voreset">' + (VUNDO ? '<span class="vodone">Settings reset. <button type="button" data-vreset="undo">Undo</button></span>' :
+      '<button type="button" data-vreset="1">Reset to defaults</button>') + "</div>";
+  }
+  // every setting back to its default; the reader's own data (the interaction log) stays
+  var VUNDO = null, VUNDO_T = null;
+  function voptValues() { var o = {}; VOPTS.forEach(function (x) { o[x.id] = vopt(x.id); }); return o; }
+  function voptApply(vals) {
+    VOPTS.forEach(function (o) {
+      var v = vals[o.id];
+      if (o.set) { if (o.get() !== v) o.set(v); } else if (v === o.dflt) delete SET[o.id]; else SET[o.id] = v;
+    });
+    savePrefs();
+    HUE_MEMO = {};
+    applyVopts();
+    buildOutline();
+    render();
+    if (LK.open) lkRender();
+  }
+  function voptReset(undo) {
+    if (undo) {
+      if (!VUNDO) return;
+      var back = VUNDO;
+      VUNDO = null;
+      voptApply(back);
+      logEv("option", "reset-undo");
+    } else {
+      VUNDO = voptValues();
+      var d = {};
+      VOPTS.forEach(function (o) { d[o.id] = o.dflt; });
+      voptApply(d);
+      logEv("option", "reset");
+      if (VUNDO_T) clearTimeout(VUNDO_T);
+      VUNDO_T = setTimeout(function () { VUNDO = null; if (!$("vopt").hidden) $("vopt").innerHTML = voptHtml(); }, 6000);
+    }
+    $("vopt").innerHTML = voptHtml();
   }
   function voptToggle(on) {
     var m = $("vopt"), b = $("vopt-btn");
@@ -1723,7 +1763,8 @@
     var vb = String(svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
     var W = vb[2] * 4 / 3, H = vb[3] * 4 / 3; // Graphviz points to CSS pixels
     if (!(W > 0 && H > 0)) return;
-    var aw = Math.max((d.clientWidth || 0) - 24, 200), ah = Math.max((d.clientHeight || 0) - 24, 160);
+    var fm = fitMargins(d.clientWidth || 0, d.clientHeight || 0);
+    var aw = Math.max((d.clientWidth || 0) - 2 * fm.x, 200), ah = Math.max((d.clientHeight || 0) - 2 * fm.y, 160);
     // fit the pane, width and height; scroll only after the reader zooms in
     var b = Math.max(0.3, Math.min(1.15, aw / W, ah / H));
     DG = { d: d, z: z, svg: svg, lab: lab, W: W, H: H, base: b, nodes: [], view: view, fitS: 1 };
@@ -1731,6 +1772,7 @@
     svg.removeAttribute("height");
     z.style.width = Math.ceil(W * b) + "px";
     z.style.height = Math.ceil(H * b) + "px";
+    d.style.paddingTop = d.style.paddingBottom = Math.round(fm.y) + "px";
     sizeSvg();
     d.classList.add("htmltext");
     // the labels are laid out again from scratch on every call (a resize, a pane toggle): the old
@@ -2336,8 +2378,8 @@
   }
   // the whole level, centred in the free part of the stage, never larger than CV_KCAP px per point
   function cvFitVB() {
-    var a = cvAvail(), pad = 40;
-    var k = Math.max(0.05, Math.min((a.w - 2 * pad) / CV.g.w, (a.h - 2 * pad) / CV.g.h, CV_KCAP));
+    var a = cvAvail(), m = fitMargins(a.w, a.h);
+    var k = Math.max(0.05, Math.min((a.w - 2 * m.x) / CV.g.w, (a.h - 2 * m.y) / CV.g.h, CV_KCAP));
     var cx = CV.g.x + CV.g.w / 2, cy = CV.g.y + CV.g.h / 2;
     return { x: cx - a.w / 2 / k, y: cy - a.h / 2 / k, w: a.W / k, h: a.H / k };
   }
@@ -3393,6 +3435,8 @@
       }
       var cb = t.closest("[data-colorby]");
       if (cb) { e.preventDefault(); voptSet("colorBy", cb.getAttribute("data-colorby")); if (!isCanvas() && $("panel").querySelector(".seg")) $("panel").innerHTML = helpPanel(); return; }
+      var vr = t.closest("[data-vreset]");
+      if (vr) { e.preventDefault(); e.stopPropagation(); voptReset(vr.getAttribute("data-vreset") === "undo"); return; }
       var vo = t.closest("[data-vopt]");
       if (vo) { e.preventDefault(); voptSet(vo.getAttribute("data-vopt"), vo.getAttribute("data-v")); return; }
       if (t.closest("#vopt-btn")) { e.preventDefault(); voptToggle(); return; }

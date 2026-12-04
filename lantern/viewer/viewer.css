@@ -140,7 +140,7 @@ p.where { line-height: 1.8; }
 .diagram { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: var(--sp3); overflow: auto; }
 #view.dmode { display: flex; flex-direction: column; }
 #view.dmode > * { flex: none; }
-#view.dmode > .diagram { flex: 1 1 0; min-height: 280px; display: flex; align-items: center; }
+#view.dmode > .diagram { flex: 1 1 0; min-height: 280px; display: flex; align-items: center; align-items: safe center; }
 #view.dmode > .diagram.zoomed { display: block; }
 .zoomer { position: relative; margin: 0 auto; }
 .diagram svg { display: block; overflow: visible; }
@@ -528,3 +528,7 @@ body.vo-names-outline a.mx.mb { border: 1px solid color-mix(in srgb, var(--hb) 5
 #top #vopt .seg button { background: var(--surface); color: var(--text-2); border: 0; border-radius: 0; padding: 3px 10px; }
 #top #vopt .seg button + button { border-left: 1px solid var(--line); }
 #top #vopt .seg button[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+#vopt .voreset { border-top: 1px solid var(--line-2); margin-top: 10px; padding-top: 10px; display: flex; justify-content: flex-end; font-size: var(--fs-body); }
+#top #vopt .voreset button { background: var(--surface); color: var(--text-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 3px 10px; }
+#top #vopt .voreset .vodone button { color: var(--accent); border-color: var(--accent); margin-left: 6px; }
+#vopt .seg button { white-space: nowrap; }
