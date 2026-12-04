@@ -20,7 +20,7 @@ checks that this Lantern provides the items below (`lantern --help`, the README)
 | Needed | For | Status today |
 | --- | --- | --- |
 | `lantern index` with the libclang backend | the index database | present |
-| `lantern prepare` (section 7, phase 1) | the input package | missing |
+| `lantern prepare` (section 7, phase 1) | the input package | present, without `checks/` |
 | `lantern packs`, with `--pilot --pack-tokens N` (section 7, phase 2) | context packs, later digests | missing |
 | `checks/` in the package: the step 6 gates, the step 13 checks, the step 14 audit sampler, the step 15 question generator | grading by fixed rules | missing |
 | the citation kinds of section 9 in `lantern check` and `build-db`, resolving names the same way in both | steps 10 to 13 | missing (`check` rejects every new kind today, and `check` and `build` resolve names differently) |
@@ -251,7 +251,7 @@ Rules for every goldfish:
 
 Everything that can be produced without judgement is produced by Lantern, in two phases.
 
-**Phase 1, at step 1** (missing in Lantern today; section 1):
+**Phase 1, at step 1** (present in Lantern, except `checks/`; section 1):
 
     lantern prepare <repo> --config docs/lantern/lantern.toml --out <package> [--since <package>]
 

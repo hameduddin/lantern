@@ -1,4 +1,4 @@
-"""Command line: lantern index | build-db | build | reanchor | check | fill-regions | serve | info."""
+"""Command line: lantern index | prepare | build-db | build | reanchor | check | fill-regions | serve | info."""
 
 import argparse
 import os
@@ -16,6 +16,13 @@ def main(argv=None):
     p.add_argument("--config", help="lantern.toml to use instead of <repo>/lantern.toml")
     p.add_argument("--jobs", type=int, default=0, help="parallel parse workers (default: cpu count)")
     p.add_argument("--indexer", choices=["auto", "scip-clang", "libclang"], help="override index.indexer")
+
+    p = sub.add_parser("prepare", help="write the knowledge agent's input package (index, skeleton, docs, history, ...)")
+    p.add_argument("repo", help="repository root")
+    p.add_argument("--config", help="lantern.toml to use instead of <repo>/lantern.toml")
+    p.add_argument("--out", required=True, help="package directory to write")
+    p.add_argument("--since", help="an earlier package: list what is stale and the steps to rerun")
+    p.add_argument("--index", help="index database to reuse when it holds HEAD with the files as they are now")
 
     p = sub.add_parser("serve", help="serve the web page for an index")
     p.add_argument("--db", required=True)
@@ -76,6 +83,14 @@ def main(argv=None):
 
         overrides = {k: v for k, v in (("jobs", a.jobs), ("indexer", a.indexer)) if v}
         run_index(a.repo, a.compdb, a.db, a.config, log=lambda m: print(m, flush=True), overrides=overrides)
+        return 0
+    if a.cmd == "prepare":
+        from lantern.prepare import prepare
+
+        for path in (a.since, a.index):
+            if path and not os.path.exists(path):
+                sys.exit(f"no such file or directory: {path}")
+        prepare(a.repo, a.out, config_path=a.config, since=a.since, index=a.index, log=lambda m: print(m, flush=True))
         return 0
     if a.cmd == "serve":
         from lantern.server import serve

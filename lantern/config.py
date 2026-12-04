@@ -54,6 +54,8 @@ class Config:
     log_calls: list = field(default_factory=list)  # regex alternatives for logging calls (boilerplate)
     # [math]: the LaTeX conventions of the project's math notes
     math: dict = field(default_factory=dict)  # file_macro, map_macro, code_macro, skip_files, prefer_paths
+    # [prepare]: settings of lantern prepare (defaults in lantern/prepare/util.py DEFAULTS)
+    prepare: dict = field(default_factory=dict)
     source: str = ""  # file the config came from
 
     def extensions(self):
@@ -124,7 +126,7 @@ def load_config(repo, config_path=None, compdb=None):
 
 
 def apply(cfg, data):
-    known = {"project", "index", "paths", "modules", "plugin", "conventions", "math"}
+    known = {"project", "index", "paths", "modules", "plugin", "conventions", "math", "prepare"}
     unknown = set(data) - known
     if unknown:
         raise SystemExit(f"lantern.toml: unknown sections {sorted(unknown)}")
@@ -154,6 +156,7 @@ def apply(cfg, data):
     cfg.check_calls = list(conv.get("check_calls", []))
     cfg.log_calls = list(conv.get("log_calls", []))
     cfg.math = dict(data.get("math", {}))
+    cfg.prepare = dict(data.get("prepare", {}))
     plug = data.get("plugin", {})
     cfg.plugin = plug.get("module", "")
     cfg.plugin_options = {k: v for k, v in plug.items() if k != "module"}

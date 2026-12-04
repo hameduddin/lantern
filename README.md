@@ -38,6 +38,7 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
 ## Commands
 
     lantern index    <repo> --db <name.index.sqlite> [--compdb <compile_commands.json>] [--config lantern.toml] [--jobs N]
+    lantern prepare  <repo> --out <package> [--config lantern.toml] [--since <package>] [--index <name.index.sqlite>]
     lantern build-db --index <name.index.sqlite> --knowledge <repo>/docs/lantern --math <repo>/docs/math
                      --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
     lantern build    --db <name.lantern.sqlite> --out <page.html> [--cache <dir>] [--dot <path>] [--texbin <dir>]
@@ -349,6 +350,34 @@ end up between partition children go to the following child, so sections still t
 function. File and symbol notes (symbols need `--index`) get their hash refreshed when only comment
 lines were added. What cannot be re-attached is listed and left unchanged.
 
+## Input package (lantern prepare)
+
+`lantern prepare` writes the input package of the knowledge agent (phase 1 of section 7 of
+docs/knowledge-agent-instructions.md): everything that can be produced without judgement, from the
+index, git and the repository's files. The repository is only read.
+
+    bin/lantern prepare ~/Developer/myproject --config ~/Developer/myproject/docs/lantern/lantern.toml --out pkg
+    bin/lantern prepare ~/Developer/myproject --out pkg2 --since pkg      # what changed since pkg
+
+| Part | Contents |
+| --- | --- |
+| `MANIFEST.json` | per part: what it is, the steps that read it, input hashes, output hashes (sha256 per file); the commit, files differing from it, whether the clone is shallow; tool versions; timings; `later` lists `checks/` and `packs/` (not built yet); with `--since`, the parts changed, the stale items and the steps to rerun |
+| `index.sqlite`, `index.log` | the index database and the full log of the run (every warning). `--index <db>` reuses a database that holds HEAD with the files as they are now; `--since` reuses the old package's when files, config and compile commands are unchanged |
+| `skeleton/` | `inventory.json` (per file: language, lines, module, folder, class code/test/generated, sha256, symbol counts, build targets, first sentence of the leading comment), `declarations.jsonl`, `deps.json` (module and folder edges by kind, strongly connected components, include cycles between files), `entry_points.json` and `runpaths/` (call tree in call-site order from each `main`, configured entry point and Python main block; repeated subtrees and large subtrees marked), `types_crossing.json`, `missing_edges.jsonl` (functions used as values, callables stored in fields, registration calls), `long_functions.txt` (statement outlines) |
+| `build/build.json` | from the build tree (the compile commands' directory or `[prepare] build_dir`): CMake File API targets with sources, dependencies and artifacts (when a reply exists; otherwise the status says how to get one), CTest tests with labels and their targets, generated headers with their templates, indexed sources without a compile command |
+| `docs/` | `documents.json` (kind, dates, authority), `sections.jsonl` (anchor, title, level, lines, date by git blame), `mentions.jsonl` (every file path and code name a document mentions, by line and section), `paths.json` and `names.json` (each with whether and how it resolves: file, folder, suffix, qualified name, name, external, label, or not), `labels.jsonl` (LaTeX labels; equations with their text and row), `symbol_tables.jsonl` (the `[math] anchors_file`), `code_tags.jsonl` (code comment lines that name a label), `records.json` (id, title, date, status, files and symbols named) |
+| `history/` | `commits.jsonl` (hash, date, subject, body, merge and mass flags), `files.json` (per file: commits without mass commits, the records and documents naming it), `summary.json` |
+| `tests/` | `cases.jsonl` (name, tags, lines, functions called, files reached, reference files named), `summary.json` |
+| `evidence/` | `hubs.json`, `file_graph.jsonl` (weighted, hubs and tests removed, coupling added), `clusters.json` (Louvain, with module and folder agreement, coupling and tests inside, modules split across clusters), `coupling.jsonl`, `cocoverage.jsonl`, `centrality_functions.jsonl` and `centrality_files.json` (PageRank, fan-in and fan-out, reachability from production entry points; code ranks before generated and test code) |
+| `digest/digest.md` | ranked summary capped at `[prepare] digest_tokens`, each section naming its data |
+| `stats.json`, `estimate.json` | project statistics; items and estimated tokens per step |
+
+Every file except MANIFEST.json is deterministic: the same inputs give byte-identical outputs (keys
+sorted, no times). index.sqlite holds the time it was made; MANIFEST.json gives a content hash for it.
+Records are found without configuration when three or more documents of one folder carry distinct ids at
+the start of their file names (`0007-use-x.md`); `[prepare] records` names them otherwise. Rename
+history is not followed. A build tree is only read, never configured.
+
 ## Configuration: lantern.toml
 
 Read from `--config`, else `<repo>/lantern.toml`, else `<repo>/docs/lantern/lantern.toml`, else defaults. Every key is optional.
@@ -394,6 +423,33 @@ Read from `--config`, else `<repo>/lantern.toml`, else `<repo>/docs/lantern/lant
     anchors_file = "anchors.tsv"            # label, symbols, file, note per line
     skip_files = ["macros.tex"]             # .tex files that hold no notes
     prefer_paths = []                       # when a file section's path matches several files, these first
+
+    [prepare]                               # lantern prepare (defaults in lantern/prepare/util.py DEFAULTS)
+    documents = ["*.md", "*.rst", "*.tex", "*.txt", "README", ...]  # files read as documents
+    documents_exclude = ["CMakeLists.txt", "LICENSE*", ...]
+    authority = []                          # document globs in order of authority, first is highest
+    records = []                            # record globs (decisions, reviews); empty: found by file name ids
+    record_pattern = "^(\\d{3,})[-_ .]"       # the id at the start of a record's file name
+    code_macros = ["texttt", "lstinline"]   # LaTeX macros whose arguments are code (with [math] code_macro)
+    external_prefixes = ["std::"]           # names of other libraries: reported as external, not as drift
+    section_dates = true                    # date sections by git blame
+    mass_commit_files = 20                  # a mass commit touches more than max(this,
+    mass_commit_fraction = 0.1              #   this fraction of the tracked files)
+    tests = ["test/**", "tests/**", "*_test.*", "test_*.*", ...]     # test files
+    test_macros = ["TEST_CASE", "TEST", "TEST_F", "BOOST_AUTO_TEST_CASE", ...]  # where a C/C++ case starts
+    entry_points = []                       # qualified names of extra entry points (framework callbacks)
+    runpath_depth = 4                       # call tree depth from each entry point
+    long_function_lines = 80                # functions at least this long get an outline
+    registration_calls = ["register\\w*", "\\w*SetFunction", "connect", ...]  # callbacks registered (regex)
+    edge_weights = { calls = 1.0, includes = 0.5, uses = 0.25, coupling = 0.5 }
+    hubs = []                               # files always treated as utility hubs
+    not_hubs = []                           # files never treated as hubs
+    hub_fan_in_fraction = 0.25              # a hub is used by this fraction of the non-test files,
+    hub_min_fan_in = 6                      #   by at least this many,
+    hub_max_fan_out = 3                     #   and uses at most this many
+    coupling_min = 2                        # shared commits for a coupled pair
+    build_dir = ""                          # CMake build tree; default: the directory of the compile commands
+    digest_tokens = 20000                   # cap of digest/digest.md (tokens = characters / 4)
 
 Nothing about a particular project is built into Lantern. Defaults cover common forms (well-known
 libraries such as MPI or PETSc, generic check and log calls); a namespace that holds at least half of

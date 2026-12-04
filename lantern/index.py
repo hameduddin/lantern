@@ -51,7 +51,9 @@ def collect_files(repo, cfg):
     return sorted(p for p in set(paths) if cfg.wanted(p) and os.path.isfile(os.path.join(repo, p)))
 
 
-def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log=print, overrides=None):
+def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log=print, overrides=None,
+              max_warnings=20):
+    """Index repo into db_path. max_warnings: how many backend warnings to log (None: all)."""
     repo = os.path.realpath(repo)
     cfg = load_config(repo, config_path, compdb)
     for k, v in (overrides or {}).items():
@@ -73,10 +75,11 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
         data = py if data is None else merge(data, py)
     if data is None:
         data = IndexData(indexer="none")
-    for w in data.warnings[:20]:
+    shown = data.warnings if max_warnings is None else data.warnings[:max_warnings]
+    for w in shown:
         log("warning: " + w)
-    if len(data.warnings) > 20:
-        log(f"... {len(data.warnings) - 20} more warnings")
+    if len(data.warnings) > len(shown):
+        log(f"... {len(data.warnings) - len(shown)} more warnings")
 
     head = (git(repo, "rev-parse", "HEAD") or "").strip()
     branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None

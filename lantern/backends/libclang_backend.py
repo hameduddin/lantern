@@ -101,13 +101,17 @@ def run(repo, cfg, files, log):
         for fut in as_completed(futs):
             done += 1
             res = fut.result()
-            results.append(res)
             rel = _rel(futs[fut], root)
-            if res["errors"]:
-                data.warnings.append(f"{rel}: {len(res['errors'])} errors, first: {res['errors'][0]}")
+            results.append((rel, res))
             log(f"[{done}/{len(tasks)}] {rel} {res['seconds']:.1f}s"
                 + (f" ({len(res['errors'])} errors)" if res["errors"] else ""))
     log(f"parsed in {time.time() - t0:.0f}s")
+    # merge in file order, not completion order, so the same inputs give the same index
+    results.sort(key=lambda r: r[0])
+    for rel, res in results:
+        if res["errors"]:
+            data.warnings.append(f"{rel}: {len(res['errors'])} errors, first: {res['errors'][0]}")
+    results = [res for _, res in results]
     split = split_duplicate_definitions(results)
     if split:
         log(f"{len(split)} names defined in several translation units are keyed by file: "
