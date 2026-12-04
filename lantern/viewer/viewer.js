@@ -3040,7 +3040,9 @@
   // past the whole level goes up, and the box you came from is outlined there.
   var CV = null;
   var SHEET = false;
-  var CV_FILL = 0.4, CV_KCAP = 2, CV_PAD = 10, CV_SIZES = [15, 13, 12], CV_UP = 1.3;
+  var CV_FILL = 0.4, CV_KCAP = 2, CV_PAD = 10, CV_SIZES = [15, 13, 12], CV_UP = 1.45;
+  // continuous zoom: a box's own diagram starts to show inside it once the box fills this much of the view
+  var CV_PV0 = 0.25, LEAVE_ZOOM = false;
   var CVLOG = { dives: [], leaves: 0 };
   var LEAVING = false;
   var CV_UPHINT = '<p class="hint cvup">Pinch out, or hold ' + (/Mac|iPhone|iPad/.test((typeof navigator !== "undefined" && navigator.platform) || "") ? "Cmd" : "Ctrl") +
@@ -3194,12 +3196,13 @@
     if (from) { from.g.classList.add("camefrom"); CV.sel = from; }
     var fit = CV.vb, ms = reducedMotion() ? 0 : 340;
     if (pendingEnter === "out" && from) {
-      cvSet(cvBoxVB(from, 0.9));
-      cvAnimate(fit, ms, cvSettled);
+      cvSet(cvBoxArea(from, CV_FILL * 0.98));
+      if (LEAVE_ZOOM) { CV.atFit = false; CV.busy = false; } else cvAnimate(fit, ms + 160, cvSettled);
     } else if (pendingEnter === "in") {
-      cvSet(cvScaled(fit, 1.8));
+      cvSet(cvScaled(fit, 1.08));
       cvAnimate(fit, ms, cvSettled);
     }
+    LEAVE_ZOOM = false;
   }
   // the part of the stage not under the sheet
   function cvAvail() {
@@ -3221,6 +3224,13 @@
     return { x: cx - a.w / 2 / k, y: cy - a.h / 2 / k, w: a.W / k, h: a.H / k };
   }
   // vb zoomed out (s > 1) or in about the centre of the free part
+  // a view in which box n covers the fraction f of the free area (or as much as fits)
+  function cvBoxArea(n, f) {
+    var a = cvAvail();
+    var k = Math.min(Math.sqrt(f * a.w * a.h / (n.u.w * n.u.h)), a.w / n.u.w, a.h / n.u.h);
+    var cx = n.u.x + n.u.w / 2, cy = n.u.y + n.u.h / 2;
+    return { x: cx - a.w / 2 / k, y: cy - a.h / 2 / k, w: a.W / k, h: a.H / k };
+  }
   function cvScaled(vb, s) {
     var a = cvAvail(), k = a.W / vb.w;
     var cx = vb.x + a.w / 2 / k, cy = vb.y + a.h / 2 / k, k2 = k / s;
@@ -3233,6 +3243,49 @@
     CV.k = W / vb.w;
     CV.svg.setAttribute("viewBox", [CV.vb.x, CV.vb.y, CV.vb.w, CV.vb.h].map(function (x) { return x.toFixed(3); }).join(" "));
     cvLabels();
+    cvPreview();
+  }
+  // the diagram one level down that a box opens to, when there is one
+  function cvChildView(n) {
+    if (!n.href || n.href.charAt(0) !== "#" || n.data.esc || n.href === location.hash) return null;
+    var v = D.views[n.href.slice(1)];
+    return v && v.svg ? v : null;
+  }
+  // continuous zoom: from CV_PV0 of the view the box's own diagram fades in inside it while the rest
+  // of the level fades back; at CV_FILL the box opens (cvDive). Zooming out runs the same way back.
+  function cvPreview() {
+    if (!CV || !CV.nodes) return;
+    var best = null, bf = 0;
+    CV.nodes.forEach(function (n) { if (!cvChildView(n)) return; var f = cvFill(n); if (f > bf) { bf = f; best = n; } });
+    var o = best ? Math.max(0, Math.min(1, (bf - CV_PV0) / (CV_FILL - CV_PV0))) : 0;
+    var pv = CV.pv;
+    if (pv && (!o || pv.n !== best)) {
+      if (pv.el.parentNode) pv.el.parentNode.removeChild(pv.el);
+      pv.n.el.style.opacity = "";
+      pv.n.g.classList.remove("pvsel");
+      CV.pv = pv = null;
+    }
+    CV.st.classList.toggle("pv", !!o);
+    if (!o) { CV.st.style.removeProperty("--pv"); return; }
+    if (!pv) {
+      var el = document.createElement("div");
+      el.className = "cvpv";
+      el.setAttribute("aria-hidden", "true");
+      el.innerHTML = cvChildView(best).svg;
+      var s = el.querySelector("svg");
+      if (s) { s.removeAttribute("width"); s.removeAttribute("height"); s.setAttribute("preserveAspectRatio", "xMidYMid meet"); }
+      CV.st.appendChild(el);
+      best.g.classList.add("pvsel");
+      CV.pv = pv = { n: best, el: el };
+    }
+    var pad = Math.round(Math.min(best.w, best.h) * 0.06);
+    var st = pv.el.style;
+    st.transform = "translate(" + (best.x + pad) + "px," + (best.y + pad) + "px)";
+    st.width = Math.max(0, best.w - 2 * pad) + "px";
+    st.height = Math.max(0, best.h - 2 * pad) + "px";
+    st.opacity = o.toFixed(3);
+    best.el.style.opacity = Math.max(0, 1 - 2 * o).toFixed(3);
+    CV.st.style.setProperty("--pv", o.toFixed(3));
   }
   function cvFitNow() {
     var f = cvFitVB();
@@ -3388,7 +3441,7 @@
     if (f > 1) {
       var n = cvNodeAt(px, py);
       if (n && !n.data.esc && n.href && n.href.charAt(0) === "#" && n.href !== location.hash && cvFill(n) >= CV_FILL) { cvDive(n); return; }
-    } else if (hasUp && CV.k <= CV.kfit / CV_UP) { cvLeave(); return; }
+    } else if (hasUp && CV.k <= CV.kfit / CV_UP) { LEAVE_ZOOM = true; cvLeave(); return; }
     // smaller than the whole level and not leaving: spring back
     CV.settle = setTimeout(function () {
       if (CV && !CV.busy && CV.k < CV.kfit * 0.999) { CV.busy = true; cvAnimate(cvFitVB(), 200, cvSettled); }
@@ -3412,9 +3465,11 @@
     logEv("leave", location.hash);
     tipHide();
     if (CV && !CV.busy) {
+      // no fade: the level above opens with this one still drawn inside its box, and zooming on
+      // out (or the short animation after a key) lets it fade back into the box
       CV.busy = true;
-      CV.st.classList.add("leaving");
-      cvAnimate(cvScaled(CV.vb, 2.2), reducedMotion() ? 0 : 260, function () { pendingEnter = "out"; go(to); });
+      pendingEnter = "out";
+      go(to);
     } else if (!CV && !LEAVING) { LEAVING = true; setTimeout(function () { LEAVING = false; }, 500); pendingEnter = "out"; go(to); }
   }
   function cvResize() {

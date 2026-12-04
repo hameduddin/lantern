@@ -649,3 +649,10 @@ a.afb:hover { border-color: #7a8699; }
 table.dsm .dlab { display: inline-block; white-space: normal; vertical-align: middle; max-width: 200px; line-height: 1.3; }
 table.dsm th.drow { min-width: 250px; }
 @media (max-width: 1300px) { table.dsm .dlab { max-width: 150px; } table.dsm th.drow { min-width: 210px; } table.dsm td, table.dsm thead th { min-width: 30px; font-size: 12px; } }
+
+/* canvas continuous zoom: the next level inside a box */
+.cvpv { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; will-change: opacity, transform; }
+.cvpv svg { display: block; width: 100%; height: 100%; }
+.cvstage .cvpv g.node text { display: inline; }
+.cvstage.pv > svg g.node:not(.pvsel), .cvstage.pv > svg g.edge, .cvstage.pv > svg g.cluster { opacity: calc(1 - 0.7 * var(--pv, 0)); }
+.cvstage.pv .cvl { opacity: calc(1 - 0.7 * var(--pv, 0)); }
