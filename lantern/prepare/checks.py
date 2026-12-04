@@ -1,0 +1,976 @@
+"""The package's checks (docs/knowledge-agent-instructions.md sections 6.2, 8 and 11 item 2).
+
+Fixed rules the knowledge agent runs on its own outputs: the step 6 gates, the step 13 cross-checks,
+the step 10 symbol coverage, the step 14 audit sampler and scorer, the step 15 question generator and
+scorer. Thresholds, weights and formulas are code (THRESHOLDS below); lantern prepare writes them to
+checks/checks.json with the hash of this module. Every check returns a machine-readable result
+{"check", "pass", "gates" or "numbers", "misses", "thresholds", ...} and the command exits 0 when it
+passes, 1 when it fails.
+
+Findings: a miss may be recorded as a finding about the project instead of fixed (section 6.2) by
+listing its id in a findings file (JSON: a list of ids or {id: reason}). A gate passes when every
+miss is fixed or recorded, and recorded misses are at most finding_cap of the items the gate checks.
+"""
+
+import hashlib
+import json
+import math
+import os
+import random
+import re
+
+from lantern.prepare.packs import HEADER_EXTS, Context, concept_tree
+from lantern.prepare.util import FUNCTION_KINDS, dumps, folder_of, is_function, write_json
+
+THRESHOLDS = {
+    "finding_cap": 0.02,  # section 6.2: findings at most 2 percent of the items a gate checks
+    "weights": {"calls": 1.0, "includes": 0.5, "uses": 0.25, "coupling": 0.5},  # step 6 gate 3
+    "size": {"children_min": 2, "children_max": 9, "depth_max": 4, "files_max": 40},
+    "cohesion": {"conductance_max": 0.5, "exempt_files_max": 2},  # provisional
+    "flows": {"top_share": 0.10},
+    "roundtrip": {"sample": 200, "agreement_min": 0.90, "agreement_off_folder_min": 0.75,  # provisional
+                  "description_names_max": 3},
+    "crosscheck": {"existence_ratio_target": 1.0},
+    "audit": {"share": 0.05, "min": 30, "error_max": 0.05, "omission_max": 0.20,  # provisional
+              "central_share": 0.02, "random_share": 0.03},
+    "questions": {"count": 40, "score_min": 0.80},  # provisional
+}
+SECTION_KINDS_CITED = ("rationale", "limitation", "validation")  # step 13 document coverage
+TYPE_NOTE_KINDS = ("class", "struct", "union", "enum", "class_template")
+BT = chr(96)  # backtick
+NAME = r"[A-Za-z_~][A-Za-z0-9_]*(?:(?:::|\.)~?[A-Za-z_][A-Za-z0-9_]*)*"
+CIT_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")
+TICK_RE = re.compile("(" + BT + r"+)(.+?)\1")
+MATH_RE = re.compile(r"\$\$.+?\$\$|\$[^$]+\$", re.S)
+LINES_RE = re.compile(r"^(.+):(\d+)(?:-(\d+))?$")
+
+
+def code_hash():
+    with open(__file__, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+# ---------------------------------------------------------------- shared
+
+def _read_any(path):
+    """JSON, or JSON lines, or one value per line (a list of strings)."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    rows = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            rows.append(line)
+    return rows
+
+
+def _findings(path):
+    if not path:
+        return {}
+    v = _read_any(path)
+    return {str(k): "" for k in v} if isinstance(v, list) else {str(k): r for k, r in v.items()}
+
+
+def _gate(name, items, misses, findings, numbers=None):
+    """A gate's result: misses split into open and recorded; pass when none open and recorded within the cap."""
+    rec = [m for m in misses if m["id"] in findings]
+    open_ = [m for m in misses if m["id"] not in findings]
+    allowed = math.floor(THRESHOLDS["finding_cap"] * items)
+    return {"gate": name, "pass": not open_ and len(rec) <= allowed, "items": items, "misses": open_,
+            "recorded": [dict(m, reason=findings[m["id"]]) for m in rec], "findings_allowed": allowed,
+            "numbers": numbers or {}}
+
+
+def _result(check, gates=None, numbers=None, inputs=None, extra=None):
+    out = {"check": check, "thresholds": THRESHOLDS, "code_sha256": code_hash(), "inputs": inputs or {}}
+    if gates is not None:
+        out["gates"] = {g["gate"]: g for g in gates}
+        out["pass"] = all(g["pass"] for g in gates)
+    if numbers is not None:
+        out["numbers"] = numbers
+    out.update(extra or {})
+    return out
+
+
+def _ctx(package, knowledge):
+    return Context(os.path.abspath(package), knowledge)
+
+
+def _hubs(ctx):
+    p = os.path.join(ctx.pkg, "evidence", "hubs.json")
+    if not os.path.exists(p):
+        return set()
+    with open(p, encoding="utf-8") as f:
+        return {h["path"] for h in json.load(f).get("hubs", [])}
+
+
+def _cases(ctx):
+    cp = os.path.join(ctx.pkg, "tests", "cases.jsonl")
+    if not os.path.exists(cp):
+        return []
+    with open(cp, encoding="utf-8") as f:
+        return [json.loads(x) for x in f if x.strip()]
+
+
+def graph(ctx, coupling=True):
+    """Undirected file graph {(a, b): weight}, a < b, utility hubs removed: calls 1.0, includes 0.5, uses
+    0.25 per relationship, change coupling 0.5 x the pair's shared commit share (commits changing both
+    divided by the changes of the less changed file)."""
+    w, hubs = THRESHOLDS["weights"], _hubs(ctx)
+    ix = ctx.ix
+    out = {}
+    for r in ix.rels:
+        if r["kind"] not in w or r["sf"] is None or r["df"] is None or r["sf"] == r["df"]:
+            continue
+        a, b = ix.path(r["sf"]), ix.path(r["df"])
+        if a in hubs or b in hubs:
+            continue
+        k = (min(a, b), max(a, b))
+        out[k] = out.get(k, 0.0) + w[r["kind"]]
+    if coupling:
+        p = os.path.join(ctx.pkg, "evidence", "coupling.jsonl")
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    e = json.loads(line)
+                    if e["a"] in hubs or e["b"] in hubs or e["a"] not in ctx.inv or e["b"] not in ctx.inv:
+                        continue
+                    k = (min(e["a"], e["b"]), max(e["a"], e["b"]))
+                    out[k] = out.get(k, 0.0) + w["coupling"] * e["confidence"]
+    return out
+
+
+class Tree:
+    """The concept tree with the indexed files of each concept's subtree."""
+
+    def __init__(self, ctx):
+        self.cons, self.kids, self.group, self.chain = concept_tree(ctx.content)
+        self.roots = self.kids.get(None, [])
+        self.leaves = sorted(c for c in self.cons if not self.kids.get(c))
+        self.files = {}
+        for c in self.cons:
+            self._collect(c, ctx, {c})
+
+    def _collect(self, cid, ctx, seen):
+        if cid not in self.files:
+            s = {m for m in self.cons[cid].get("members") or [] if m in ctx.inv}
+            for k in self.kids.get(cid, []):
+                if k not in seen:
+                    s |= self._collect(k, ctx, seen | {k})
+            self.files[cid] = s
+        return self.files[cid]
+
+    def parents(self):
+        """(concept, children) for every concept with children, and the implicit root when there are several
+        top concepts."""
+        out = [(c, self.kids[c]) for c in sorted(self.cons) if self.kids.get(c)]
+        if len(self.roots) > 1:
+            out.append(("(root)", self.roots))
+        return out
+
+    def depth(self, cid):
+        """Levels below the root: with one top concept it is the root (0); with several, the root is implicit and
+        the top concepts are at 1."""
+        return len(self.chain(cid)) - 1 + (1 if len(self.roots) > 1 else 0)
+
+
+# ---------------------------------------------------------------- step 6 gates 1 to 4
+
+def concepts(package, knowledge, added_edges=None, findings=None):
+    ctx = _ctx(package, knowledge)
+    if ctx.content is None or not ctx.content.get("concepts"):
+        raise SystemExit("lantern checks concepts: no concepts in --knowledge")
+    fnd = _findings(findings)
+    t = Tree(ctx)
+    T = THRESHOLDS
+    paths = sorted(ctx.inv)
+    gates = []
+
+    # 1. coverage: every indexed file in exactly one group
+    misses = []
+    for p in paths:
+        gs = [g for g in t.group.get(p, []) if g in t.leaves]
+        if not gs:
+            misses.append({"id": f"coverage:unplaced:{p}", "what": "in no group", "path": p})
+        elif len(gs) > 1:
+            misses.append({"id": f"coverage:several:{p}", "what": "in several groups", "path": p, "groups": sorted(gs)})
+    for c in sorted(t.cons):
+        if t.kids.get(c) and t.cons[c].get("members"):
+            misses.append({"id": f"coverage:parent-members:{c}", "what": "a concept with children has members",
+                           "concept": c})
+    not_indexed = sorted({m for c in t.cons.values() for m in c.get("members") or [] if m not in ctx.inv})
+    gates.append(_gate("1 coverage", len(paths), misses, fnd, {"files": len(paths), "groups": len(t.leaves),
+                                                                  "members_not_indexed": len(not_indexed)}))
+
+    # 2. size: children per parent, depth, files per group
+    S, misses = T["size"], []
+    parents = t.parents()
+    if len(t.roots) > 1:
+        misses.append({"id": "size:roots", "what": f"{len(t.roots)} concepts without a parent; section 2 has one root",
+                       "roots": t.roots})
+    for c, ks in parents:
+        if not S["children_min"] <= len(ks) <= S["children_max"]:
+            misses.append({"id": f"size:children:{c}", "what": f"{len(ks)} children", "concept": c})
+    depth = {c: t.depth(c) for c in t.cons}
+    for c in sorted(t.cons):
+        if depth[c] > S["depth_max"]:
+            misses.append({"id": f"size:depth:{c}", "what": f"depth {depth[c]}", "concept": c})
+    for c in t.leaves:
+        if len(t.files[c]) > S["files_max"]:
+            misses.append({"id": f"size:files:{c}", "what": f"{len(t.files[c])} files", "concept": c})
+    gates.append(_gate("2 size", len(t.cons), misses, fnd, {
+        "concepts": len(t.cons), "parents": len(parents), "max_depth": max(depth.values()),
+        "max_children": max((len(k) for _, k in parents), default=0),
+        "max_files_per_group": max((len(t.files[c]) for c in t.leaves), default=0)}))
+
+    # 3. cohesion: conductance of every group of three or more files
+    g = graph(ctx)
+    deg = {}
+    for (a, b), w in g.items():
+        deg[a] = deg.get(a, 0.0) + w
+        deg[b] = deg.get(b, 0.0) + w
+    total = sum(deg.values())
+    hubs = _hubs(ctx)
+    rows, misses = [], []
+    for c in t.leaves:
+        if len(t.files[c]) <= T["cohesion"]["exempt_files_max"]:
+            continue
+        fs = t.files[c] - hubs
+        vol = sum(deg.get(p, 0.0) for p in fs)
+        cut = sum(w for (a, b), w in g.items() if (a in fs) != (b in fs))
+        den = min(vol, total - vol)
+        phi = cut / den if den > 0 else 0.0
+        rows.append({"concept": c, "files": len(t.files[c]), "cut": cut, "volume": vol, "conductance": phi})
+        if phi >= T["cohesion"]["conductance_max"]:
+            misses.append({"id": f"cohesion:{c}", "what": f"conductance {phi:.3f}", "concept": c})
+    rows.sort(key=lambda r: (-r["conductance"], r["concept"]))
+    gates.append(_gate("3 cohesion", len(rows), misses, fnd, {"groups_checked": len(rows),
+                                                               "hubs_removed": len(hubs), "conductance": rows}))
+    gates.append(_flow_gate(ctx, t, added_edges, fnd))
+    gates.append(_descriptions(ctx, t, fnd))
+    return _result("concepts", gates, inputs={"knowledge": os.path.abspath(knowledge), "added_edges": added_edges,
+                                              "findings": findings})
+
+
+def _added(ctx, path):
+    """Added edges (step 3): rows {"from": path or symbol, "to": path or symbol} -> file pairs."""
+    if not path:
+        return set()
+    out = set()
+    for r in _read_any(path):
+        ends = []
+        for k in ("from", "to"):
+            v = r.get(k) if isinstance(r, dict) else None
+            ends.append({v} if v in ctx.inv else {x for x in ctx.sym_file.get(v, ()) if x})
+        out |= {(a, b) for a in ends[0] for b in ends[1] if a != b}
+    return out
+
+
+def _flow_gate(ctx, t, added_edges, fnd):
+    ix = ctx.ix
+    hubs = _hubs(ctx)
+    directed = {}
+    for r in ix.rels:
+        if r["kind"] in THRESHOLDS["weights"] and r["sf"] is not None and r["df"] is not None and r["sf"] != r["df"]:
+            k = (ix.path(r["sf"]), ix.path(r["df"]))
+            directed.setdefault(k, {}).setdefault(r["kind"], 0)
+            directed[k][r["kind"]] += 1
+    added = _added(ctx, added_edges)
+    flows = ctx.content.get("flows") or []
+    misses, unchecked, rows = [], [], []
+    for f in flows:
+        a, b = f.get("from"), f.get("to")
+        fid = f"flow:{a}>{b}"
+        if a not in t.cons or b not in t.cons:
+            misses.append({"id": fid, "what": "an end is not a concept"})
+            continue
+        A, B = t.files[a] - t.files[b], t.files[b] - t.files[a]
+        if not A or not B:
+            unchecked.append({"id": fid, "what": "an end holds no indexed file"})
+            continue
+        kinds = ("calls", "includes", "uses")
+        ab = {k: sum(directed.get((x, y), {}).get(k, 0) for x in A for y in B) for k in kinds}
+        ba = {k: sum(directed.get((y, x), {}).get(k, 0) for x in A for y in B) for k in kinds}
+        add = sum(1 for x in A for y in B if (x, y) in added or (y, x) in added)
+        rows.append({"flow": fid, "from_uses_to": ab, "to_uses_from": ba, "added_edges": add})
+        if not any(ab.values()) and not any(ba.values()) and not add:
+            misses.append({"id": fid, "what": "no calls, includes, uses or added edges between the two"})
+    # sibling pairs whose traffic is in the top share among the children of one parent need a flow
+    und = graph(ctx, coupling=False)
+    ends = [(f.get("from"), f.get("to")) for f in flows]
+    need = 0
+    for c, ks in t.parents():
+        pairs = []
+        for i in range(len(ks)):
+            for j in range(i + 1, len(ks)):
+                A, B = t.files[ks[i]] - hubs, t.files[ks[j]] - hubs
+                tr = sum(w for (x, y), w in und.items() if (x in A and y in B) or (x in B and y in A))
+                pairs.append((tr, ks[i], ks[j]))
+        pairs.sort(key=lambda p: (-p[0], p[1], p[2]))
+        k = math.ceil(THRESHOLDS["flows"]["top_share"] * len(pairs))
+        if not k:
+            continue
+        cutoff = pairs[k - 1][0]
+        for tr, x, y in pairs:
+            if tr <= 0 or tr < cutoff:
+                continue
+            need += 1
+            sub_x = {n for n in t.cons if x in t.chain(n)}
+            sub_y = {n for n in t.cons if y in t.chain(n)}
+            if not any((u in sub_x and v in sub_y) or (u in sub_y and v in sub_x) for u, v in ends):
+                misses.append({"id": f"traffic:{x}|{y}", "what": f"traffic {tr:g} in the top share under {c}, no flow",
+                               "parent": c})
+    return _gate("4 flow evidence", len(flows) + need, misses, fnd, {
+        "flows": len(flows), "flows_checked": len(rows), "flows_unchecked": unchecked,
+        "sibling_pairs_needing_flow": need, "direction": rows})
+
+
+def _coded(text):
+    """Names written as code: citations (without |shown) and backticked spans."""
+    return {m.group(1).split("|")[0].strip() for m in CIT_RE.finditer(text)} | \
+        {m.group(2).strip() for m in TICK_RE.finditer(CIT_RE.sub(" ", text))}
+
+
+def _parents(p):
+    parts = p.split("/")[:-1]
+    return ["/".join(parts[:k]) for k in range(1, len(parts) + 1)]
+
+
+def _descriptions(ctx, t, fnd):
+    """Gate 5, its rule on descriptions: no folder or namespace, at most three files or symbols."""
+    ix = ctx.ix
+    namespaces = {s["qualified_name"] for s in ix.symbols.values() if s["kind"] == "namespace"}
+    qn = {s["qualified_name"] for s in ix.symbols.values()}
+    dirs = {d for p in ctx.inv for d in _parents(p)}
+    misses = []
+    for c in sorted(t.cons):
+        text = t.cons[c].get("plain") or ""
+        coded = _coded(text)
+        plain = TICK_RE.sub(" ", CIT_RE.sub(" ", MATH_RE.sub(" ", text)))
+        words = {m.group(1).rstrip(".") for m in re.finditer(r"(?<![\w./-])(" + NAME + r"(?:/[\w.+-]*)*/?)", plain)}
+        names = coded | words
+        folders = sorted({n.rstrip("/") for n in names if n.rstrip("/") in dirs and ("/" in n or n in coded)})
+        ns = sorted({n.rstrip(":") for n in names if (n in namespaces and n in coded)
+                     or (n.endswith("::") and n.rstrip(":") in namespaces)})
+        things = sorted({n for n in names if n in ctx.inv or (n in qn and n not in namespaces and (
+            n in coded or re.search(r"::|_|[a-z][A-Z]", n)))})
+        if folders or ns or len(things) > THRESHOLDS["roundtrip"]["description_names_max"]:
+            misses.append({"id": f"description:{c}", "concept": c, "folders": folders, "namespaces": ns,
+                           "files_or_symbols": things})
+    return _gate("5 descriptions", len(t.cons), misses, fnd)
+
+
+# ---------------------------------------------------------------- step 6 gate 5: blind round trip
+
+def roundtrip_sample(package, knowledge, seed, out):
+    """Writes <out>/goldfish.json (the groups and the anonymous files) and <out>/key.json (the answers)."""
+    ctx = _ctx(package, knowledge)
+    t = Tree(ctx)
+    assign = {}
+    for g in t.leaves:
+        for p in t.files[g]:
+            assign.setdefault(p, []).append(g)
+    one = sorted(p for p, gs in assign.items() if len(gs) == 1)
+    rng = random.Random(seed)
+    n = min(THRESHOLDS["roundtrip"]["sample"], len(one))
+    sample = rng.sample(one, n)
+    main_folder = {}
+    for g in t.leaves:
+        c = {}
+        for p in t.files[g]:
+            c[folder_of(p)] = c.get(folder_of(p), 0) + 1
+        if c:
+            main_folder[g] = max(sorted(c), key=lambda k: c[k])
+    hide = sorted(set(ctx.inv) | {d for p in ctx.inv for d in _parents(p)}, key=lambda x: (-len(x), x))
+    mods = sorted({(i.get("module") or "") for i in ctx.inv.values()} - {"", "(none)"}, key=lambda x: (-len(x), x))
+
+    def scrub(s):
+        if not s:
+            return s
+        for x in hide:
+            s = s.replace(x, "<path>")
+        for m in mods:
+            if len(m) > 3:
+                s = re.sub(r"(?<![\w])" + re.escape(m) + r"(?![\w])", "<module>", s)
+        return s
+    files, key = [], {}
+    for i, p in enumerate(sample, 1):
+        fid = f"F{i:03d}"
+        decl = [{"kind": d["kind"], "name": d["name"], "signature": d.get("signature"), "doc": scrub(d.get("doc"))}
+                for d in sorted(ctx.decls.get(p, []), key=lambda d: (d["line"], d["name"]))]
+        files.append({"id": fid, "language": ctx.inv[p].get("language"),
+                      "leading_comment": scrub(ctx.inv[p].get("leading_comment")), "declarations": decl})
+        g = assign[p][0]
+        key[fid] = {"path": p, "group": g, "folder_matches_group": folder_of(p) == main_folder.get(g)}
+    groups = [{"id": g, "title": t.cons[g].get("title"), "plain": t.cons[g].get("plain"),
+               "under": [t.cons[x].get("title") for x in t.chain(g)[:-1]]} for g in t.leaves]
+    os.makedirs(out, exist_ok=True)
+    write_json(os.path.join(out, "goldfish.json"), {
+        "task": "Assign each file to the one group whose description fits it best. Answer with JSON "
+                "{file id: group id} for every file.", "groups": groups, "files": files})
+    write_json(os.path.join(out, "key.json"), {"seed": seed, "files": key})
+    return _result("roundtrip-sample", numbers={"files": n, "groups": len(groups), "seed": seed, "off_folder": sum(
+        1 for v in key.values() if not v["folder_matches_group"])}, extra={
+        "pass": True, "goldfish": os.path.join(out, "goldfish.json"), "key": os.path.join(out, "key.json")})
+
+
+def roundtrip_score(key, answers):
+    with open(key, encoding="utf-8") as f:
+        k = json.load(f)["files"]
+    a = _read_any(answers)
+    R = THRESHOLDS["roundtrip"]
+    ok = {fid for fid, v in k.items() if a.get(fid) == v["group"]}
+    off = [fid for fid, v in k.items() if not v["folder_matches_group"]]
+    agree = len(ok) / len(k) if k else 0.0
+    agree_off = sum(1 for fid in off if fid in ok) / len(off) if off else 1.0
+    misses = [{"id": f"roundtrip:{fid}", "path": v["path"], "group": v["group"], "answer": a.get(fid),
+               "folder_matches_group": v["folder_matches_group"]} for fid, v in sorted(k.items()) if fid not in ok]
+    return _result("roundtrip-score", numbers={"files": len(k), "agreement": agree, "off_folder_files": len(off),
+                                               "agreement_off_folder": agree_off},
+                   extra={"pass": bool(k) and agree >= R["agreement_min"] and agree_off >= R["agreement_off_folder_min"],
+                          "misses": misses})
+
+
+# ---------------------------------------------------------------- step 13 cross-checks
+
+def _texts(content):
+    """[(item id, kind, item, text)] of every written text of the knowledge."""
+    from lantern.knowledge import items
+
+    out = []
+    for kind, target, x in items(content):
+        if not isinstance(x, dict):
+            continue
+        for field in ("plain", "label", "title", "why", "limits"):
+            v = x.get(field)
+            if isinstance(v, str) and v.strip() and not (kind == "region" and field == "title"):
+                out.append((target, kind, x, v))
+    for f in content.get("folders") or []:
+        for field in ("title", "summary", "description"):
+            if f.get(field):
+                out.append((f"folder:{f.get('path')}", "folder", f, f[field]))
+    return out
+
+
+class Names:
+    """Resolution of the citation kinds of section 9 against the package."""
+
+    def __init__(self, ctx):
+        ix = self.ix = ctx.ix
+        self.ctx = ctx
+        self.by_q, self.by_name = {}, {}
+        for sid, s in ix.symbols.items():
+            self.by_q.setdefault(s["qualified_name"], []).append(sid)
+            self.by_name.setdefault(s["name"], []).append(sid)
+        self.labels = set(ctx.labels) | {r.get("label") for v in ctx.symtab.values() for r in v}
+        self.sections = set(ctx.sections)
+        self.docs = {d for d, _ in ctx.sections}
+        self.records, self.commits = set(), []
+        rp = os.path.join(ctx.pkg, "docs", "records.json")
+        if os.path.exists(rp):
+            with open(rp, encoding="utf-8") as f:
+                self.records = {str(r.get("id")) for r in json.load(f)}
+        cp = os.path.join(ctx.pkg, "history", "commits.jsonl")
+        if os.path.exists(cp):
+            with open(cp, encoding="utf-8") as f:
+                self.commits = sorted(json.loads(x)["hash"] for x in f if x.strip())
+        self.others = set(concept_tree(ctx.content)[0]) | {lay.get("id") for lay in (ctx.content or {}).get("layers") or []} \
+            | {d for p in ctx.inv for d in _parents(p)}
+
+    def symbols(self, name):
+        """Symbol ids a citation names: the qualified name, or name@path (qualified or plain name in that file)."""
+        if "@" in name:
+            n, p = name.rsplit("@", 1)
+            return sorted({s for s in self.by_q.get(n, []) + self.by_name.get(n, []) if self.ix.sym_path(s) == p})
+        return self.by_q.get(name) or []
+
+    def defined_files(self, sids):
+        d = {self.ix.sym_path(s) for s in sids if self.ix.symbols[s]["is_defined"]}
+        return d or {self.ix.sym_path(s) for s in sids}
+
+    def resolve(self, body):
+        """(kind, ok, why) for the text inside [[...]] (without |shown)."""
+        for pre, kind in (("calls:", "calls"), ("called-by:", "called-by")):
+            if body.startswith(pre):
+                n = body[len(pre):].strip()
+                ok = bool(self.symbols(n) or self.by_name.get(n))
+                return kind, ok, "" if ok else "name not in the index"
+        if body.startswith("eq:"):
+            return "eq", body[3:] in self.labels, "label not in the notes"
+        if body.startswith("doc:"):
+            d, _, a = body[4:].partition("#")
+            return "doc", (d, a) in self.sections if a else d in self.docs, "no such document section"
+        if body.startswith("record:"):
+            return "record", body[7:] in self.records, "no such record"
+        if body.startswith("commit:"):
+            h = body[7:]
+            return "commit", len(h) >= 7 and any(c.startswith(h) for c in self.commits), "no such commit"
+        m = LINES_RE.match(body)
+        if m and m.group(1) in self.ctx.inv:
+            a, b = int(m.group(2)), int(m.group(3) or m.group(2))
+            n = self.ctx.inv[m.group(1)]["lines"]
+            return "lines", 1 <= a <= b <= n, f"lines {a}-{b} outside 1-{n}"
+        sids = self.symbols(body)
+        if sids:
+            ok = len(self.defined_files(sids)) == 1
+            return "symbol", ok, "" if ok else "defined in several files: use name@path"
+        if body in self.ctx.inv or body in self.labels or body in self.others:
+            return "other", True, ""
+        if self.by_name.get(body):
+            return "symbol", False, "a plain name: use the qualified name"
+        return "symbol", False, "resolves to nothing"
+
+
+def _subject_functions(names, kind, item, target):
+    """Function symbol ids a note speaks for: a symbol note's symbol, a region's innermost enclosing function,
+    a file note's functions."""
+    ix = names.ix
+    if kind == "symbol":
+        key = target.split(":", 1)[1]
+        n, _, p = key.partition("@")
+        path = p or item.get("file")
+        return [s for s in names.by_q.get(n, []) if path is None or ix.sym_path(s) == path]
+    if kind not in ("region", "file"):
+        return []
+    path = target[5:] if kind == "file" else item.get("_path")
+    fns = [s for s, x in ix.symbols.items() if is_function(x) and ix.sym_path(s) == path]
+    if kind == "file":
+        return fns
+    a, b = item["lines"][0], item["lines"][-1]
+    inside = [s for s in fns if (ix.symbols[s]["start_line"] or 0) <= a and b <= (ix.symbols[s]["end_line"] or 0)]
+    inside.sort(key=lambda s: ix.symbols[s]["end_line"] - ix.symbols[s]["start_line"])
+    return inside[:1]
+
+
+def crosscheck(package, knowledge, sections=None, added_edges=None, findings=None):
+    ctx = _ctx(package, knowledge)
+    if ctx.content is None:
+        raise SystemExit("lantern checks crosscheck: needs --knowledge")
+    fnd = _findings(findings)
+    names = Names(ctx)
+    ix = ctx.ix
+    for p, regs in (ctx.content.get("regions") or {}).items():
+        for r in regs:
+            if isinstance(r, dict):
+                r["_path"] = p
+    texts = _texts(ctx.content)
+    calls = {}
+    for r in ix.rels:
+        if r["kind"] == "calls" and r["src"] is not None:
+            calls.setdefault(r["src"], set()).add(r["dst"])
+    added = _added(ctx, added_edges)
+    cit, claims, idents, cited_docs, by_kind = [], [], [], set(), {}
+    for target, kind, item, text in texts:
+        for m in CIT_RE.finditer(text):
+            body = m.group(1).split("|")[0].strip()
+            k, ok, why = names.resolve(body)
+            if k == "lines" and ok and kind == "symbol":
+                lm = LINES_RE.match(body)
+                same = [s for s in _subject_functions(names, "symbol", item, target) if ix.sym_path(s) == lm.group(1)]
+                a, b = int(lm.group(2)), int(lm.group(3) or lm.group(2))
+                if same and not any(ix.symbols[s]["start_line"] <= b and a <= ix.symbols[s]["end_line"] for s in same):
+                    ok, why = False, "lines do not overlap the symbol's extent"
+            bk = by_kind.setdefault(k, [0, 0])
+            bk[0] += 1
+            bk[1] += ok
+            if k == "doc" and ok:
+                cited_docs.add(body[4:])
+            if not ok:
+                cit.append({"id": f"citation:{target}:{body}", "item": target, "citation": body, "why": why})
+            if k in ("calls", "called-by") and ok:
+                claims.append(_claim(ctx, names, calls, added, kind, item, target, body, k))
+        plain = TICK_RE.sub(" ", CIT_RE.sub(" ", MATH_RE.sub(" ", text)))
+        for m in re.finditer(r"(?<![\w.:/-])(" + NAME + r")(?![\w:])", plain):
+            tok = m.group(1).rstrip(".")
+            shaped = "::" in tok or "_" in tok.strip("_") or re.search(r"[a-z][A-Z]", tok) or "." in tok
+            if shaped and (tok in names.by_q or ("." not in tok and tok in names.by_name)):
+                idents.append({"id": f"identifier:{target}:{tok}", "item": target, "name": tok})
+    seen = set()
+    idents = [x for x in idents if not (x["id"] in seen or seen.add(x["id"]))]
+    n_cit = sum(v[0] for v in by_kind.values())
+    n_ok = sum(v[1] for v in by_kind.values())
+    gates = [
+        _gate("citations", n_cit, cit, fnd, {"citations": n_cit, "resolved": n_ok,
+                                              "existence_ratio": n_ok / n_cit if n_cit else None,
+                                              "by_kind": {k: {"all": v[0], "resolved": v[1]} for k, v in sorted(by_kind.items())}}),
+        _gate("call claims", sum(1 for c in claims if c["status"] != "unchecked"),
+              [dict(c, id=f"call:{c['item']}:{c['claim']}") for c in claims if c["status"] == "miss"], fnd,
+              {"claims": len(claims), "matched": sum(1 for c in claims if c["status"] == "ok"),
+               "unchecked": [c for c in claims if c["status"] == "unchecked"]}),
+        _gate("identifiers outside citations", len(texts), idents, fnd, {"texts": len(texts)}),
+    ]
+    if sections:
+        rows = [r for r in _read_any(sections) if isinstance(r, dict)]
+        need = [r for r in rows if r.get("kind") in SECTION_KINDS_CITED]
+        miss = [{"id": f"document:{r['doc']}#{r['anchor']}", "kind": r["kind"]} for r in need
+                if not r.get("no_code") and f"{r['doc']}#{r['anchor']}" not in cited_docs]
+        gates.append(_gate("document coverage", len(need), miss, fnd, {"sections": len(rows), "need_citation": len(need)}))
+    else:
+        gates.append({"gate": "document coverage", "pass": False, "items": 0, "misses": [], "recorded": [],
+                      "findings_allowed": 0, "numbers": {}, "not_run": "give --sections: the section table of step 4b "
+                      "as JSON rows {doc, anchor, kind, no_code}"})
+    gates.append(_math_gate(ctx, names, fnd))
+    return _result("crosscheck", gates, inputs={"knowledge": os.path.abspath(knowledge), "sections": sections,
+                                                "added_edges": added_edges, "findings": findings})
+
+
+def _claim(ctx, names, calls, added, kind, item, target, body, k):
+    ix = names.ix
+    row = {"item": target, "claim": body}
+    subj = _subject_functions(names, kind, item, target)
+    if not subj:
+        return dict(row, status="unchecked", why="the note speaks for no function")
+    n = body.split(":", 1)[1].strip()
+    other = names.symbols(n) or names.by_name.get(n, [])
+    if k == "calls":
+        hit = any(o in calls.get(s, ()) for s in subj for o in other)
+    else:
+        hit = any(s in calls.get(o, ()) for s in subj for o in other)
+    pa, pb = {ix.sym_path(s) for s in subj}, {ix.sym_path(o) for o in other}
+    hit = hit or any((a, b) in added or (b, a) in added for a in pa for b in pb)
+    if hit:
+        return dict(row, status="ok")
+    if any((ctx.inv.get(p) or {}).get("language") == "python" for p in pa | pb):
+        return dict(row, status="unchecked", why="Python: calls through objects are not in the index")
+    return dict(row, status="miss", why="no such call in the index or the added edges")
+
+
+def _math_gate(ctx, names, fnd):
+    """Symbols the math notes map to code occur in the file their row names; every equation tag resolves."""
+    ix = ctx.ix
+    misses, n = [], 0
+    for path, rows in sorted(ctx.symtab.items(), key=lambda kv: str(kv[0])):
+        f = ix.file_by_path.get(path)
+        for r in rows:
+            text = re.sub(r"\([^()]*\)?", " ", r.get("symbol") or "")  # a note in parentheses is not a name
+            for sym in [x.strip() for x in re.split(r"[,;]", text) if re.fullmatch(NAME, x.strip())]:
+                n += 1
+                last = re.split(r"::|\.", sym)[-1]
+                if f is None or last not in (f.get("text") or ""):
+                    misses.append({"id": f"math-map:{r.get('label')}:{sym}", "label": r.get("label"), "symbol": sym,
+                                   "file": path, "why": "file not indexed" if f is None else "name not in the file"})
+    for path, tags in sorted(ctx.tags.items()):
+        for t in tags:
+            n += 1
+            if t["label"] not in names.labels:
+                misses.append({"id": f"math-tag:{path}:{t['line']}:{t['label']}", "label": t["label"],
+                               "file": path, "line": t["line"], "why": "label not in the notes"})
+    return _gate("math", n, misses, fnd, {"items": n})
+
+
+# ---------------------------------------------------------------- step 10 symbol coverage
+
+def public_symbols(ctx):
+    """[(qualified name, path, kind)] of the symbols that need a note (step 10)."""
+    ix = ctx.ix
+    decl_files, used_in = {}, {}
+    for sid, path, role in ix.db.execute("SELECT o.symbol_id, f.path, o.role FROM occurrences o JOIN files f ON "
+                                         "f.id=o.file_id WHERE o.commit_id=?", (ix.cid,)):
+        (decl_files if role in ("declaration", "definition") else used_in).setdefault(sid, set()).add(path)
+    eps = set()
+    p = os.path.join(ctx.pkg, "skeleton", "entry_points.json")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            eps = {(e["name"], e["path"]) for e in json.load(f)}
+    out = set()
+    for sid, s in ix.symbols.items():
+        path = ix.sym_path(sid)
+        inv = ctx.inv.get(path) or {}
+        name, kind = s["qualified_name"] or s["name"], s["kind"]
+        parent = ix.symbols.get(s["parent_id"]) if s["parent_id"] else None
+        if not name or "(anonymous)" in name or "(lambda" in name:
+            continue
+        if (name, path) in eps:
+            out.add((name, path, kind))
+        elif inv.get("class") == "test":
+            continue
+        elif inv.get("language") == "python":
+            if name.split(".")[-1].startswith("_"):
+                continue
+            if kind in ("function", "class") and (parent is None or parent["kind"] == "module"):
+                out.add((name, path, kind))
+            elif kind == "method" and parent and parent["kind"] == "class" and not parent["name"].startswith("_"):
+                out.add((name, path, kind))
+        elif kind == "macro":
+            if (used_in.get(sid) or set()) - {path}:
+                out.add((name, path, kind))
+        elif any(f.rsplit(".", 1)[-1].lower() in HEADER_EXTS for f in (decl_files.get(sid) or set()) | {path}):
+            if kind in FUNCTION_KINDS or kind in TYPE_NOTE_KINDS \
+                    or (kind == "variable" and (parent is None or parent["kind"] == "namespace")) \
+                    or (kind in ("field", "enumerator") and s["documentation"]):
+                out.add((name, path, kind))
+    return sorted(out)
+
+
+def coverage(package, knowledge, only=None, findings=None):
+    ctx = _ctx(package, knowledge)
+    if ctx.content is None:
+        raise SystemExit("lantern checks coverage: needs --knowledge")
+    fnd = _findings(findings)
+    keep = set(_read_any(only)) if only else None
+    files = [p for p in sorted(ctx.inv) if keep is None or p in keep]
+    fset = set(files)
+    notes = ctx.content.get("files") or {}
+    have = set()
+    for k, e in (ctx.content.get("symbols") or {}).items():
+        if (e.get("plain") or "").strip():
+            n, _, p = k.partition("@")
+            have.add((n, p or e.get("file")))
+    fmiss = [{"id": f"file:{p}", "path": p} for p in files if not (notes.get(p) or {}).get("plain", "").strip()]
+    pub = [x for x in public_symbols(ctx) if x[1] in fset]
+    smiss = [{"id": f"symbol:{n}@{p}", "name": n, "path": p, "kind": k} for n, p, k in pub if (n, p) not in have]
+    cases = [c for c in _cases(ctx) if c.get("macro") and c["path"] in fset]
+    cmiss = [{"id": f"test:{c['name']}@{c['path']}", "name": c["name"], "path": c["path"]} for c in cases
+             if (c["name"], c["path"]) not in have]
+    gates = [_gate("file notes", len(files), fmiss, fnd, {"files": len(files), "with_note": len(files) - len(fmiss)}),
+             _gate("public symbol notes", len(pub), smiss, fnd, {"symbols": len(pub), "with_note": len(pub) - len(smiss),
+                                                                  "by_kind": _count(k for _, _, k in pub)}),
+             _gate("test case notes", len(cases), cmiss, fnd, {"cases": len(cases), "with_note": len(cases) - len(cmiss)})]
+    return _result("coverage", gates, inputs={"knowledge": os.path.abspath(knowledge), "only": only, "findings": findings})
+
+
+def _count(it):
+    out = {}
+    for x in it:
+        out[x] = out.get(x, 0) + 1
+    return dict(sorted(out.items()))
+
+
+# ---------------------------------------------------------------- step 14 audit sampler and scorer
+
+def _written_notes(ctx, verified=None):
+    """[{id, kind, path, lines, text, verified}] of written notes (file, symbol and region notes with text);
+    only the verified ones when any is marked verified (provenance.verified or the --verified list)."""
+    from lantern.knowledge import items
+
+    ix = ctx.ix
+    rows = []
+    for kind, target, x in items(ctx.content):
+        if kind not in ("file", "symbol", "region") or not isinstance(x, dict) or not (x.get("plain") or "").strip():
+            continue
+        if kind == "file":
+            path = target[5:]
+            lines = [1, (ctx.inv.get(path) or {}).get("lines") or 1]
+        elif kind == "symbol":
+            n, _, p = target[7:].partition("@")
+            path = p or x.get("file")
+            sids = [s for s in ix.symbols if ix.symbols[s]["qualified_name"] == n and ix.sym_path(s) == path]
+            lines = [ix.symbols[sids[0]]["start_line"], ix.symbols[sids[0]]["end_line"]] if sids else None
+        else:
+            path = target[7:].split("#")[0] if target.startswith("region:") else None
+            lines = list(x["lines"])[:2]
+        v = (x.get("provenance") or {}).get("verified")
+        rows.append({"id": target, "kind": kind, "path": path, "lines": lines, "text": x["plain"],
+                     "verified": bool(v) or (verified is not None and target in verified)})
+    if any(r["verified"] for r in rows):
+        rows = [r for r in rows if r["verified"]]
+    return sorted(rows, key=lambda r: r["id"])
+
+
+def audit_sample(package, knowledge, seed, verified=None):
+    ctx = _ctx(package, knowledge)
+    A = THRESHOLDS["audit"]
+    ver = None
+    if verified:
+        v = _read_any(verified)
+        v = v if isinstance(v, list) else v.get("notes", [])
+        ver = {str(r.get("key") if isinstance(r, dict) else r) for r in v}
+    notes = _written_notes(ctx, ver)
+    rng = random.Random(seed)
+    n = min(len(notes), max(A["min"], math.ceil(A["share"] * len(notes))))
+    sample = sorted(rng.sample(notes, n), key=lambda r: r["id"])
+    ranked = sorted((p for p in ctx.rank if p in ctx.inv), key=lambda p: ctx.rank[p])
+    k1 = math.ceil(A["central_share"] * len(ranked))
+    rest = sorted(ranked[k1:])
+    k2 = min(len(rest), math.ceil(A["random_share"] * len(ranked)))
+    two = [{"path": p, "central": True} for p in ranked[:k1]] + \
+        [{"path": p, "central": False} for p in sorted(rng.sample(rest, k2))]
+    return _result("audit-sample", numbers={"notes": len(notes), "sampled": n, "two_sided_files": len(two),
+                                            "only_verified": any(r["verified"] for r in notes), "seed": seed},
+                   extra={"pass": True, "sample": sample, "two_sided": two})
+
+
+def audit_score(verdicts, claims=None):
+    """verdicts: {note id: "correct" | "error"}; claims: {path: [{"claim": text, "stated": bool}]}."""
+    A = THRESHOLDS["audit"]
+    v = _read_any(verdicts)
+    errors = sorted(k for k, x in v.items() if str(x).lower() not in ("correct", "ok"))
+    rate = len(errors) / len(v) if v else 0.0
+    nums = {"audited": len(v), "errors": len(errors), "error_rate": rate, "omission_rate": None}
+    ok = bool(v) and rate < A["error_max"]
+    if claims:
+        rows = [x for r in _read_any(claims).values() for x in r]
+        missed = sum(1 for x in rows if not x.get("stated"))
+        nums |= {"claims": len(rows), "not_stated": missed, "omission_rate": missed / len(rows) if rows else 0.0}
+        ok = ok and bool(rows) and nums["omission_rate"] < A["omission_max"]
+    else:
+        ok = False
+    return _result("audit-score", numbers=nums, extra={"pass": ok, "errors": errors,
+                                                       "not_run": None if claims else "give --claims for the omission rate"})
+
+
+# ---------------------------------------------------------------- step 15 questions
+
+def _enclosing(ix, path, line):
+    best = None
+    for sid, s in ix.symbols.items():
+        if is_function(s) and s["is_defined"] and ix.sym_path(sid) == path \
+                and (s["start_line"] or 0) <= line <= (s["end_line"] or 0):
+            if best is None or s["end_line"] - s["start_line"] < ix.symbols[best]["end_line"] - ix.symbols[best]["start_line"]:
+                best = sid
+    return best
+
+
+QUESTION_KINDS = ("caller", "document", "equation", "input", "test")
+
+
+def questions(package, seed, inputs=None, count=None):
+    """The newcomer test's questions, each with the ids that answer it, from sources the notes do not control:
+    equation tags, the input table of step 2 (--inputs: rows {key, path, line}), test calls, the files documents
+    name, the index's callers. Kinds take turns; a kind without a source is skipped and listed."""
+    ctx = _ctx(package, None)
+    ix = ctx.ix
+    count = count or THRESHOLDS["questions"]["count"]
+    pools = {k: [] for k in QUESTION_KINDS}
+    by_label = {}
+    for path, tags in ctx.tags.items():
+        for t in tags:
+            if t.get("label_kind") == "equation":
+                sid = _enclosing(ix, path, t["line"])
+                if sid is not None:
+                    by_label.setdefault(t["label"], set()).add(ix.symbols[sid]["qualified_name"])
+    pools["equation"] = [(f"Which function carries out equation {lab} of the mathematical notes?", sorted(a))
+                         for lab, a in sorted(by_label.items())]
+    if inputs:
+        by_key = {}
+        for r in _read_any(inputs):
+            sid = _enclosing(ix, r["path"], int(r["line"]))
+            by_key.setdefault(r["key"], set()).add(ix.symbols[sid]["qualified_name"] if sid is not None else r["path"])
+        pools["input"] = [(f"Which function reads the input key {k}?", sorted(a)) for k, a in sorted(by_key.items())]
+    tested = {}
+    for c in _cases(ctx):
+        for fn in c.get("calls") or []:
+            if any((ctx.inv.get(p) or {}).get("class") == "code" for p in ctx.sym_file.get(fn, ())):
+                tested.setdefault(fn, set()).add(c["name"])
+    pools["test"] = [(f"Which test case checks {fn}?", sorted(a)) for fn, a in sorted(tested.items())]
+    named = {}
+    for p, ms in ctx.mentions.items():
+        for m in ms:
+            if m["kind"] == "path" and (ctx.inv.get(p) or {}).get("class") == "code":
+                named.setdefault((m["doc"], m.get("section") or ""), set()).add(p)
+    for (d, a), ps in sorted(named.items()):
+        if len(ps) <= 3:
+            title = (ctx.sections.get((d, a)) or {}).get("title") or a
+            pools["document"].append((f"Which source file does {d}, section \"{title}\", name for what it describes?",
+                                      sorted(ps)))
+    callers = {}
+    for path, tab in ctx.callers.items():
+        if (ctx.inv.get(path) or {}).get("class") == "code":
+            for name, refs in tab.items():
+                callers.setdefault(name, set()).update(r[0] for r in refs)
+    pools["caller"] = [(f"Name a function that calls {n}.", sorted(a)) for n, a in sorted(callers.items())]
+    rng = random.Random(seed)
+    for k in QUESTION_KINDS:
+        rng.shuffle(pools[k])
+    qs = []
+    while len(qs) < count and any(pools.values()):
+        for k in QUESTION_KINDS:
+            if pools[k] and len(qs) < count:
+                q, a = pools[k].pop()
+                qs.append({"id": f"Q{len(qs) + 1:02d}", "kind": k, "question": q, "answers": a})
+    return _result("questions", numbers={"questions": len(qs), "by_kind": _count(q["kind"] for q in qs), "seed": seed,
+                                         "kinds_without_source": sorted(k for k in QUESTION_KINDS
+                                                                        if not any(q["kind"] == k for q in qs))},
+                   extra={"pass": len(qs) == count, "questions": qs,
+                          "goldfish": [{"id": q["id"], "question": q["question"]} for q in qs]})
+
+
+def _norm(s):
+    return str(s).strip().strip(" " + BT).split("@")[0].replace("()", "")
+
+
+def questions_score(questions_file, answers):
+    with open(questions_file, encoding="utf-8") as f:
+        qs = json.load(f)
+    qs = qs.get("questions", qs) if isinstance(qs, dict) else qs
+    a = _read_any(answers)
+    miss = []
+    for q in qs:
+        got = a.get(q["id"])
+        if got is None or _norm(got) not in {_norm(x) for x in q["answers"]}:
+            miss.append({"id": q["id"], "question": q["question"], "answer": got, "accepted": q["answers"]})
+    score = 1 - len(miss) / len(qs) if qs else 0.0
+    return _result("questions-score", numbers={"questions": len(qs), "correct": len(qs) - len(miss), "score": score},
+                   extra={"pass": bool(qs) and score >= THRESHOLDS["questions"]["score_min"], "misses": miss})
+
+
+# ---------------------------------------------------------------- the package's checks/ part
+
+COMMANDS = {
+    "concepts": ("6", "gates 1 to 4 and the description rule of gate 5",
+                 "lantern checks <package> concepts --knowledge <dir> [--added-edges <file>] [--findings <file>]"),
+    "roundtrip-sample": ("6", "gate 5: the goldfish's input and the answer key",
+                         "lantern checks <package> roundtrip-sample --knowledge <dir> --seed <n> --dir <out>"),
+    "roundtrip-score": ("6", "gate 5: agreement of the goldfish's assignment with the key",
+                        "lantern checks <package> roundtrip-score --key <key.json> --answers <file>"),
+    "coverage": ("10", "file, public symbol and test case notes",
+                 "lantern checks <package> coverage --knowledge <dir> [--only <files>] [--findings <file>]"),
+    "crosscheck": ("13", "citations, call claims, identifiers outside citations, document coverage, math maps and tags",
+                   "lantern checks <package> crosscheck --knowledge <dir> [--sections <file>] [--added-edges <file>] "
+                   "[--findings <file>]"),
+    "audit-sample": ("14", "the audit sample and the files of the two-sided check",
+                     "lantern checks <package> audit-sample --knowledge <dir> --seed <n> [--verified <file>]"),
+    "audit-score": ("14", "audit error rate and omission rate",
+                    "lantern checks <package> audit-score --verdicts <file> --claims <file>"),
+    "questions": ("15", "the newcomer test's questions with their answers",
+                  "lantern checks <package> questions --seed <n> [--inputs <file>]"),
+    "questions-score": ("15", "the newcomer test's score",
+                        "lantern checks <package> questions-score --questions <file> --answers <file>"),
+}
+
+
+def write(out_dir):
+    """checks/checks.json in the package: thresholds, the commands, and the hash of the code that applies them."""
+    write_json(os.path.join(out_dir, "checks", "checks.json"), {
+        "thresholds": THRESHOLDS, "code": "lantern/prepare/checks.py", "code_sha256": code_hash(),
+        "findings": "a miss is recorded as a finding by listing its id in --findings (JSON list of ids, or {id: "
+                    "reason}); a gate passes when every miss is fixed or recorded and recorded misses are at most "
+                    "finding_cap of the gate's items",
+        "commands": {k: {"step": v[0], "checks": v[1], "usage": v[2]} for k, v in COMMANDS.items()},
+        "exit": "0 when the check passes, 1 when it fails"})
+
+
+def main(package, name, a):
+    pk = os.path.abspath(package)
+    cj = os.path.join(pk, "checks", "checks.json")
+    warn = None
+    if os.path.exists(cj):
+        with open(cj, encoding="utf-8") as f:
+            rec = json.load(f)
+        if rec.get("code_sha256") != code_hash() or rec.get("thresholds") != json.loads(dumps(THRESHOLDS)):
+            warn = "the checks code or thresholds differ from those the package was prepared with"
+    else:
+        warn = "the package has no checks/checks.json (prepared by an older lantern)"
+    run = {
+        "concepts": lambda: concepts(pk, a.knowledge, a.added_edges, a.findings),
+        "roundtrip-sample": lambda: roundtrip_sample(pk, a.knowledge, a.seed, a.dir),
+        "roundtrip-score": lambda: roundtrip_score(a.key, a.answers),
+        "coverage": lambda: coverage(pk, a.knowledge, a.only, a.findings),
+        "crosscheck": lambda: crosscheck(pk, a.knowledge, a.sections, a.added_edges, a.findings),
+        "audit-sample": lambda: audit_sample(pk, a.knowledge, a.seed, a.verified),
+        "audit-score": lambda: audit_score(a.verdicts, a.claims),
+        "questions": lambda: questions(pk, a.seed, a.inputs),
+        "questions-score": lambda: questions_score(a.questions, a.answers),
+    }
+    r = run[name]()
+    if warn:
+        r["warning"] = warn
+    return r

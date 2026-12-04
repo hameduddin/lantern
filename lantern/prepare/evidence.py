@@ -7,6 +7,8 @@ from itertools import combinations
 from lantern.globs import match_any
 from lantern.prepare.util import folder_of, is_function, write_json, write_jsonl
 
+COCOVERAGE_MAX_FILES = 200  # a test case reaching more files gives no co-coverage pairs
+
 
 def pagerank(nodes, out_edges, damping=0.85, iters=60):
     """Weighted PageRank; out_edges: {node: {node: weight}}. Deterministic (fixed order, fixed iterations)."""
@@ -147,9 +149,12 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
     write_jsonl(os.path.join(d, "coupling.jsonl"), coupling)
 
     # test co-coverage: test cases that reach both files
-    cov = {}
+    cov, wide = {}, 0
     for c in cases:
         fs = [p for p in c["reaches_files"] if p not in hub_set]
+        if len(fs) > COCOVERAGE_MAX_FILES:  # reaches too much to say what belongs together (and pairs grow as n^2)
+            wide += 1
+            continue
         for a, b in combinations(sorted(fs), 2):
             cov[(a, b)] = cov.get((a, b), 0) + 1
     cocov = [{"a": a, "b": b, "cases": n} for (a, b), n in cov.items() if n >= 2]
@@ -175,6 +180,18 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
     clusters = {}
     for p, c in comm.items():
         clusters.setdefault(c, []).append(p)
+    w_in, w_border, coup_in, tests_in = {}, {}, {}, {}
+    for (a, b), w in und.items():
+        ca, cb = comm.get(a), comm.get(b)
+        if ca == cb:
+            w_in[ca] = w_in.get(ca, 0.0) + w
+        else:
+            w_border[ca] = w_border.get(ca, 0.0) + w
+            w_border[cb] = w_border.get(cb, 0.0) + w
+    for rows_, acc, key in ((coupling, coup_in, "commits"), (cocov, tests_in, "cases")):
+        for e in rows_:
+            if comm.get(e["a"]) is not None and comm.get(e["a"]) == comm.get(e["b"]):
+                acc[comm[e["a"]]] = acc.get(comm[e["a"]], 0) + e[key]
     rows = []
     for c in sorted(clusters):
         fs = sorted(clusters[c])
@@ -183,10 +200,8 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
             m = ix.file_by_path[p]["module"] or "(none)"
             mods[m] = mods.get(m, 0) + 1
             fold[folder_of(p)] = fold.get(folder_of(p), 0) + 1
-        inside = sum(w for (a, b), w in und.items() if comm.get(a) == c and comm.get(b) == c)
-        border = sum(w for (a, b), w in und.items() if (comm.get(a) == c) != (comm.get(b) == c))
-        ccoup = sum(e["commits"] for e in coupling if comm.get(e["a"]) == c and comm.get(e["b"]) == c)
-        ctests = sum(e["cases"] for e in cocov if comm.get(e["a"]) == c and comm.get(e["b"]) == c)
+        inside, border = w_in.get(c, 0.0), w_border.get(c, 0.0)
+        ccoup, ctests = coup_in.get(c, 0), tests_in.get(c, 0)
         top_m = max(sorted(mods), key=lambda k: mods[k])
         top_f = max(sorted(fold), key=lambda k: fold[k])
         rows.append({"cluster": c, "files": fs, "size": len(fs), "weight_inside": inside, "weight_border": border,
@@ -239,14 +254,18 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
     for (a, b), w in edges.items():
         fe.setdefault(a, {})[b] = w
     fpr = pagerank(paths, fe)
+    reached = {}
+    for x in reach_by:
+        reached[ix.sym_path(x)] = reached.get(ix.sym_path(x), 0) + 1
     files = [{"path": p, "pagerank": fpr[p], "fan_in": len(fan_in.get(p, ())), "fan_out": len(fan_out.get(p, ())),
               "class": cls[p], "hub": p in hub_set,
-              "reached_functions": sum(1 for x in reach_by if ix.sym_path(x) == p)} for p in paths]
+              "reached_functions": reached.get(p, 0)} for p in paths]
     files.sort(key=lambda r: (rank_cls[r["class"]], r["hub"], -r["pagerank"], r["path"]))
     for i, r in enumerate(files, 1):
         r["rank"] = i
     write_json(os.path.join(d, "centrality_files.json"), files)
     log(f"evidence: {len(hubs)} hubs, {len(rows)} clusters, {len(coupling)} coupled pairs, "
-        f"{len(cocov)} co-covered pairs, {len(funcs)} functions ranked")
+        f"{len(cocov)} co-covered pairs ({wide} test cases reaching more than {COCOVERAGE_MAX_FILES} files left out), "
+        f"{len(funcs)} functions ranked")
     return {"hubs": hubs, "clusters": rows, "coupling": coupling, "cocoverage": cocov, "functions": funcs,
             "files": files, "split": split}

@@ -180,13 +180,15 @@ def digest(ix, sk, ev, docs, hist, cases, binfo, st, cap, outdir):
             f"- {m}: " + ", ".join(f"cluster {k} has {n}" for k, n in sorted(v.items(), key=lambda kv: -kv[1]))
             for m, v in split]
     S.append(_sec("Graph clusters with their signals", "evidence/clusters.json", lines))
-    lines = []
+    lines, secs_of = [], {}
+    for x in docs["sections"]:
+        secs_of.setdefault(x["doc"], []).append(x)
     for r in sorted(docs["documents"], key=lambda r: (r["authority"] if r["authority"] is not None else 1e9, r["path"])):
         lines.append(f"- {r['path']} ({r['kind']}, {r['lines']} lines, {r['sections']} sections, last {r['last_date']}"
                      + (", modified" if r["modified"] else "") + (f", authority {r['authority']}" if r["authority"]
                                                                  is not None else "") + ")"
                      + (f": {r['title']}" if r["title"] else ""))
-        for sc in [x for x in docs["sections"] if x["doc"] == r["path"] and 1 <= x["level"] <= 2][:12]:
+        for sc in [x for x in secs_of.get(r["path"], []) if 1 <= x["level"] <= 2][:12]:
             lines.append(f"      #{sc['anchor']} {sc['title']} (line {sc['line']}, {sc['date']})")
     S.append(_sec("Documents and their top sections", "docs/documents.json, docs/sections.jsonl", lines))
     un = sorted((e for e in docs["names"].values() if e["how"] is None), key=lambda e: (-e["mentions"], e["text"]))

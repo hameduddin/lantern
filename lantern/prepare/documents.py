@@ -79,7 +79,12 @@ def sections(path, text):
     heads = []  # (line, level, title, anchor or None)
     if kind == "markdown":
         fence = None
+        front = 0  # YAML front matter opening on line 1 ends at the next --- or ... line
+        if lines and lines[0].strip() == "---":
+            front = next((i for i in range(2, len(lines) + 1) if lines[i - 1].strip() in ("---", "...")), 0)
         for i, ln in enumerate(lines, 1):
+            if i <= front:
+                continue
             m = re.match(r"^\s{0,3}(`{3,}|~{3,})", ln)
             if m:
                 if fence is None:
@@ -212,6 +217,16 @@ class Resolver:
         self.by_base = {}
         for p in tracked:
             self.by_base.setdefault(p.rsplit("/", 1)[-1], []).append(p)
+        self.by_stem, self.by_suffix, self.dir_suffix = {}, {}, {}
+        for b, ps in self.by_base.items():
+            if "." in b.strip("."):
+                self.by_stem.setdefault(b.rsplit(".", 1)[0], []).extend(ps)
+        for p in tracked:  # every tail of a path after a slash: lookups by suffix without a scan
+            for i in [i for i, ch in enumerate(p) if ch == "/"]:
+                self.by_suffix.setdefault(p[i + 1:], []).append(p)
+        for x in self.dirs:
+            for i in [i for i, ch in enumerate(x) if ch == "/"]:
+                self.dir_suffix.setdefault(x[i + 1:], []).append(x)
         exts = {os.path.splitext(p)[1][1:] for p in tracked if "." in p.rsplit("/", 1)[-1]}
         exts = sorted((e for e in exts if e and re.fullmatch(r"[A-Za-z0-9+]{1,8}", e)), key=lambda e: (-len(e), e))
         ext_alt = "|".join(re.escape(e) for e in exts) or "cpp"
@@ -224,6 +239,10 @@ class Resolver:
                 self.by_qname.setdefault(sym["qualified_name"], []).append(sym)
                 self.by_name.setdefault(sym["name"], []).append(sym)
         self.qnames = sorted(self.by_qname)
+        self.tails = {}  # every tail of a qualified name after :: or a dot, to the names in sorted order
+        for q in self.qnames:
+            for m in re.finditer(r"::|\.", q):
+                self.tails.setdefault(q[m.end():], []).append(q)
         self.scopes = {q.split("::")[0] for q in self.qnames if "::" in q} | {q for q in self.qnames if "::" not in q}
         self.external = list(s.get("external_prefixes", []))
         self.labels = set()  # labels of the LaTeX notes and label tables: a name that is a label is not code
@@ -245,12 +264,12 @@ class Resolver:
         if p.rstrip("/") in self.dirs:
             return p.rstrip("/"), "folder", []
         if "/" in p:
-            c = sorted(x for x in self.tracked if x.endswith("/" + p))
+            c = sorted(self.by_suffix.get(p, []))
             if len(c) == 1:
                 return c[0], "suffix", []
             if c:
                 return None, "ambiguous", c[:5]
-            c = sorted(x for x in self.dirs if x.endswith("/" + p.rstrip("/")))
+            c = sorted(self.dir_suffix.get(p.rstrip("/"), []))
             if len(c) == 1:
                 return c[0], "folder", []
             return None, None, []
@@ -272,7 +291,7 @@ class Resolver:
         if hits:
             return "qualified", sorted({h["qualified_name"] for h in hits})
         if "::" in norm or "." in norm:
-            tail = [q for q in self.qnames if q.endswith("::" + norm) or q.endswith("." + norm)]
+            tail = self.tails.get(norm, [])
             if tail:
                 return "suffix", tail
         hits = self.by_name.get(cand)
@@ -284,8 +303,8 @@ class Resolver:
         last = re.split(r"::|\.|->", norm)[-1]
         if last != cand and self.by_name.get(last):
             return "last part", sorted({h["qualified_name"] for h in self.by_name[last]})
-        if cand in self.by_base or any(b.rsplit(".", 1)[0] == cand for b in self.by_base.get(cand, [])):
-            return "file", sorted(self.by_base.get(cand, []))
+        if cand in self.by_base or cand in self.by_stem:
+            return "file", sorted(self.by_base.get(cand, []) or self.by_stem[cand])
         return None, []
 
 
@@ -439,20 +458,20 @@ def tex_labels(path, text, secs):
 
 
 def anchors_table(repo, path):
-    """Rows of a tab-separated label table with a header line (the [math] anchors_file)."""
-    text = read_text(repo, path) or ""
-    lines = [ln for ln in text.split("\n") if ln.strip() and not ln.startswith("#")]
-    if not lines:
-        return []
-    head = lines[0].split("\t")
-    out = []
-    for no, ln in enumerate(text.split("\n"), 1):
-        if no == 1 or not ln.strip() or ln.startswith("#"):
-            continue
-        cells = ln.split("\t")
-        row = {h: (cells[i] if i < len(cells) else "") for i, h in enumerate(head)}
-        row["_table"], row["_line"] = path, no
-        out.append(row)
+    """Rows of the [math] anchors_file, read by the parser lantern build-db uses (build.read_anchors), with the
+    line each row is on."""
+    from lantern.build import read_anchors
+
+    lines = (read_text(repo, path) or "").split("\n")
+    out, at = [], 0
+    for r in read_anchors(os.path.join(repo, path)):
+        if r["label"].startswith("#") or (r["label"], r["file"]) == ("label", "file"):
+            continue  # a comment line, or the header line after a comment
+        while at < len(lines) and lines[at].split("\t")[0] != r["label"]:
+            at += 1
+        at += 1
+        out.append({"label": r["label"], "symbol": ",".join(r["symbols"]) or "-", "file": r["file"], "note": r["note"],
+                    "_table": path, "_line": at if at <= len(lines) else None})
     return out
 
 
@@ -555,10 +574,12 @@ def build(repo, out_dir, tracked, ix, cfg, s, history, log):
     tags = code_tags(ix, {k: v for k, v in labels.items() if re.search(r"[^A-Za-z0-9]", k)}) if ix else []
 
     recs = find_records(docs, s)
-    rec_rows = []
+    rec_rows, by_doc = [], {}
+    for m in men_rows:
+        by_doc.setdefault(m["doc"], []).append(m)
     for p, rid in sorted(recs.items(), key=lambda kv: (kv[1], kv[0])):
         text = read_text(repo, p) or ""
-        mine = [m for m in men_rows if m["doc"] == p]
+        mine = by_doc.get(p, [])
         rec_rows.append({
             "id": rid, "path": p,
             "title": next((r["title"] for r in doc_rows if r["path"] == p), None),

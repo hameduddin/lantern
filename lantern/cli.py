@@ -1,4 +1,4 @@
-"""Command line: lantern index | prepare | build-db | build | reanchor | check | fill-regions | serve | info."""
+"""Command line: lantern index | prepare | packs | checks | build-db | build | reanchor | check | fill-regions | serve | info."""
 
 import argparse
 import os
@@ -23,6 +23,35 @@ def main(argv=None):
     p.add_argument("--out", required=True, help="package directory to write")
     p.add_argument("--since", help="an earlier package: list what is stale and the steps to rerun")
     p.add_argument("--index", help="index database to reuse when it holds HEAD with the files as they are now")
+
+    p = sub.add_parser("packs", help="write the context packs of phase 2 into a package (and the digests for steps 10 to 16)")
+    p.add_argument("package", help="package directory (lantern prepare)")
+    p.add_argument("--knowledge", help="knowledge directory: batches by concept, each file with its concept and layer")
+    p.add_argument("--style", help="the style card (Markdown), put at the top of every pack")
+    p.add_argument("--pack-tokens", type=int, required=True, help="pack size in tokens (characters / 4)")
+    p.add_argument("--pilot", action="store_true", help="pilot packs (step 9) for --files, in packs/pilot-<N>/")
+    p.add_argument("--files", help="comma-separated paths, or @file with one path per line (with --pilot)")
+    p.add_argument("--batch-files", type=int, default=20, help="files per batch (default 20)")
+
+    p = sub.add_parser("checks", help="run one of the package's fixed checks; prints a JSON result, exit 1 on failure")
+    p.add_argument("package", help="package directory (lantern prepare)")
+    p.add_argument("name", choices=["concepts", "roundtrip-sample", "roundtrip-score", "coverage", "crosscheck",
+                                    "audit-sample", "audit-score", "questions", "questions-score"])
+    p.add_argument("--knowledge", help="knowledge directory")
+    p.add_argument("--findings", help="JSON list of miss ids (or {id: reason}) recorded as findings about the project")
+    p.add_argument("--added-edges", help="JSON rows {from, to} (paths or qualified names): the added edges of step 3")
+    p.add_argument("--sections", help="JSON rows {doc, anchor, kind, no_code}: the section table of step 4b")
+    p.add_argument("--seed", type=int, default=1, help="random seed of a sample (default 1)")
+    p.add_argument("--dir", help="roundtrip-sample: directory for goldfish.json and key.json")
+    p.add_argument("--key", help="roundtrip-score: key.json")
+    p.add_argument("--answers", help="the goldfish's answers, JSON {id: answer}")
+    p.add_argument("--only", help="coverage: the files to check (JSON list or one path per line)")
+    p.add_argument("--verified", help="audit-sample: verified notes (work/14-verify.json: rows with key)")
+    p.add_argument("--verdicts", help="audit-score: JSON {note id: correct | error}")
+    p.add_argument("--claims", help="audit-score: JSON {path: [{claim, stated}]} of the two-sided check")
+    p.add_argument("--inputs", help="questions: JSON rows {key, path, line} of 02-inputs")
+    p.add_argument("--questions", help="questions-score: the questions result")
+    p.add_argument("--out", help="write the JSON result here instead of standard output")
 
     p = sub.add_parser("serve", help="serve the web page for an index")
     p.add_argument("--db", required=True)
@@ -99,6 +128,38 @@ def main(argv=None):
                 sys.exit(f"no such file or directory: {path}")
         prepare(a.repo, a.out, config_path=a.config, since=a.since, index=a.index, log=lambda m: print(m, flush=True))
         return 0
+    if a.cmd == "packs":
+        from lantern.prepare import packs
+
+        files = None
+        if a.files:
+            if a.files.startswith("@"):
+                with open(a.files[1:], encoding="utf-8") as f:
+                    files = [x.strip() for x in f if x.strip() and not x.startswith("#")]
+            else:
+                files = [x.strip() for x in a.files.split(",") if x.strip()]
+        packs.run(a.package, knowledge=a.knowledge, style=a.style, pack_tokens=a.pack_tokens, files=files,
+                  pilot=a.pilot, batch_files=a.batch_files, log=lambda m: print(m, flush=True))
+        return 0
+    if a.cmd == "checks":
+        from lantern.prepare import checks
+        from lantern.prepare.util import dumps
+
+        need = {"concepts": ["knowledge"], "roundtrip-sample": ["knowledge", "dir"], "roundtrip-score": ["key", "answers"],
+                "coverage": ["knowledge"], "crosscheck": ["knowledge"], "audit-sample": ["knowledge"],
+                "audit-score": ["verdicts"], "questions": [], "questions-score": ["questions", "answers"]}[a.name]
+        missing = [f"--{k.replace('_', '-')}" for k in need if not getattr(a, k)]
+        if missing:
+            sys.exit(f"lantern checks {a.name}: needs {' '.join(missing)}")
+        r = checks.main(a.package, a.name, a)
+        text = dumps(r)
+        if a.out:
+            with open(a.out, "w", encoding="utf-8") as f:
+                f.write(text)
+            print(f"{a.name}: {'pass' if r.get('pass') else 'fail'} (result in {a.out})")
+        else:
+            sys.stdout.write(text)
+        return 0 if r.get("pass") else 1
     if a.cmd == "serve":
         from lantern.server import serve
 

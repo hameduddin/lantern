@@ -97,21 +97,22 @@ def run(repo, cfg, files, log):
     # multiprocessing semaphores, which some sandboxes forbid, and isolates libclang crashes.
     results = []
     with ThreadPoolExecutor(max_workers=min(jobs, max(1, len(tasks)))) as pool:
-        futs = {pool.submit(_run_worker, t): t[0]["file"] for t in tasks}
+        futs = {pool.submit(_run_worker, t): (k, t[0]["file"]) for k, t in enumerate(tasks)}
         for fut in as_completed(futs):
             done += 1
             res = fut.result()
-            rel = _rel(futs[fut], root)
-            results.append((rel, res))
+            k, path = futs[fut]
+            rel = _rel(path, root)
+            results.append((rel, k, res))
             log(f"[{done}/{len(tasks)}] {rel} {res['seconds']:.1f}s"
                 + (f" ({len(res['errors'])} errors)" if res["errors"] else ""))
     log(f"parsed in {time.time() - t0:.0f}s")
-    # merge in file order, not completion order, so the same inputs give the same index
-    results.sort(key=lambda r: r[0])
-    for rel, res in results:
+    # merge in file order, then compile-command order, not completion order, so the same inputs give the same index
+    results.sort(key=lambda r: (r[0], r[1]))
+    for rel, _, res in results:
         if res["errors"]:
             data.warnings.append(f"{rel}: {len(res['errors'])} errors, first: {res['errors'][0]}")
-    results = [res for _, res in results]
+    results = [res for _, _, res in results]
     split = split_duplicate_definitions(results)
     if split:
         log(f"{len(split)} names defined in several translation units are keyed by file: "

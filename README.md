@@ -39,6 +39,8 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
 
     lantern index    <repo> --db <name.index.sqlite> [--compdb <compile_commands.json>] [--config lantern.toml] [--jobs N]
     lantern prepare  <repo> --out <package> [--config lantern.toml] [--since <package>] [--index <name.index.sqlite>]
+    lantern packs    <package> (--knowledge <dir> | --pilot --files <a,b,...|@list>) --pack-tokens N [--style <card.md>]
+    lantern checks   <package> <check> [options] [--out <result.json>]      # exit 0 pass, 1 fail
     lantern build-db --index <name.index.sqlite> --knowledge <repo>/docs/lantern --math <repo>/docs/math
                      --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
     lantern build    --db <name.lantern.sqlite> --out <page.html> [--cache <dir>] [--dot <path>] [--texbin <dir>]
@@ -354,14 +356,17 @@ lines were added. What cannot be re-attached is listed and left unchanged.
 
 `lantern prepare` writes the input package of the knowledge agent (phase 1 of section 7 of
 docs/knowledge-agent-instructions.md): everything that can be produced without judgement, from the
-index, git and the repository's files. The repository is only read.
+index, git and the repository's files. The repository is only read: `--out` may not be the repository or a
+directory that holds it, and a non-empty `--out` must already be a package (its MANIFEST.json has format
+`lantern-prepare`), since prepare replaces the package's parts. `--index` may name the package's own
+`index.sqlite`; it is read before the package is cleaned.
 
     bin/lantern prepare ~/Developer/myproject --config ~/Developer/myproject/docs/lantern/lantern.toml --out pkg
     bin/lantern prepare ~/Developer/myproject --out pkg2 --since pkg      # what changed since pkg
 
 | Part | Contents |
 | --- | --- |
-| `MANIFEST.json` | per part: what it is, the steps that read it, input hashes, output hashes (sha256 per file); the commit, files differing from it, whether the clone is shallow; tool versions; timings; `later` lists `checks/` and `packs/` (not built yet); with `--since`, the parts changed, the stale items and the steps to rerun |
+| `MANIFEST.json` | per part: what it is, the steps that read it, input hashes, output hashes (sha256 per file); the commit, files differing from it, whether the clone is shallow; tool versions; timings; `later` lists `packs/` until `lantern packs` has run, which adds the part `packs`; with `--since`, the parts changed, the stale items (changed, added and removed files, the files that include, call or use them or that they use, one level, hubs and tests included, and the test cases that reach them) and the steps to rerun |
 | `index.sqlite`, `index.log` | the index database and the full log of the run (every warning). `--index <db>` reuses a database that holds HEAD with the files as they are now; `--since` reuses the old package's when files, config and compile commands are unchanged |
 | `skeleton/` | `inventory.json` (per file: language, lines, module, folder, class code/test/generated, sha256, symbol counts, build targets, first sentence of the leading comment), `declarations.jsonl`, `deps.json` (module and folder edges by kind, strongly connected components, include cycles between files), `entry_points.json` and `runpaths/` (call tree in call-site order from each `main`, configured entry point and Python main block; repeated subtrees and large subtrees marked), `types_crossing.json`, `missing_edges.jsonl` (functions used as values, callables stored in fields, registration calls), `long_functions.txt` (statement outlines) |
 | `build/build.json` | from the build tree (the compile commands' directory or `[prepare] build_dir`): CMake File API targets with sources, dependencies and artifacts (when a reply exists; otherwise the status says how to get one), CTest tests with labels and their targets, generated headers with their templates, indexed sources without a compile command |
@@ -369,14 +374,112 @@ index, git and the repository's files. The repository is only read.
 | `history/` | `commits.jsonl` (hash, date, subject, body, merge and mass flags), `files.json` (per file: commits without mass commits, the records and documents naming it), `summary.json` |
 | `tests/` | `cases.jsonl` (name, tags, lines, functions called, files reached, reference files named), `summary.json` |
 | `evidence/` | `hubs.json`, `file_graph.jsonl` (weighted, hubs and tests removed, coupling added), `clusters.json` (Louvain, with module and folder agreement, coupling and tests inside, modules split across clusters), `coupling.jsonl`, `cocoverage.jsonl`, `centrality_functions.jsonl` and `centrality_files.json` (PageRank, fan-in and fan-out, reachability from production entry points; code ranks before generated and test code) |
-| `digest/digest.md` | ranked summary capped at `[prepare] digest_tokens`, each section naming its data |
+| `digest/digest.md` | ranked summary capped near `[prepare] digest_tokens`, each section naming its data (one digest for steps 2 to 9) |
 | `stats.json`, `estimate.json` | project statistics; items and estimated tokens per step |
+| `checks/checks.json` | the fixed thresholds, edge weights and commands of `lantern checks`, with the sha256 of `lantern/prepare/checks.py`; a check warns when the code or thresholds differ from those the package was prepared with |
 
-Every file except MANIFEST.json is deterministic: the same inputs give byte-identical outputs (keys
-sorted, no times). index.sqlite holds the time it was made; MANIFEST.json gives a content hash for it.
+Every file except MANIFEST.json and index.log is deterministic: the same inputs give byte-identical outputs
+(keys sorted, no times). index.sqlite holds the time it was made; MANIFEST.json gives a content hash for it.
 Records are found without configuration when three or more documents of one folder carry distinct ids at
 the start of their file names (`0007-use-x.md`); `[prepare] records` names them otherwise. Rename
 history is not followed. A build tree is only read, never configured.
+
+## Context packs (lantern packs)
+
+Phase 2 of section 7 of docs/knowledge-agent-instructions.md, run on a package after step 9:
+
+    bin/lantern packs pkg --pilot --pack-tokens 15000 --files src/a.cpp,src/b.hpp     # step 9: packs/pilot-15000/
+    bin/lantern packs pkg --knowledge <repo>/docs/lantern --style work/09-style-card.md --pack-tokens 15000
+
+One pack per batch of files, `packs/<run>/batch-NNN.md`, at most `--pack-tokens` tokens (characters / 4)
+for the whole batch: the style card and the list of files (language, lines, centrality rank, sha256, leading
+comment) are never cut; then per file its concept (with the titles above it) and layer, declarations,
+callers and callees in other files, math references (code lines citing a label, with the equation's text;
+symbol table rows), document references (section, date, line), test cases that reach it, and history. The
+files' text is not in the pack: a worker reads the files the pack lists and checks their sha256.
+
+- **Batches.** With `--knowledge`: groups (concepts without children) in tree order, joined while a batch
+  stays at `--batch-files` (20) files or fewer, a larger group split evenly; files in centrality order; batches
+  in the order of their most central file. Files in no group form the last batches. With `--pilot`: the
+  files given, in that order, 20 per batch, in `packs/pilot-<N>/` so pilots of two sizes sit side by side.
+- **Ranking for the cut.** Tier 1: concept, layer, declarations (fields, enumerators and namespaces are tier
+  3). Tier 2: callers and callees (eight per symbol; the rest tier 3), math and document references, the
+  last three commits of the 5 percent most central files. Tier 3: the rest. Entries are taken in the order
+  (tier, the file's centrality rank, their order in the file) while they fit; the end of each pack and
+  `packs/index.json` count what was cut per section.
+- `packs/index.json` records each run (pack size, style card and knowledge hashes, batches with files,
+  tokens and cuts); MANIFEST.json gets the part `packs`. With `--knowledge`, `packs/digest/10.md` to
+  `16.md` are the digests of steps 10 to 16 (batches with public symbols, the most central files,
+  kernels and long functions, reference files, the commands and thresholds of the checks). A new
+  `lantern prepare` into the package removes `packs/`. Outputs are deterministic.
+
+## Checks (lantern checks)
+
+The fixed checks the knowledge agent runs on its own outputs (sections 6.2, 8 and 11 item 2 of the
+instructions). Thresholds, weights and formulas are code (`THRESHOLDS` in lantern/prepare/checks.py),
+copied with the module's hash into `checks/checks.json` by `lantern prepare`. Each prints a JSON result
+(`pass`, per gate its items, open misses, recorded findings and numbers) and exits 0 or 1.
+
+| Check | Step | Inputs |
+| --- | --- | --- |
+| `concepts` | 6, gates 1 to 4 and the description rule of gate 5 | `--knowledge`, `--added-edges` (JSON rows {from, to}: paths or qualified names) |
+| `roundtrip-sample`, `roundtrip-score` | 6, gate 5 | `--knowledge --seed --dir`; then `--key <dir>/key.json --answers` (JSON {file id: group id}) |
+| `coverage` | 10 | `--knowledge`, `--only` (the files processed within the budget) |
+| `crosscheck` | 13 | `--knowledge`, `--sections` (JSON rows {doc, anchor, kind, no_code} of step 4b), `--added-edges` |
+| `audit-sample`, `audit-score` | 14 | `--knowledge --seed [--verified]`; then `--verdicts` (JSON {note id: correct or error}) and `--claims` (JSON {path: [{claim, stated}]}) |
+| `questions`, `questions-score` | 15 | `--seed [--inputs]` (JSON rows {key, path, line} of step 2); then `--questions <result> --answers` |
+
+`--findings` (a JSON list of miss ids, or {id: reason}) records misses as findings about the project: a
+gate passes when every miss is fixed or recorded and the recorded ones are at most 2 percent (rounded
+down) of the items the gate checks.
+
+Where the instructions leave a formula open, the checks read it as follows:
+
+- **Groups and the root.** A group is a concept without children. One top concept is the root; with
+  several, the size gate reports it (`size:roots`) and an implicit root above them counts for the 2 to 9
+  children and for depth (its children are at depth 1; at most 4).
+- **Conductance.** An undirected graph of the indexed files without utility hubs (tests kept): 1.0 per call,
+  0.5 per include, 0.25 per use of a type, plus change coupling 0.5 x the pair's shared commit share
+  (commits changing both divided by the changes of the less changed file). Conductance = weight leaving the
+  group / min(volume of the group, volume of the rest), volume = sum of weighted degrees; groups of one or
+  two files are exempt; it fails at 0.5 or more.
+- **Flow evidence.** A flow has evidence when a call, include or use joins the files of its two ends
+  (each end's subtree, without the files both hold) in either direction, or an added edge does. A flow
+  with an end that holds no indexed file (inputs, outputs) is listed as unchecked, not as a miss. Traffic
+  between siblings uses the same graph without coupling; among the n(n-1)/2 pairs of one parent's
+  children, the ceil(10 percent) with the most traffic (ties included, traffic above 0) need a flow
+  between any concepts of their two subtrees, in either direction. Direction is reported per flow (counts
+  of calls, includes and uses each way), not gated.
+- **Descriptions.** A folder counts when written with a slash or as code; a namespace when written as
+  code or followed by `::`; files and symbols are indexed paths and qualified names written as code or
+  shaped like code (`::`, `_`, an inner capital); at most three.
+- **Round trip.** The sample is 200 files (all, if fewer) placed in exactly one group, drawn with `--seed`.
+  The goldfish gets the groups (id, title, description, titles above) and per anonymous file its language,
+  leading comment and declarations (kind, qualified name, signature, doc), with every repository path,
+  folder and module name in the text replaced. A file's folder matches its group when it is the most
+  common folder among the group's files.
+- **Citations.** `[[name]]` resolves to a qualified name defined in one file, or `name@path`, or a concept,
+  layer, folder, file or label; a plain name is a miss. A line citation in a symbol note must overlap that
+  symbol's extent when it cites the symbol's file. The existence ratio is resolved / all `[[...]]`.
+- **Call claims.** A symbol note speaks for its symbol, a region for its innermost enclosing function, a
+  file note for the file's functions; a claim elsewhere, or on Python code that the index lacks, is listed
+  as unchecked.
+- **Identifiers outside citations.** Outside `[[...]]`, backticks and `$math$`: a word with `::`, `_`, a dot
+  or an inner capital that equals an indexed qualified name (or, without a dot, an indexed name).
+- **Math.** Each symbol of the anchors table (comma separated, notes in parentheses dropped) occurs in the
+  text of the file its row names; every label a code line cites is a label of the notes.
+- **Coverage.** Every indexed file needs a note; public symbols: in C and C++ functions, classes, structs,
+  unions, enums and namespace variables declared or defined in a header, fields and enumerators only with
+  a doc comment, macros used in another file; in Python module-level functions and classes and methods of
+  public classes, without a leading underscore; entry points always; test files only their test cases,
+  keyed by the case name (`name` or `name@path`).
+- **Audit.** Written notes are file, symbol and region notes with text; when any carries
+  `provenance.verified` (or is in `--verified`), only those. The sample is max(30, ceil(5 percent)); the
+  two-sided check takes the ceil(2 percent) most central files and a random ceil(3 percent) of the rest.
+  Both rates are needed to pass.
+- **Questions.** Five kinds take turns (caller, document, equation, input, test); a kind without a source
+  is skipped and listed. Each question lists every id that answers it; an answer counts when, without
+  backticks, `@path` and `()`, it equals one of them.
 
 ## Configuration: lantern.toml
 
@@ -427,7 +530,7 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     prefer_paths = []                       # when a file section's path matches several files, these first
 
     [prepare]                               # lantern prepare (defaults in lantern/prepare/util.py DEFAULTS)
-    documents = ["*.md", "*.rst", "*.tex", "*.txt", "README", ...]  # files read as documents
+    documents = ["*.md", "*.rst", "*.tex", "README", "README.txt", ...]  # files read as documents (no other *.txt)
     documents_exclude = ["CMakeLists.txt", "LICENSE*", ...]
     authority = []                          # document globs in order of authority, first is highest
     records = []                            # record globs (decisions, reviews); empty: found by file name ids
@@ -435,8 +538,8 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     code_macros = ["texttt", "lstinline"]   # LaTeX macros whose arguments are code (with [math] code_macro)
     external_prefixes = ["std::"]           # names of other libraries: reported as external, not as drift
     section_dates = true                    # date sections by git blame
-    mass_commit_files = 20                  # a mass commit touches more than max(this,
-    mass_commit_fraction = 0.1              #   this fraction of the tracked files)
+    mass_commit_files = 50                  # a mass commit touches more than this many files or more than
+    mass_commit_fraction = 0.2              #   this fraction of the tracked files, and always more than 20
     tests = ["test/**", "tests/**", "*_test.*", "test_*.*", ...]     # test files
     test_macros = ["TEST_CASE", "TEST", "TEST_F", "BOOST_AUTO_TEST_CASE", ...]  # where a C/C++ case starts
     entry_points = []                       # qualified names of extra entry points (framework callbacks)

@@ -37,7 +37,14 @@ class Prepare(unittest.TestCase):
                          "estimate.json", "build"):
                 self.assertIn(part, m["parts"])
                 self.assertTrue(m["parts"][part]["outputs"], part)
-            self.assertIn("checks", m["later"])
+            self.assertIn("checks/checks.json", m["parts"]["checks"]["outputs"])
+            self.assertIn("packs", m["later"])
+            # --out must not be the repository or a directory that is not a package (nothing is deleted)
+            with self.assertRaises(SystemExit):
+                prepare(repo, repo, log=lambda s: None)
+            with self.assertRaises(SystemExit):
+                prepare(repo, os.path.join(repo, ".."), log=lambda s: None)
+            self.assertTrue(os.path.exists(os.path.join(repo, "README.md")))
             with open(os.path.join(a, "skeleton", "entry_points.json")) as f:
                 self.assertEqual([e["path"] for e in json.load(f)], ["src/main.cpp"])
             with open(os.path.join(a, "docs", "documents.json")) as f:
@@ -52,8 +59,36 @@ class Prepare(unittest.TestCase):
             for part in m["parts"]:
                 if part != "index.sqlite":
                     self.assertEqual(m["parts"][part]["outputs"], m2["parts"][part]["outputs"], part)
+            # --index may name the package's own index, which is read before the package is cleaned
+            m3 = prepare(repo, a, index=os.path.join(a, "index.sqlite"), log=lambda s: None)
+            self.assertEqual(m3["parts"]["index.sqlite"]["made"]["how"], "reused --index")
+            self._packs_and_checks(a)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+    def _packs_and_checks(self, pkg):
+        from lantern.prepare import checks, packs
+
+        with open(os.path.join(pkg, "skeleton", "inventory.json")) as f:
+            paths = [r["path"] for r in json.load(f)]
+        know = os.path.join(pkg, "..", "knowledge")
+        os.makedirs(know)
+        half = len(paths) // 2
+        with open(os.path.join(know, "concepts.json"), "w") as f:
+            json.dump({"concepts": [{"id": "top", "title": "Top", "parent": None, "plain": "All of it."},
+                                    {"id": "a", "title": "A", "parent": "top", "plain": "First.", "members": paths[:half]},
+                                    {"id": "b", "title": "B", "parent": "top", "plain": "Second.", "members": paths[half:]}],
+                       "flows": [{"from": "a", "to": "b", "label": "data"}]}, f)
+        run = packs.run(pkg, knowledge=know, pack_tokens=400, log=lambda s: None)
+        self.assertEqual(sorted(p for b in run["batches"] for p in b["files"]), sorted(paths))
+        self.assertTrue(all(b["tokens"] <= 400 for b in run["batches"]))
+        self.assertTrue(os.path.exists(os.path.join(pkg, "packs", "digest", "10.md")))
+        r = checks.concepts(pkg, know)
+        self.assertTrue(r["gates"]["1 coverage"]["pass"])
+        self.assertTrue(r["gates"]["2 size"]["pass"])
+        cov = checks.coverage(pkg, know)
+        self.assertEqual(cov["gates"]["file notes"]["numbers"]["with_note"], 0)
 
 
 if __name__ == "__main__":

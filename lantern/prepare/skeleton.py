@@ -85,13 +85,16 @@ class Graph:
 
 
 def entry_points(ix, g, s):
-    """Functions named main, extra entry points from [prepare] entry_points, Python files with a main block."""
+    """C and C++ functions named main, extra entry points from [prepare] entry_points, Python files with a main
+    block."""
     out = []
     extra = set(s["entry_points"])
     for sid, sym in sorted(ix.symbols.items(), key=lambda kv: (ix.sym_path(kv[0]), kv[1]["start_line"] or 0)):
         if not is_function(sym) or not sym["is_defined"]:
             continue
-        if sym["name"] == "main" and "::" not in sym["qualified_name"] or sym["qualified_name"] in extra:
+        c_main = sym["name"] == "main" and "::" not in sym["qualified_name"] \
+            and ix.files[sym["file_id"]]["language"] in ("c", "cpp")
+        if c_main or sym["qualified_name"] in extra:
             out.append({"kind": "main" if sym["name"] == "main" else "configured", "symbol": sid,
                         "name": sym["qualified_name"], "path": ix.sym_path(sid), "line": sym["start_line"],
                         "test": g.cls[sym["file_id"]] == "test"})
@@ -254,9 +257,13 @@ def build(out_dir, ix, g, s, build_info, log):
 
     # entry points and run paths
     rp_dir = os.path.join(d, "runpaths")
-    ep_rows = []
+    ep_rows, used = [], set()
     for k, ep in enumerate(eps):
         name = re.sub(r"[^\w.\-]+", "_", ep["path"]) + (f"__{ep['name']}" if ep["kind"] == "configured" else "")
+        base, n = name, 2
+        while name.lower() in used:  # a/b_c.py and a_b/c.py give the same name
+            name, n = f"{base}__{n}", n + 1
+        used.add(name.lower())
         lines = run_path(ix, g, ep, s)
         write_text(os.path.join(rp_dir, name + ".txt"), "\n".join(lines) + "\n")
         ep_rows.append({k2: v for k2, v in ep.items() if k2 != "symbol"} | {"runpath": f"skeleton/runpaths/{name}.txt",

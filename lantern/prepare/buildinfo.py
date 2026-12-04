@@ -92,6 +92,8 @@ def _cmake_args(s):
         m = re.match(r"\[(=*)\[", s[i:])
         if m:
             end = s.find("]" + m.group(1) + "]", i + m.end())
+            if end < 0:  # unterminated: the argument runs to the end
+                end = len(s)
             out.append(s[i + m.end():end])
             i = end + len(m.group(1)) + 2
         elif c == '"':
@@ -188,22 +190,23 @@ def build(repo, out_dir, cfg, s, ix, tracked, log):
     generated = []
     for inc in sorted(bincs):
         for root, dirs, names in os.walk(inc):
-            dirs[:] = sorted(x for x in dirs if x not in ("CMakeFiles",))
+            dirs[:] = sorted(x for x in dirs if x not in ("CMakeFiles", "_deps")
+                             and os.path.join(root, x) not in bincs)  # nested include dirs: walked once
             for n in sorted(names):
                 if os.path.splitext(n)[1] in (".h", ".hpp", ".hh", ".hxx", ".inc", ".inl"):
                     p = os.path.join(root, n)
                     rel_b = os.path.relpath(p, bdir).replace(os.sep, "/")
                     generated.append({"path": rel_b, "include_as": os.path.relpath(p, inc).replace(os.sep, "/")})
     # templates: repository files named like a generated file plus a suffix (.in, .cmake, ...)
-    tracked_names = {}
+    by_prefix = {}  # every part of a file name before one of its dots -> (name, path)
     for f in tracked:
-        tracked_names.setdefault(os.path.basename(f), []).append(f)
+        n = os.path.basename(f)
+        for i in [i for i, ch in enumerate(n) if ch == "."]:
+            by_prefix.setdefault(n[:i], []).append((n, f))
     for g in generated:
         base = os.path.basename(g["path"])
-        g["templates"] = sorted(p for n, ps in tracked_names.items() if n != base and n.startswith(base + ".")
-                                for p in ps) or sorted(p for n, ps in tracked_names.items()
-                                                       if n.startswith(os.path.splitext(base)[0] + ".")
-                                                       and n.endswith(".in") for p in ps)
+        g["templates"] = sorted(p for n, p in by_prefix.get(base, []) if n != base) or sorted(
+            p for n, p in by_prefix.get(os.path.splitext(base)[0], []) if n.endswith(".in"))
     info["generated_headers"] = generated
     indexed_cxx = sorted(p for p, f in ix.file_by_path.items() if f["language"] in ("cpp", "c")
                          and os.path.splitext(p)[1] in (".c", ".cc", ".cpp", ".cxx", ".c++", ".cu"))

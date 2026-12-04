@@ -12,22 +12,24 @@ from lantern.globs import match_any
 # [prepare] in lantern.toml. Every key is optional; these defaults suit any project (README).
 DEFAULTS = {
     # documents: files read as documents (globs), minus documents_exclude
-    "documents": ["*.md", "*.markdown", "*.rst", "*.adoc", "*.tex", "*.txt",
-                  "README", "NEWS", "TODO", "CHANGES", "CHANGELOG", "HISTORY"],
+    "documents": ["*.md", "*.markdown", "*.rst", "*.adoc", "*.tex",
+                  "README", "README.txt", "NEWS", "NEWS.txt", "TODO", "TODO.txt", "CHANGES", "CHANGES.txt",
+                  "CHANGELOG", "CHANGELOG.txt", "HISTORY", "HISTORY.txt"],
     "documents_exclude": ["CMakeLists.txt", "LICENSE*", "COPYING*", "requirements*.txt"],
     # the order of authority of documents (globs, first is highest); unmatched documents get none
     "authority": [],
     # records (decisions, reviews): globs; empty means found from file names that carry an id
     "records": [],
     "record_pattern": r"^(\d{3,})[-_ .]",  # an id at the start of a file name
-    "section_dates": True,
+    "section_dates": True,  # date each document section by git blame of its lines
     # code names in documents: LaTeX macros whose arguments are code (with [math] code_macro), and
     # prefixes of names that belong to other libraries (reported as external, not as drift)
     "code_macros": ["texttt", "lstinline"],
-    "external_prefixes": ["std::"],  # date each document section by git blame of its lines
-    # history: a commit is a mass commit when it touches more than max(files, fraction x tracked files)
-    "mass_commit_files": 20,
-    "mass_commit_fraction": 0.1,
+    "external_prefixes": ["std::"],
+    # history: a commit is a mass commit when it touches more than mass_commit_files files or more than
+    # mass_commit_fraction of the tracked files (section 2), but never at MASS_COMMIT_FLOOR files or fewer
+    "mass_commit_files": 50,
+    "mass_commit_fraction": 0.2,
     # tests
     "tests": ["test/**", "tests/**", "testing/**", "*_test.*", "*_tests.*", "test_*.*", "*_unittest.*"],
     "test_macros": ["TEST_CASE", "TEST_CASE_METHOD", "TEMPLATE_TEST_CASE", "SCENARIO", "TEST", "TEST_F",
@@ -55,6 +57,7 @@ DEFAULTS = {
 }
 
 CHARS_PER_TOKEN = 4  # token estimates: characters / 4
+MASS_COMMIT_FLOOR = 20  # a commit of this many files or fewer is never a mass commit, in a small repository too
 
 
 def settings(cfg):
@@ -236,8 +239,14 @@ class IndexView:
         h.update(self.indexer.encode())
         for f in sorted(self.files.values(), key=lambda f: f["path"]):
             h.update(f"{f['path']}\0{f['sha256']}\0".encode())
-        h.update(str(len(self.symbols)).encode())
-        h.update(str(len(self.rels)).encode())
+        for s in sorted(self.symbols.values(), key=lambda s: (s["key"], s["file_id"], s["start_line"] or 0)):
+            h.update(f"{s['key']}\0{self.path(s['file_id'])}\0{s['kind']}\0{s['start_line']}\0{s['end_line']}\0"
+                     f"{s['is_defined']}\0{s['signature']}\n".encode())
+        rows = sorted((r["kind"], self.symbols[r["src"]]["key"] if r["src"] is not None else "",
+                       self.symbols[r["dst"]]["key"] if r["dst"] is not None else "", self.path(r["sf"]) or "",
+                       self.path(r["df"]) or "", self.path(r["site_file"]) or "", r["site_line"] or 0) for r in self.rels)
+        for r in rows:
+            h.update(("\0".join(map(str, r)) + "\n").encode())
         return h.hexdigest()
 
 

@@ -20,9 +20,9 @@ checks that this Lantern provides the items below (`lantern --help`, the README)
 | Needed | For | Status today |
 | --- | --- | --- |
 | `lantern index` with the libclang backend | the index database | present |
-| `lantern prepare` (section 7, phase 1) | the input package | present, without `checks/` |
-| `lantern packs`, with `--pilot --pack-tokens N` (section 7, phase 2) | context packs, later digests | missing |
-| `checks/` in the package: the step 6 gates, the step 13 checks, the step 14 audit sampler, the step 15 question generator | grading by fixed rules | missing |
+| `lantern prepare` (section 7, phase 1) | the input package | present |
+| `lantern packs`, with `--pilot --pack-tokens N` (section 7, phase 2) | context packs, later digests | present |
+| `checks/` in the package: the step 6 gates, the step 13 checks, the step 14 audit sampler, the step 15 question generator | grading by fixed rules | present (`lantern checks`; `checks/checks.json` holds the thresholds) |
 | the citation kinds of section 9 in `lantern check` and `build-db`, resolving names the same way in both | steps 10 to 13 | missing (`check` rejects every new kind today, and `check` and `build` resolve names differently) |
 
 **With a workaround** (the agent uses the workaround and lists the item in the report):
@@ -183,7 +183,8 @@ finished step unless an input's hash has changed.
 
 ### 6.2 Every step has the same form
 
-- **Reads**: from step 2 on, the step's digest (`digest/<step>.md`) first, then the earlier artifacts
+- **Reads**: from step 2 on, the step's digest first (`digest/digest.md` for steps 2 to 9, written once for
+  all of them and named `digest/03` and so on below; `packs/digest/<step>.md` for steps 10 to 16), then the earlier artifacts
   it names, then targeted queries into the package's data. If something is missing, the earlier step was
   not finished.
 - **Does**: the work, by script where it can be, by judgement where it must be.
@@ -251,7 +252,7 @@ Rules for every goldfish:
 
 Everything that can be produced without judgement is produced by Lantern, in two phases.
 
-**Phase 1, at step 1** (present in Lantern, except `checks/`; section 1):
+**Phase 1, at step 1** (present in Lantern; section 1):
 
     lantern prepare <repo> --config docs/lantern/lantern.toml --out <package> [--since <package>]
 
@@ -270,17 +271,21 @@ Everything that can be produced without judgement is produced by Lantern, in two
 | `estimate.json` | items and estimated tokens per step |
 | `checks/` | the step 6 gates (weights and formulas as code), the step 13 checks, the step 14 audit sampler and the step 15 question generator, with their fixed thresholds |
 
-**Phase 2, after step 9** (missing in Lantern today):
+**Phase 2, after step 9** (present in Lantern):
 
     lantern packs <package> --pilot --pack-tokens N --files <list>        (step 9, before the style card)
     lantern packs <package> --knowledge docs/lantern --style docs/lantern/work/09-style-card.md --pack-tokens N
 
 writes `packs/` (one context pack per batch: the style card, the file's concept and layer, its
 declarations, callers and callees, document and math references, cut to the pack size chosen in step 9)
-and the digests for steps 10 to 16.
+and the digests for steps 10 to 16 (`packs/digest/<step>.md`). The packs do not hold the files' text: the
+worker reads the batch's files, which the pack lists with their sha256. The checks run as
+`lantern checks <package> <check>` (the README lists them and their inputs).
 
-With `--since`, only what changed is recomputed, with changes propagated through the dependency graph
-to the items that depend on them [14]; `MANIFEST.json` lists the stale items and the steps to rerun.
+With `--since`, every part is recomputed and compared with the old package by its output hashes; files
+changed, added or removed are stale together with the files that include, call or use them or that they
+use (one level of the dependency graph [14]) and the test cases that reach them; `MANIFEST.json` lists the
+stale items and the steps to rerun.
 
 **Keeping the package from misleading the agent.** More input is not better input.
 - **Digest and data.** Digests are capped and ranked; the rest is data, opened only by targeted queries

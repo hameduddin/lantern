@@ -11,7 +11,7 @@ import time
 
 from lantern import __version__
 from lantern.config import load_config
-from lantern.prepare import buildinfo, digest, documents, evidence, history, skeleton, testcases
+from lantern.prepare import buildinfo, checks, digest, documents, evidence, history, skeleton, testcases
 from lantern.prepare.util import (IndexView, dumps, git, settings, sha256_file, sha256_json, tracked_files,
                                   tree_hashes, write_json, write_text)
 
@@ -34,11 +34,12 @@ PARTS = {
     "digest": ("a ranked summary capped near [prepare] digest_tokens, with pointers into the data", [2, 3, 4]),
     "stats.json": ("project statistics", [15]),
     "estimate.json": ("items and estimated tokens per step", [1]),
+    "checks": ("checks.json: the fixed thresholds, weights and commands of lantern checks (step 6 gates, step 10 "
+               "coverage, step 13 cross-checks, step 14 audit, step 15 questions) and the hash of their code",
+               [6, 10, 13, 14, 15]),
 }
 LATER = {
-    "checks": "not built yet: the step 6 gates, the step 13 checks, the step 14 audit sampler, the step 15 question "
-              "generator (section 11 item 2)",
-    "packs": "not built yet: lantern packs, phase 2 (section 11 item 1)",
+    "packs": "written by lantern packs (phase 2, after step 9): packs/ and the digests for steps 10 to 16",
 }
 
 
@@ -91,7 +92,8 @@ def _make_index(repo, out, cfg, config_path, head, index, since_dir, old, inputs
         log(f"index: not reusing {index}: {why}")
         lines.append(f"not reusing {os.path.abspath(index)}: {why}")
     if since_dir and old and old.get("parts", {}).get("index.sqlite", {}).get("inputs") == inputs \
-            and os.path.exists(os.path.join(since_dir, "index.sqlite")):
+            and os.path.exists(os.path.join(since_dir, "index.sqlite")) \
+            and _index_matches(os.path.join(since_dir, "index.sqlite"), head, current) is None:
         shutil.copyfile(os.path.join(since_dir, "index.sqlite"), db_path)
         prev = os.path.join(since_dir, "index.log")
         if os.path.exists(prev):
@@ -109,7 +111,7 @@ def _make_index(repo, out, cfg, config_path, head, index, since_dir, old, inputs
     return {"how": "indexed"}
 
 
-def _stale(old_dir, out, ev_files, cases):
+def _stale(old_dir, out, ix, s, cases):
     """Items whose inputs changed since the old package, with the items that depend on them."""
     def load(rel, default):
         p = os.path.join(old_dir, rel)
@@ -131,9 +133,14 @@ def _stale(old_dir, out, ev_files, cases):
     changed = sorted(p for p in set(o_inv) & set(n_inv) if o_inv[p] != n_inv[p])
     added, removed = sorted(set(n_inv) - set(o_inv)), sorted(set(o_inv) - set(n_inv))
     touched = set(changed) | set(added) | set(removed)
-    edges = new("evidence/file_graph.jsonl")
-    dependents = sorted({e["a"] if e["b"] in touched else e["b"] for e in edges
-                         if (e["a"] in touched) != (e["b"] in touched)})
+    # every include, call and use, hubs and tests included; removed files' edges come from the old index
+    edges = set(evidence.file_edges(ix, s))
+    old_db = os.path.join(old_dir, "index.sqlite")
+    if removed and os.path.exists(old_db):
+        old_ix = IndexView(old_db)
+        edges |= {e for e in evidence.file_edges(old_ix, s) if e[0] in removed or e[1] in removed}
+        old_ix.db.close()
+    dependents = sorted({a if b in touched else b for a, b in edges if (a in touched) != (b in touched)})
     o_docs = {r["path"]: r.get("sha256") for r in load("docs/documents.json", [])}
     n_docs = {r["path"]: r.get("sha256") for r in new("docs/documents.json")}
     docs_changed = sorted(p for p in set(o_docs) | set(n_docs) if o_docs.get(p) != n_docs.get(p))
@@ -147,16 +154,38 @@ def _stale(old_dir, out, ev_files, cases):
             "documents_changed": docs_changed, "labels_changed": labels, "test_cases_reaching_them": tests}
 
 
+def check_out(repo, out):
+    """Refuse an --out that is the repository or holds it, and a non-empty directory that is not a package."""
+    o = os.path.realpath(out)
+    if o == repo or repo.startswith(o.rstrip(os.sep) + os.sep):
+        raise SystemExit(f"lantern prepare: --out {out} is the repository or contains it")
+    if os.path.isdir(o) and os.listdir(o):
+        try:
+            with open(os.path.join(o, "MANIFEST.json"), encoding="utf-8") as f:
+                ok = str(json.load(f).get("format", "")).startswith("lantern-prepare")
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            raise SystemExit(f"lantern prepare: --out {out} is not empty and holds no lantern-prepare MANIFEST.json")
+    elif os.path.exists(o) and not os.path.isdir(o):
+        raise SystemExit(f"lantern prepare: --out {out} is a file")
+
+
 def prepare(repo, out, config_path=None, since=None, index=None, log=print):
     t_start = time.time()
     repo = os.path.realpath(repo)
     out = os.path.abspath(out)
     if since and os.path.realpath(since) == os.path.realpath(out):
         raise SystemExit("lantern prepare: --since must name another package than --out")
+    check_out(repo, out)
     cfg = load_config(repo, config_path)
     s = settings(cfg)
     os.makedirs(out, exist_ok=True)
-    for name in list(PARTS) + ["MANIFEST.json"]:
+    keep_index = os.path.join(out, ".index-to-reuse.sqlite")
+    if index and os.path.realpath(index).startswith(os.path.realpath(out) + os.sep):
+        shutil.copyfile(index, keep_index)  # the old package's index: read it before the package is cleaned
+        index = keep_index
+    for name in list(PARTS) + ["MANIFEST.json", "packs"]:
         p = os.path.join(out, name)
         if os.path.isdir(p):
             shutil.rmtree(p)
@@ -174,7 +203,11 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
 
     t = time.time()
     idx_inputs, current = _index_inputs(repo, cfg)
-    idx = _make_index(repo, out, cfg, config_path, head, index, since, old, idx_inputs, current, log)
+    try:
+        idx = _make_index(repo, out, cfg, config_path, head, index, since, old, idx_inputs, current, log)
+    finally:
+        if os.path.exists(keep_index):
+            os.remove(keep_index)
     lap("index", t)
     ix = IndexView(os.path.join(out, "index.sqlite"), head)
     tracked = tracked_files(repo, cfg)
@@ -212,6 +245,7 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
     write_json(os.path.join(out, "estimate.json"), est)
     lap("digest_stats_estimate", t)
     log(f"digest: {dtok} tokens (cap {s['digest_tokens']})")
+    checks.write(out)
 
     # inputs per part
     doc_inputs = sha256_json([[r["path"], r["sha256"]] for r in docs["documents"]])
@@ -235,6 +269,7 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
         "digest": {"index": ixfp, "head": head, "documents": doc_inputs, "settings": s_hash},
         "stats.json": {"index": ixfp, "head": head, "documents": doc_inputs},
         "estimate.json": {"index": ixfp, "documents": doc_inputs},
+        "checks": {"code": checks.code_hash()},
     }
     parts = {}
     for name, (what, steps) in PARTS.items():
@@ -256,7 +291,7 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
                    "prepare_settings": s},
         "tools": {"lantern": __version__, "python": sys.version.split()[0], "sqlite": sqlite3.sqlite_version,
                   "git": _version(["git", "--version"]), "indexer": ix.indexer,
-                  "cmake": next((x for x in [_build_cmake(out)] if x), None)},
+                  "cmake": _build_cmake(out)},
         "parts": parts,
         "later": LATER,
         "not_produced": {
@@ -272,7 +307,7 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
                          and k not in ("index.sqlite", "index.log"))
         if old.get("parts", {}).get("index.sqlite", {}).get("content") != ixfp:
             changed = sorted(set(changed) | {"index.sqlite"})
-        stale = _stale(since, out, None, cases)
+        stale = _stale(since, out, ix, s, cases)
         steps = sorted({st_ for k in changed for st_ in PARTS[k][1]}
                        | ({10, 11, 13, 14} if any(stale[k] for k in ("files_changed", "files_added", "files_removed"))
                           else set()))
@@ -280,7 +315,8 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
                              "parts_changed": changed, "stale": stale, "steps_to_rerun": steps,
                              "rule": "parts are recomputed; a part is changed when its output hashes differ; files "
                                      "changed, added or removed are stale with the files that call, include or use "
-                                     "them (one level) and the test cases that reach them"}
+                                     "them or are used by them (one level, hubs and tests included) and the test "
+                                     "cases that reach them"}
     ix.db.close()
     with open(os.path.join(out, "MANIFEST.json"), "w", encoding="utf-8") as f:
         f.write(dumps(manifest))
