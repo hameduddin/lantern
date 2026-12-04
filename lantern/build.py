@@ -55,7 +55,7 @@ class Content:
                 continue
             self.concepts[c["id"]] = {
                 "id": c["id"], "title": c.get("title") or c["id"], "plain": c.get("plain", ""),
-                "analogy": c.get("analogy") or "", "parent": c.get("parent"), "order": c.get("order", 0),
+                "parent": c.get("parent"), "order": c.get("order", 0),
                 "members": list(c.get("members") or []), "math": list(c.get("math") or []), "children": []}
         for c in self.concepts.values():
             if c["parent"] is not None and c["parent"] not in self.concepts:
@@ -84,7 +84,7 @@ class Content:
             warn(f"{len(unplaced)} indexed files are in no concept; they go to 'Other files'")
             host = "system" if "system" in self.concepts else (self.roots[0] if len(self.roots) == 1 else None)
             self.concepts[UNPLACED] = {
-                "id": UNPLACED, "title": "Other files", "analogy": "", "parent": host, "order": 10 ** 6,
+                "id": UNPLACED, "title": "Other files", "parent": host, "order": 10 ** 6,
                 "plain": "Files that no stage describes yet: they are part of the code but not of the explanation.",
                 "members": unplaced, "math": [], "children": []}
             if host is None:
@@ -129,7 +129,7 @@ class Content:
             ext = {str(k): [str(p) for p in v] for k, v in (l.get("external") or {}).items()}
             self.layers[l["id"]] = {
                 "id": l["id"], "title": l.get("title") or l["id"], "plain": l.get("plain", ""),
-                "analogy": l.get("analogy") or "", "order": l.get("order", i), "side": bool(l.get("side")),
+                "order": l.get("order", i), "side": bool(l.get("side")),
                 "members": [], "external": ext}
             for m in l.get("members") or []:
                 if m in self.file_layer:
@@ -144,7 +144,7 @@ class Content:
             warn(f"{len(left)} indexed files are in no layer; they go to 'Other files'")
             self.layers[UNLAYERED] = {
                 "id": UNLAYERED, "title": "Other files", "plain": "Files that no layer describes yet: they are "
-                "part of the code but not of the explanation.", "analogy": "", "order": 10 ** 6, "side": True,
+                "part of the code but not of the explanation.", "order": 10 ** 6, "side": True,
                 "members": left, "external": {}}
             for p in left:
                 self.file_layer[p] = UNLAYERED
@@ -2384,11 +2384,11 @@ def texts_of(C, files_out, sym_out):
     """Every written text the page shows, with the page it belongs to: [(href, text)]."""
     texts = [("#", C.project.get("plain", ""))]
     for cid, c in C.concepts.items():
-        texts.append(("#c/" + cid, (c["plain"] or "") + " " + (c.get("analogy") or "")))
+        texts.append(("#c/" + cid, c["plain"] or ""))
     for fl in C.flows:
         texts.append(("#c/" + fl["from"], fl["label"]))
     for lid, l in C.layers.items():
-        texts.append(("#l/" + lid, (l["plain"] or "") + " " + (l.get("analogy") or "")))
+        texts.append(("#l/" + lid, l["plain"] or ""))
     for f in files_out:
         texts.append(("#f/" + f["path"], f.get("plain") or ""))
         for g in f.get("regions") or []:

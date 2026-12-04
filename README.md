@@ -76,7 +76,8 @@ one commit.
 
 `check` validates the knowledge files (the concept tree, flows, layers, regions and their
 partitions, math labels, `[[references]]`, provenance, and that every sha256 still matches its
-text) and lists gaps (indexed files without a note, concept or layer) without failing on them.
+text) and lists gaps (indexed files without a note, concept or layer) and warnings (a non-empty
+`analogy` field) without failing on them.
 `reanchor` re-attaches knowledge after lines moved (next section but one).
 
 `fill-regions` makes the coverage of every indexed C++ file complete and deterministic: each line that
@@ -199,7 +200,6 @@ The content object (each item may also hold its provenance; every key except `co
       "concepts": [
         {"id": "system", "title": "vesuvius, the eigenvalue solver", "parent": null, "order": 2,
          "plain": "2-5 plain sentences: what this part does and why",
-         "analogy": "optional: a one-line comparison from everyday life",
          "members": [],                              // files, only on leaf concepts
          "math": ["solvers.slepc_eps:shift_invert"]  // optional [IM] labels central to this concept
         },
@@ -210,7 +210,6 @@ The content object (each item may also hold its provenance; every key except `co
       "layers": [
         {"id": "apps", "title": "Programs you run", "order": 0,
          "plain": "2-4 plain sentences: what this layer is responsible for and what it may rely on",
-         "analogy": "optional",
          "members": ["apps/cs_eig.cpp", "apps/cs_sweep.cpp"]},
         {"id": "external", "title": "External libraries", "order": 8, "plain": "...", "members": [],
          "external": {"PETSc, SLEPc and MUMPS": ["petsc", "slepc", "mumps"], "MPI": ["mpi.h"]}},
@@ -221,6 +220,10 @@ The content object (each item may also hold its provenance; every key except `co
                                             "math": ["core.problem:assemble"], "sha256": "<of its source>"}}
     }
 
+* **analogy** (concepts and layers, any item in older files): kept so that older knowledge files still
+  load and stays in the knowledge database, but the page never shows it and `lantern check` warns
+  for any non-empty one. The project's rule is plain technical text without analogies: write the
+  point into `plain` instead.
 * **Concepts** (the pipeline, the "Concepts" tab) form a tree of any depth. `parent: null` makes a top concept; the overview shows
   the top concepts (with a single top concept, the overview is that concept's view). `order` sorts
   siblings. Files belong to leaf concepts through `members`; every indexed file should belong to

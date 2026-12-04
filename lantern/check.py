@@ -6,6 +6,8 @@ resolve to nothing, sha256 that no longer match the text (file notes, symbol not
 items without provenance, em or en dashes, and the glossary (glossary.json: ids, aliases, one-sentence
 definitions, math labels and symbols that exist, provenance).
 Gaps (printed, not errors): indexed files without a note, a concept or a layer.
+Warnings (printed, not errors): a non-empty "analogy" field (the field is kept so that older knowledge
+files still load, but the page never shows it; the owner's rule is plain technical text, no analogies).
 
 The sha256 rule is the same everywhere (build-db, build, reanchor, here): a file note holds the
 sha256 of the file's bytes; a symbol note or a region holds the sha256 of its lines joined with
@@ -252,7 +254,10 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print):
                     err(f"regions {f} #{i} ({a}-{b}): partition does not reach the end")
                 if len(ks) < 2:
                     err(f"regions {f} #{i} ({a}-{b}): needs at least 2 partition children")
+    warnings = []
     for kind, target, item in K.items(data):
+        if isinstance(item.get("analogy"), str) and item["analogy"].strip():
+            warnings.append(f"{target}: non-empty analogy (never shown; write the point into plain instead)")
         p = item.get(K.PROV)
         if not isinstance(p, dict) or not (p.get("generated_by") or {}).get("model") or "reviewed" not in p:
             err(f"{target}: no provenance (generated_by.model and reviewed)")
@@ -276,7 +281,9 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print):
         log("layer break: " + b)
     for g in gaps:
         log("gap: " + g)
+    for w in warnings:
+        log("warning: " + w)
     for e in errors:
         log("ERROR " + e)
-    log(f"{len(errors)} errors, {len(gaps)} gaps")
+    log(f"{len(errors)} errors, {len(gaps)} gaps, {len(warnings)} warnings")
     return errors

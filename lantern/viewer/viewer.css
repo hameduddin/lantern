@@ -222,7 +222,6 @@ ul.plain li { padding: 4px 0; border-bottom: 1px solid var(--line-2); }
 /* the explanation pane */
 #panel h2 { font-size: var(--fs-h2); margin: 6px 0 var(--sp2); line-height: 1.35; overflow-wrap: anywhere; }
 #panel h3 { font-size: .7188rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); margin: 20px 0 6px; }
-#panel .analogy { background: var(--surface-2); border-left: 3px solid #5b7bb0; padding: 6px 10px; font-style: italic; margin: var(--sp2) 0; color: var(--text-2); }
 #panel p { margin: 6px 0; }
 #panel hr { border: none; border-top: 1px solid var(--line-2); margin: var(--sp4) 0; }
 .stale { display: inline-block; font: 500 .6875rem var(--font); background: var(--warn-bg); color: #9b1c1c; border-radius: 4px; padding: 0 5px; margin-left: 4px; font-style: normal; white-space: nowrap; }

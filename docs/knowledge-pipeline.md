@@ -65,6 +65,8 @@ so another LLM can be plugged in later.
 ## Rules learned from the owner so far (put these into the skills)
 
 - Plain, direct language; no em dashes; CLAUDE.md naming of the project.
+- No analogies. The `analogy` field is kept for compatibility but never shown; `lantern check` warns
+  for a non-empty one.
 - Concepts are named for roles and ideas and may cut across folders; flows name the data passed.
 - Abstraction ladder: skip any level with a single child; at most three abstract levels inside a
   function (sections, groups, statements in standard form); sections partition the body with no
@@ -420,7 +422,7 @@ Follow-up sent to the same agent:
 The owner stresses: "you need to add conceptual layers to lantern that abstracts the codebase." Make sure content.json is a real abstraction, not the directory tree renamed:
 - Add a level 0 "What it does" above the stages: inputs (run file, papers' parameters) > vesuvius > outputs (eigenvalues, curves, CSV/HDF5), as concepts with flows (parent null, then stages under a single root concept id "system").
 - Stages and sub-concepts are named for roles and ideas (e.g. "Build the eigenvalue problem", "Shift and invert to find modes near a target"), and they may cut across directories; one directory can feed several concepts.
-- Each concept's "plain" says what idea it embodies, its inputs and outputs, and how it fits the level above. Add an optional "analogy" field (one sentence) where it helps.
+- Each concept's "plain" says what idea it embodies, its inputs and outputs, and how it fits the level above. Add an optional "analogy" field (one sentence) where it helps. (Superseded: no analogies; see the owner's rules above.)
 - Flows carry data names in plain words.
 Keep the schema otherwise unchanged; the viewer agent builds on it.
 ```
@@ -471,7 +473,7 @@ Add a second conceptual view to Lantern (/Users/ismail/Developer/lantern, branch
 1. Format: add to content.json a "layers" list, generic for any project:
    "layers": [{"id": "apps", "title": "Programs you run", "plain": "<2-4 plain sentences: what this layer is responsible for and what it may rely on>", "order": 0, "members": ["apps/cs_eig.cpp", ...]}, ...]
    order 0 is the top (closest to the user); a layer may use the layers below it. Every indexed file belongs to exactly one layer. Document it in the README beside the concept tree, and extend examples/vesuvius/check_content.py to validate it.
-2. vesuvius layers: derive them from the actual include and call dependencies in vesuvius.sqlite (relationships table), not from folder names. Likely: programs you run (apps) > study tools (sweeps, neutral curves, tracking, Briggs, critical points) > eigenvalue solvers (dense, SLEPc, refine) > problem assembly (Problem, PolyOperator, parity, energy norms) > physics models and base flows > numerical foundation (Chebyshev, ultraspherical operators, mappings, args/io) > external libraries (PETSc/SLEPc/MUMPS, LAPACK, Kokkos, MPI, Eigen, HDF5, shown as one box from the include list). Adjust to what the dependencies say; tests and tools sit in a side column. Plain titles and explanations, an "analogy" line where it helps.
+2. vesuvius layers: derive them from the actual include and call dependencies in vesuvius.sqlite (relationships table), not from folder names. Likely: programs you run (apps) > study tools (sweeps, neutral curves, tracking, Briggs, critical points) > eigenvalue solvers (dense, SLEPc, refine) > problem assembly (Problem, PolyOperator, parity, energy norms) > physics models and base flows > numerical foundation (Chebyshev, ultraspherical operators, mappings, args/io) > external libraries (PETSc/SLEPc/MUMPS, LAPACK, Kokkos, MPI, Eigen, HDF5, shown as one box from the include list). Adjust to what the dependencies say; tests and tools sit in a side column. Plain titles and explanations, an "analogy" line where it helps (superseded: no analogies).
 3. Viewer: a toggle at the top, "How it works" (pipeline, existing) and "How it is built" (layers). Layers draw as horizontal bands, top to bottom (Graphviz rank=same per layer, or clusters stacked), with aggregated dependency arrows between layers and, when a layer is opened, between its files. Arrows that go upward (a lower layer using a higher one) are drawn in red and listed in the side panel as "layer breaks"; this is part of the audit. Clicking a file goes to the same file view as the pipeline view, and the breadcrumb and outline show which view you are in. A file's side panel shows both its stage and its layer.
 4. While there: assign the three unplaced test files to concepts, and refresh the explanations flagged "may be out of date" (reread the current code at /Users/ismail/Developer/vesuvius, read only; update text and sha256).
 5. Rebuild vesuvius.html with the same command as before, run the validator, the unit tests and the headless view walk you used before. Plain direct language, no em dashes. Commit on main, messages ending "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>". Report in under 150 words: the layers you chose, any layer breaks found, and what to open first.

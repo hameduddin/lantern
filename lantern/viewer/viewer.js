@@ -287,8 +287,8 @@
     var loc = path ? locLine({ t: "folder", path: path }) : "";
     var text = meta.description || meta.summary || (path ? "" : D.project.plain);
     var sub = "";
-    var h = head(lvl, title, "file", meta.title && path ? '<span class="hsub">' + esc(meta.title) + "</span>" : "") + loc + lede(text, null, null);
-    if (isCanvas() && v && v.svg) cvShow(lvl, "file", title, sub + loc + lede(text, null, null), v);
+    var h = head(lvl, title, "file", meta.title && path ? '<span class="hsub">' + esc(meta.title) + "</span>" : "") + loc + lede(text, null);
+    if (isCanvas() && v && v.svg) cvShow(lvl, "file", title, sub + loc + lede(text, null), v);
     else if (v) showView(h + diagram(v, HINT), v);
     else showView(h, null);
     setPanel("#d/" + path, folderPanel(path));
@@ -1813,7 +1813,7 @@
   }
   // the description of a place, shown once, here in the middle; analogies are never shown (owner rule:
   // plain technical language, no analogies), even if a knowledge file still has one
-  function lede(plain, analogy, gl) {
+  function lede(plain, gl) {
     return plain ? '<p class="lede">' + rich(plain, gl && gl.plain) + "</p>" : "";
   }
   // a description shown by its first sentence, with "more" to show the rest in place
@@ -2098,7 +2098,7 @@
   }
   function renderLayer(id) {
     var l = D.layers[id];
-    var h = head("Layer", l.title, "layer") + locLine({ t: "layer", id: id }) + lede(l.plain, l.analogy, l.gl);
+    var h = head("Layer", l.title, "layer") + locLine({ t: "layer", id: id }) + lede(l.plain, l.gl);
     var v = D.views["l/" + id];
     var nfiles = v ? v.nodes.filter(function (n) { return n.style !== "stub" && n.href; }).length : 0;
     showView(h + (nfiles ? fileGrid(v, id) : emptyLine(null)), null);
@@ -2106,7 +2106,7 @@
   }
   function renderTop() {
     var v = vopt("everything") === "on" && D.views["*"] && D.views["*"].svg ? D.views["*"] : D.views[""];
-    var h = head("Overview", D.project.title) + lede(D.project.plain, null, D.project_gl);
+    var h = head("Overview", D.project.title) + lede(D.project.plain, D.project_gl);
     if (isCanvas() && v && v.svg) cvShow("Overview", "", D.project.title, ledeMore(D.project.plain, D.project_gl && D.project_gl.plain), v);
     else showView(h + diagram(v, HINT), v);
     setPanel("#", topPanel());
@@ -2123,7 +2123,7 @@
     var leaf = !c.children.length;
     var top = id === SINGLE_ROOT && D.project.plain, cgl = top ? D.project_gl : c.gl;
     var loc = id === SINGLE_ROOT ? "" : locLine({ t: "concept", id: id });
-    var h = head(conceptLevel(id), c.title) + loc + lede(top ? D.project.plain : c.plain, c.analogy, cgl);
+    var h = head(conceptLevel(id), c.title) + loc + lede(top ? D.project.plain : c.plain, cgl);
     if (leaf && c.members.length) showView(h + fileGrid(v, null), null);
     else if (leaf) showView(h + emptyLine(c), null);
     else if (isCanvas() && v && v.svg) cvShow(conceptLevel(id), "", c.title, loc + ledeMore(top ? D.project.plain : c.plain, cgl && cgl.plain), v);
@@ -2561,11 +2561,11 @@
   function buildSearch() {
     Object.keys(D.concepts).forEach(function (id) {
       var c = D.concepts[id];
-      INDEX.push({ t: c.title, sub: conceptLevel(id).toLowerCase(), h: "#c/" + id, p: c.plain + " " + (c.analogy || ""), w: 0 });
+      INDEX.push({ t: c.title, sub: conceptLevel(id).toLowerCase(), h: "#c/" + id, p: c.plain, w: 0 });
     });
     D.layer_order.forEach(function (id) {
       var l = D.layers[id];
-      INDEX.push({ t: l.title, sub: "layer", h: "#l/" + id, p: l.plain + " " + (l.analogy || ""), w: 0 });
+      INDEX.push({ t: l.title, sub: "layer", h: "#l/" + id, p: l.plain, w: 0 });
     });
     D.files.forEach(function (f) { INDEX.push({ t: f.path, sub: "file", h: "#f/" + f.path, p: f.plain || "", w: 1 }); });
     Object.keys(D.symbols).forEach(function (id) {
@@ -3972,7 +3972,7 @@
         x = D.concepts[a];
         var par = conceptPath(a).slice(0, -1);
         h = lkHead(k, esc(x.title), par.length ? "part of " + par.map(function (p) { return lkA("c:" + p, esc(D.concepts[p].title)); }).join(" &rsaquo; ") : "");
-        side = '<p class="lkp">' + rich(x.plain, x.gl && x.gl.plain) + "</p>" + (x.analogy ? '<p class="lkp muted"><i>Think of it as: ' + rich(x.analogy, x.gl && x.gl.analogy) + "</i></p>" : "") + eqChips(x.math);
+        side = '<p class="lkp">' + rich(x.plain, x.gl && x.gl.plain) + "</p>" + eqChips(x.math);
         var fin = D.flows.filter(function (y) { return y.to === a; }), fout = D.flows.filter(function (y) { return y.from === a; });
         var flows = fin.map(function (y) { return "<li>in from " + lkA("c:" + y.from, esc(D.concepts[y.from].title)) + ': <span class="flowlab">' + rich(y.label, y.gl && y.gl.label) + "</span></li>"; })
           .concat(fout.map(function (y) { return "<li>out to " + lkA("c:" + y.to, esc(D.concepts[y.to].title)) + ': <span class="flowlab">' + rich(y.label, y.gl && y.gl.label) + "</span></li>"; }));
@@ -3983,7 +3983,7 @@
       case "l":
         x = D.layers[a];
         h = lkHead(k, esc(x.title), "");
-        side = '<p class="lkp">' + rich(x.plain, x.gl && x.gl.plain) + "</p>" + (x.analogy ? '<p class="lkp muted"><i>Think of it as: ' + rich(x.analogy, x.gl && x.gl.analogy) + "</i></p>" : "");
+        side = '<p class="lkp">' + rich(x.plain, x.gl && x.gl.plain) + "</p>";
         main = lkSec("Files (" + x.members.length + ")", lkList(x.members.filter(function (p) { return FILES[p]; }).map(function (p) { return { k: "f:" + p, name: p, where: firstLine(FILES[p].plain), code: 1 }; })));
         return h + lkTwo(side, main || '<p class="muted small">No files.</p>');
       case "x":

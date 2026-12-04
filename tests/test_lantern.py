@@ -339,6 +339,9 @@ class SampleIndex(unittest.TestCase):
         self.assertEqual(files["src/main.cpp"].get("stale"), 1)
         self.assertNotIn("stale", files["src/shape.cpp"])
         self.assertTrue(files["README.md"]["unindexed"])
+        # analogies never reach the page
+        self.assertNotIn("An empty order form", html)
+        self.assertNotIn("analogy", data["concepts"]["inputs"])
         self.assertIn("adds up the areas", files["README.md"]["text"])
         syms = {s["q"]: s for s in data["symbols"].values()}
         self.assertEqual(syms["geo::total_area"]["p"], "Adds up the areas of all shapes.")
@@ -465,6 +468,8 @@ class SampleIndex(unittest.TestCase):
         # the sample's stale notes are reported; nothing else is wrong
         self.assertTrue(errors)
         self.assertTrue(all("sha256 does not match" in e or "incomplete" in e for e in errors), errors)
+        # the sample keeps one analogy: a warning, not an error
+        self.assertIn("warning: concept:inputs: non-empty analogy (never shown; write the point into plain instead)", out)
 
     def test_reanchor(self):
         tmp = tempfile.mkdtemp(prefix="lantern-reanchor-")
