@@ -420,14 +420,15 @@ through that alignment; otherwise the exact text near the old place (inside the 
 range), then the same text with added comment-only lines (such as `[IM]` tags). Comment lines that
 end up between partition children go to the following child, so sections still tile their
 function. File and symbol notes (symbols need `--index`) get their hash refreshed when only comment
-lines were added. Line citations `[[path:a-b]]` move on their own: each item records, per file it
-cites, that file's sha256 when the citations were written or last moved (`provenance.inputs`
-`"file:<path>"`, filled by `lantern stamp`). A cited file unchanged since that hash is left alone; a
-changed one is compared with the recorded version from git (comment-only additions, unchanged runs of
-lines, or the cited text found once), the item's citations of it move and the record becomes the current
-hash. When one of them cannot move, none of that file's citations in that item move, the record stays and
-the citation is reported; a citation without a record is reported, never moved by guess. The note's own
-sha256 refresh is separate. What cannot be re-attached is listed and left unchanged.
+lines were added. Line citations `[[path:a-b]]` (in every text field, flow labels included) each have their
+own record, `provenance.inputs` `"cite:<path>:<a>-<b>"`: the sha256 of the cited lines with one line of
+context each side, and of the cited lines alone, written by `lantern stamp` for every citation without one
+(run it right after writing or editing citations). Per citation, nothing shared: lines that still match
+their record are left; lines found with their context exactly once elsewhere move there and only that
+record is renamed; anything else (deleted or changed code, text found several times, no record) is
+reported with the reason and, when the cited text alone is still in the file, a suggested place, never
+moved by guess. `lantern check` reports the same per citation. A note's own sha256 refresh is separate.
+What cannot be re-attached is listed and left unchanged.
 
 Every command that takes `--knowledge` (`checks`, `packs`, `fill-regions`, `stamp`, `check`,
 `reanchor`, `build-db`) stops unless it is an existing directory holding knowledge files (`project.json`,

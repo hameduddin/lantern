@@ -30,6 +30,75 @@ def body_of(text):
     return text.split("|")[0].strip()
 
 
+NOT_LINES = ("calls:", "called-by:", "eq:", "doc:", "record:", "commit:")
+TEXT_FIELDS = ("plain", "label", "title", "why", "limits", "summary", "description")  # the fields with citations
+
+
+def line_citations(text):
+    """[(match, path, a, b)] of the line citations [[path:a-b]] in text, parsed as the resolver parses them."""
+    out = []
+    for m in CIT.finditer(text or ""):
+        b = body_of(m.group(1))
+        lm = LINES.match(b)
+        if lm and not b.startswith(NOT_LINES):
+            a = int(lm.group(2))
+            out.append((m, lm.group(1).strip(), a, int(lm.group(3) or a)))
+    return out
+
+
+def cite_key(path, a, b):
+    """The provenance.inputs key of a line citation's record: the sha256 of the cited lines' text."""
+    return f"cite:{path}:{a}-{b}"
+
+
+def text_lines(raw):
+    """A file's lines with the line endings normalised (bytes or str)."""
+    s = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+    return s.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def _sha(lines, a, b):
+    import hashlib
+
+    return hashlib.sha256("\n".join(lines[a - 1:b]).encode()).hexdigest()
+
+
+def cite_record(lines, a, b):
+    """The record of a line citation: two sha256 joined by a space, of the cited lines with one line of
+    context on each side (fewer at the file's ends) and of the cited lines alone; None outside the file."""
+    if not (1 <= a <= b <= len(lines)):
+        return None
+    return f"{_sha(lines, max(1, a - 1), min(len(lines), b + 1))} {_sha(lines, a, b)}"
+
+
+def cite_status(lines, path, a, b, rec):
+    """What a line citation's record says about it in the current file: (state, where, why).
+    "ok": the cited lines and their neighbours are as recorded. "move": they are found, with their neighbours,
+    exactly once elsewhere; where is the new (a, b). "norecord": no record. Otherwise "changed" (why says
+    what, and where is a suggested place when the cited text alone is still in the file); never a guess."""
+    if lines is None:
+        return "changed", None, f"{path} is not in the repository"
+    if not rec:
+        return "norecord", None, "no record of the cited text: check it against the current file, then run lantern stamp"
+    if cite_record(lines, a, b) == rec:
+        return "ok", None, ""
+    core = rec.partition(" ")[2]
+    n = b - a + 1
+    wins = [i for i in range(1, len(lines) - n + 2) if _sha(lines, i, i + n - 1) == core]  # the cited text alone
+    full = [i for i in wins if cite_record(lines, i, i + n - 1) == rec]  # with its neighbours
+    if len(full) == 1:
+        return "move", (full[0], full[0] + n - 1), ""
+    fix = f"fix the citation (or, when it is right, delete its record {cite_key(path, a, b)}), then run lantern stamp"
+    if len(full) > 1:
+        i = min(full, key=lambda x: (abs(x - a), x))
+        return "changed", (i, i + n - 1), f"the cited lines occur {len(full)} times (nearest: {path}:{i}-{i + n - 1}): {fix}"
+    if wins:
+        i = min(wins, key=lambda x: (abs(x - a), x))
+        return "changed", (i, i + n - 1), (f"the lines around the cited text changed (the text is at {path}:{i}-{i + n - 1}"
+                                           + (f" and {len(wins) - 1} more places" if len(wins) > 1 else "") + f"): {fix}")
+    return "changed", None, f"the cited text is no longer in the file (changed or deleted): {fix}"
+
+
 MEMBER_KINDS = ("method", "constructor", "destructor", "conversion", "method_template")  # one overload set per name
 
 

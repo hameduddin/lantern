@@ -401,13 +401,15 @@ def _is_abs(s):
 
 
 # an absolute path inside a text: "/" then two or more path parts, where a path starts
-_ABS_IN = re.compile(r"(?:file://|(?<![\w.~/:<>-]))/[\w.+-]+/[\w.+ -]*")
-_GLOB_AFTER = re.compile(r"(?<=/)\*|\?|\*[\w.*?/\[]")  # /** or /* after a path part, or a part with * or ? in it
+_ABS_IN = re.compile(r"(?:file://|(?<![^\W_])(?<![.~/:<-]))/[\w.+-][\w.+ -]*(?:/[\w.+-]+(?: [\w.+-]+)*)+/?")
+_GLOB_AFTER = re.compile(r"(?<=/)\*|\*[\w.*?/\[]|\?[\w.*/]")  # * or ? that continue the path's last part
 
 
 def _abs_in(s):
-    """The first absolute path in s, or None. A glob (**/testing/**, src/*.cc, a/b?) is no path; a path in
-    *emphasis* is."""
+    """The first absolute path in s (all its parts), or None. A glob is no path: a path whose last part is
+    followed by * or ? that continue it (**/testing/**, /usr/local/*.h, src/test*.cc, /a/b?c). A path in
+    *emphasis* or _emphasis_, in <code>, quotes or brackets, followed by a question mark, or whose first
+    part holds a space (/My Drive/p) is a path."""
     if not isinstance(s, str):
         return None
     for m in _ABS_IN.finditer(s):
