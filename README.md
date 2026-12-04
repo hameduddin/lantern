@@ -101,56 +101,32 @@ node is installed, run the page script against a minimal fake DOM over every rou
 One self-contained HTML file (no network, no CDN). The diagrams are laid out by Graphviz at build
 time; the script draws text, cards and the code on top.
 
-* **Layout.** The canvas fills the window. A slim translucent strip at the top holds the
-  breadcrumb, the ladder of levels (the current one marked; code levels in green), the view
-  toggle, "Link details", "Jump" (Cmd-K), help and settings. Everything else floats above the
-  canvas and can be hidden.
-* **Three views.** "How it works" (concepts and flows, key `1`), "How it is built" (layers, `2`)
-  and "Where it lives" (folders as a treemap sized by lines of code, tinted by stage or layer,
-  `3`). The keys keep the current selection highlighted in the other view. Every path shown
-  (`src / solvers / slepc_eps.cpp : 502`) is a row of links into the folder view.
-* **Semantic zoom.** Wheel, pinch, drag or `+`/`-`. Text inside a block grows with the zoom in
-  steps (title, then the summary, then the long text with a "longer" switch, then the names of its
-  children), redrawn only when the gesture settles and only for blocks on screen. Zooming far into
-  a block opens it; far out goes up a level. `F` or Shift+1 fits the view, Shift+2 the selection.
-* **Arrows.** Thickness is the number of code links, blue a written flow, red a layer break.
-  Hovering or focusing an arrow highlights it and both end blocks and shows a card: the flow label
-  or the count, the top five calls (caller to callee, each with file:line) and, for a break, the
-  reason. A click pins the card. "Link details" (`L`) labels every arrow at its middle, skipping
-  labels that would overlap. The legend is in settings.
-* **Cards.** Hovering a block, arrow or link for 250 ms shows a card (it stays while the pointer
-  moves onto it; Esc closes it; Space shows it for the focused block). Pinned cards can be dragged.
-* **Sheet.** A non-modal panel with Explanation, Math and Code tabs. Drag its handle to dock it at
-  the bottom, left or right (the zones light up) or let go elsewhere to float it; it snaps to peek,
-  half and full, resizes from its edge, and a tap cycles the sizes, a double tap or `S` hides it.
-  It opens on a file or function or on "More", never covers the selected block, and remembers its
-  place. The Explanation tab starts with a Location line (folder, file, lines, stage, layer) and
-  "Show in" links, and ends with "Referenced by". Math lists each equation with the code lines
-  that implement it; hovering one highlights the other.
-* **Code.** The source exactly as indexed, monospaced; everything Lantern adds is sans-serif,
-  tinted and labelled. Zooming into a file walks down an abstraction ladder: functions as cards,
-  then a function's numbered sections, then groups, then statements in a standard form ("Loop over
-  k (12 lines): calls refine and check; may throw"), then the real lines. Opening one card unfolds
-  only that step. Levels with a single child are skipped and a function has at most three
-  abstract levels. Written regions from the knowledge files (purple, "Lantern note") override the
-  sections built from the syntax tree (teal, "standard form", from the `statements` table); notes
-  from the index (amber, "from the index") cover callees, `[IM]` equations and named options.
-  Hovering a line shows the innermost note in the right margin; `A` cycles notes on hover, all,
-  off. "Show all lines" opens everything. Functions over 250 lines or with statements nested more than 4 deep are
-  listed in the audit in settings.
-* **Links in the text.** `[[name]]` and backticked names that resolve (concept, layer, folder,
-  file, symbol, `name@path`, equation label) become links. A click goes there, Cmd/Ctrl-click
-  opens it in the sheet, a hover previews it. Unresolved `[[name]]` stays plain text and is
-  reported by the build.
-* **Finding things.** `O` or the left edge tab opens the outline of every level. Cmd-K (or `/`)
-  opens a fuzzy jump palette over concepts, layers, folders, files, functions and equations, with
-  level and path on each result. A minimap of the level above appears while you move (click or
-  drag it). `?` lists all keys. Routes live in the URL hash (`#c/<concept>`, `#L`,
-  `#l/<layer>`, `#d/<folder>`, `#f/<path>`, `#code/<path>:<line>`, `#s/<symbol id>`), so Back
-  and Forward work; Escape closes the topmost thing, then goes up a level.
-* **Settings** (stored in the browser): hover cards, outline, palette, minimap, link details,
-  translucency, the interaction log, the folder tint, the legend, the audit, "Reset layout",
-  "Export log" and "Reset log".
+* **Two layouts of the same page.** "Panes | Canvas" in the top bar (key `V`) switches between
+  them; the choice is kept in the browser and the hash routes are the same in both.
+  * **Panes:** the outline on the left (`O`), the view in the middle, the explanation on the
+    right (`]` folds it).
+  * **Canvas:** the diagram fills the window and zooms by changing the SVG viewBox, so lines stay
+    sharp and the names stay at one size from the type scale. A box shows its title, then the first
+    sentence of its explanation (or its counts) only when that fits with 10 px to spare. When a box
+    fills about 40 percent of the stage the view moves into it with an animation; zooming out past
+    the whole level goes up one, with the box you came from marked. Clicking a box also opens it.
+    Groups show their file cards and files the code with margin notes. "Details" (`i`) slides in
+    the right-pane content as a sheet; Esc, `i` or its close button closes it, and the view pans so
+    the sheet never covers the selected box. When a name would not fit at the whole-level zoom the
+    canvas starts zoomed in from the top instead, so no name is dropped.
+* **Diagrams (both layouts).** Names are laid out from the SVG geometry once per view and again,
+  debounced, when the window size changes. Arrows are separate hover targets with a wide hit area;
+  the card says in words how the two ends are related (calls, includes, references, mainly which
+  names), the data that flows and the top five calls with file:line. Box cards never carry arrow
+  details.
+* **Linked highlighting.** Hovering a part, file, definition, caller, math card or link in the
+  explanation lights the matching box, arrow, file card or code region, and the code scrolls to it;
+  hovering a box, arrow, card or region lights the matching explanation items.
+* **Code.** The source exactly as indexed. Every region is tinted at rest with a gutter bar offset
+  by its nesting, stronger on hover; regions of kind `auto` have a teal bar. The margin holds the
+  notes at the height of their first line; `A` shows or hides them.
+* **Data.** `lantern build` reads only the knowledge database given with `--db` (a unit test
+  builds the page with the knowledge directory and the index database moved away).
 * **Extension points.** `window.Lantern` has `registerTab` (sheet tabs; the three built-in tabs
   register through it), `registerAction` ("Try it", "Check this" and "Test this" are registered
   and shown disabled: they need the local helper, planned) and `registerBadge` (badges on blocks

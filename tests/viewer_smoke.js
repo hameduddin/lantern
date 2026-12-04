@@ -114,6 +114,22 @@ try {
   checks.help = els.panel.innerHTML.includes("How to read");
   key("Escape");
 } catch (e) { errors.push("checks: " + (e.stack || e).toString().split("\n").slice(0, 4).join(" | ")); }
+// the canvas layout: V switches and is kept, every route renders again, i and Esc open and close the details
+const cvEmpty = [];
+try {
+  visit("#");
+  key("v");
+  checks.canvasLayout = body.classList.contains("canvas") && /"layout":"canvas"/.test(store["lantern.prefs"] || "");
+  for (const r of routes) {
+    try { visit(r); } catch (e) { errors.push("canvas " + r + ": " + (e.stack || e).toString().split("\n").slice(0, 3).join(" | ")); continue; }
+    if (!html2(els.view) || !els.crumbs.innerHTML || !els.panel.innerHTML) cvEmpty.push(r);
+  }
+  visit("#c/" + Object.keys(D.concepts)[0]);
+  key("i"); const opened = body.classList.contains("sheet");
+  key("Escape"); checks.canvasSheet = opened && !body.classList.contains("sheet");
+  key("v"); checks.panesBack = !body.classList.contains("canvas");
+} catch (e) { errors.push("canvas: " + (e.stack || e).toString().split("\n").slice(0, 4).join(" | ")); }
+empty.push(...cvEmpty.map((r) => "canvas " + r));
 const bad = Object.keys(checks).filter((k) => checks[k] === false);
 console.log(JSON.stringify({ routes: routes.length, empty, errors: errors.slice(0, 10), nerrors: errors.length, checks, bad }));
 process.exit(empty.length || errors.length || bad.length ? 1 : 0);

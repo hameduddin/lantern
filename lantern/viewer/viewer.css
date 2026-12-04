@@ -308,6 +308,7 @@ body.canvas #crumbs { padding-left: var(--sp4); }
 
 /* the head of a level: its name and first sentence, the zoom buttons beside them */
 .cvhead { flex: none; display: flex; align-items: flex-start; gap: var(--sp4); padding: 14px 20px 10px; background: var(--bg); border-bottom: 1px solid var(--line); }
+body.canvas.sheet .cvhead { padding-right: calc(var(--sheet-w) + 20px); }
 .cvt { flex: 1; min-width: 0; }
 .cvt .lede { margin: 4px 0 0; }
 .cvt .hint { margin: 4px 0 0; }
@@ -329,6 +330,7 @@ body.canvas #crumbs { padding-left: var(--sp4); }
 .cvi { width: 100%; line-height: 1.25; }
 .cvi .nt { font-weight: 600; overflow-wrap: normal; }
 .cvi .ns { display: block; margin-top: 3px; font-size: var(--fs-meta); font-weight: 400; color: var(--text-3); line-height: 1.3; white-space: nowrap; }
+.cvi .ns.sum { white-space: normal; max-width: 44ch; margin: 6px auto 0; color: var(--text-2); font-size: var(--fs-body); }
 .cvlabels.s15 .nt { font-size: var(--fs-title); }
 .cvlabels.s13 .nt { font-size: var(--fs-body); }
 .cvlabels.s12 .nt { font-size: var(--fs-meta); }

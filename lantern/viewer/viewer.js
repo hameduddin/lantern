@@ -1168,6 +1168,7 @@
       "<h3>Code</h3><p>The margin holds the explanation of each definition and the written notes on line ranges, each at the height of its first line. Hover a note or a line to mark the lines it covers. " +
       "Long notes show three lines; hover one to read it all. A note with no room beside its lines appears when you hover those lines. " +
       "<kbd>A</kbd> or the Annotations switch shows or hides all notes. A comment like [IM label] links to the equation it implements.</p>" +
+      "<h3>Layouts</h3><p><b>Panes</b> shows the outline, the view and this explanation side by side. <b>Canvas</b> gives the diagram the whole window; <b>Details</b> or <kbd>i</kbd> slides this explanation in from the right. <kbd>V</kbd> switches between them.</p>" +
       "<h3>Keys</h3><p><kbd>Esc</kbd> goes up one level, <kbd>/</kbd> jumps to search, <kbd>O</kbd> shows or hides the outline, <kbd>]</kbd> shows or hides this pane, <kbd>A</kbd> shows or hides the notes. The browser's Back and Forward work.</p>" +
       "<h3>Math</h3><p>Equations come from the notes that state the math the code implements; <i>open in the PDF</i> jumps to an equation in the notes.</p>" +
       '<p>Explanations marked <span class="stale">may be out of date</span> were written for an older version of the code.</p>' +
@@ -1942,11 +1943,37 @@
       cvSize(CV_SIZES[i]);
       if (CV.nodes.every(function (n) { return n.show > 0; })) return;
     }
+    // a name is never lost: zoom in from the top of the level until every name fits; the rest
+    // of the diagram is a drag or a scroll away
+    var vb = CV.vb, cx = vb.x + vb.w / 2;
+    for (var j = 1; j <= 12; j++) {
+      var w = vb.w / Math.pow(1.1, j);
+      cvSet({ x: cx - w / 2, y: vb.y, w: w });
+      if (cvAllFit()) break;
+    }
+    CV.atFit = j > 12;
+    if (!CV.atFit) {
+      // start from the top of the diagram, not the blank margin above it
+      var top = Math.min.apply(null, CV.nodes.map(function (n) { return n.y; }));
+      if (top > 24) cvSet({ x: CV.vb.x, y: CV.vb.y + (top - 24) / CV.k, w: CV.vb.w });
+    }
+    CV.nodes.forEach(function (n) { n.cw = -1; });
+    cvLabels();
+  }
+  // whether every name fits its whole box at this zoom, wherever the box is
+  function cvAllFit() {
+    return CV.nodes.every(function (n) {
+      n.cw = n.w; n.ch = n.h;
+      n.el.style.width = n.w + "px";
+      n.el.style.height = n.h + "px";
+      cvFitOne(n);
+      return n.show > 0;
+    });
   }
   function cvSize(s) {
     CV.size = s;
     CV.lab.className = "cvlabels s" + s + (CV.anim ? " moving" : "");
-    CV.nodes.forEach(function (n) { n.w = -1; });
+    CV.nodes.forEach(function (n) { n.cw = -1; });
     cvLabels();
   }
   // place every name over its box; while the view animates only the places change
@@ -1956,12 +1983,17 @@
       var x = Math.round((n.u.x - vb.x) * k), y = Math.round((n.u.y - vb.y) * k);
       var w = Math.round((n.u.x + n.u.w - vb.x) * k) - x, h = Math.round((n.u.y + n.u.h - vb.y) * k) - y;
       var s = n.el.style;
-      s.transform = "translate(" + x + "px," + y + "px)";
-      n.x = x; n.y = y;
-      if (w === n.w && h === n.h) return;
-      n.w = w; n.h = h;
-      s.width = w + "px";
-      s.height = h + "px";
+      n.x = x; n.y = y; n.w = w; n.h = h;
+      // the label sits in the visible part of the box, so its text is never cut by the stage edge
+      var sw = CV.lab.clientWidth, sh = CV.lab.clientHeight;
+      var cx = Math.max(0, x), cy = Math.max(0, y);
+      var cw = Math.min(sw, x + w) - cx, ch = Math.min(sh, y + h) - cy;
+      if (cw <= 0 || ch <= 0) { cw = 0; ch = 0; }
+      s.transform = "translate(" + cx + "px," + cy + "px)";
+      if (cw === n.cw && ch === n.ch) return;
+      n.cw = cw; n.ch = ch;
+      s.width = cw + "px";
+      s.height = ch + "px";
       if (!CV.anim) cvFitOne(n);
     });
   }
@@ -1970,19 +2002,32 @@
     var el = n.el, d = n.data, t = '<span class="nt">' + esc(d.label) + "</span>";
     n.show = 0;
     n.fit = false;
-    if (n.w - 2 * CV_PAD < 24 || n.h - 2 * CV_PAD < 12) { el.innerHTML = ""; return; }
+    if (n.cw - 2 * CV_PAD < 24 || n.ch - 2 * CV_PAD < 12) { el.innerHTML = ""; return; }
     el.innerHTML = '<div class="cvi">' + t + "</div>";
     if (!cvFits(el, n)) { el.innerHTML = ""; return; }
     n.show = 1;
-    if (d.sub) {
-      el.innerHTML = '<div class="cvi">' + t + '<span class="ns">' + esc(d.sub) + "</span></div>";
-      if (cvFits(el, n)) n.show = 2; else el.innerHTML = '<div class="cvi">' + t + "</div>";
+    // the one-line summary (the first sentence of the explanation) when it fits, else the counts
+    var tries = [cvSummary(d), d.sub].filter(Boolean);
+    for (var i = 0; i < tries.length; i++) {
+      el.innerHTML = '<div class="cvi">' + t + '<span class="ns' + (i === 0 && tries.length > 1 ? " sum" : "") + '">' + esc(tries[i]) + "</span></div>";
+      if (cvFits(el, n)) { n.show = 2; n.sum = i === 0 && tries.length > 1; break; }
+      el.innerHTML = '<div class="cvi">' + t + "</div>";
     }
-    n.fit = n.show === 2 || !d.sub;
+    n.fit = n.show === 2 || !tries.length;
+  }
+  function cvSummary(d) {
+    var h = d.href || "", m, txt = "";
+    if ((m = /^#c\/(.+)$/.exec(h)) && D.concepts[decodeURIComponent(m[1])]) txt = D.concepts[decodeURIComponent(m[1])].plain || "";
+    else if ((m = /^#f\/(.+)$/.exec(h))) {
+      var p = decodeURIComponent(m[1]);
+      D.files.some(function (f) { if (f.path === p) { txt = f.plain || ""; return true; } return false; });
+    }
+    m = /^.*?[.!?](?=\s|$)/.exec(txt);
+    return m ? m[0] : txt;
   }
   function cvFits(el, n) {
     var i = el.firstChild;
-    return i.scrollWidth <= i.clientWidth + 0.5 && i.offsetHeight <= n.h - 2 * CV_PAD + 0.5;
+    return i.scrollWidth <= i.clientWidth + 0.5 && i.offsetHeight <= n.ch - 2 * CV_PAD + 0.5;
   }
   function cvAnimate(to, ms, done) {
     var me = CV, from = CV.vb, t0 = Date.now();
@@ -1999,7 +2044,7 @@
       if (t < 1) { raf(step); return; }
       CV.anim = false;
       CV.lab.classList.remove("moving");
-      CV.nodes.forEach(function (n) { n.w = -1; });
+      CV.nodes.forEach(function (n) { n.cw = -1; });
       cvLabels();
       if (done) done();
     })();
@@ -2107,7 +2152,7 @@
     state: function () {
       if (!CV) return null;
       return { zoom: CV.k / CV.kfit, k: CV.k, size: CV.size, atFit: CV.atFit, busy: CV.busy, nodes: CV.nodes.map(function (n) {
-        return { href: n.href, label: n.data.label, x: n.x, y: n.y, w: n.w, h: n.h, show: n.show, fill: cvFill(n) };
+        return { href: n.href, label: n.data.label, x: n.x, y: n.y, w: n.w, h: n.h, show: n.show, fill: cvFill(n), sel: n === CV.sel };
       }) };
     }
   };
