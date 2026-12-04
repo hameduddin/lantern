@@ -448,6 +448,7 @@
   var VOPTS = [
     { g: "Appearance", id: "names", label: "Names in text", choices: [["dot", "link with dot"], ["outline", "outlined"]], dflt: "dot" },
     { g: "Appearance", id: "colorBy", label: "Colour by", choices: [["position", "position"], ["layer", "layer"]], dflt: "position", when: function () { return HAS_LAYERS; } },
+    { g: "Diagrams", id: "outside", label: "Show outside links", choices: [["on", "on"], ["off", "off"]], dflt: "on" },
     { g: "Diagrams", id: "margins", label: "White space around a diagram", choices: [["on", "roomy"], ["off", "tight"]], dflt: "on" },
     { g: "Code", id: "rawhl", label: "Syntax colours in the raw view", choices: ONOFF, dflt: "on",
       get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
@@ -872,6 +873,7 @@
       }).join("") + "</ul>";
     }
     var v = D.views["c/" + id];
+    if (v && v.ends && (v.ends.usedby.length || v.ends.uses.length)) h += '<h3>Outside this level</h3><div class="pends">' + endsLine(v) + "</div>";
     if (v) h += linkList(v);
     return h || '<p class="muted small">Nothing more to show here.</p>';
   }
@@ -1044,6 +1046,13 @@
   }
 
   // ------------------------------------------------------------------ diagrams
+  // the drawing of a view: with the off-page connectors when they are on and the view has them
+  function vsvg(view) { return vopt("outside") !== "off" && view.svgx ? view.svgx : view.svg; }
+  function edgeById(view, id) {
+    id = String(id || "");
+    if (id.charAt(0) === "x") return (view.xedges || [])[+id.slice(1)];
+    return view.edges[+id.replace(/^e/, "")];
+  }
   function diagram(view, hint) {
     if (!view) return "";
     var nodes = view.nodes.filter(function (n) { return n.style !== "stub"; });
@@ -1056,7 +1065,7 @@
           (showCode ? "Hide " : "Show ") + view.codelinks + " more link" + (view.codelinks === 1 ? "" : "s") + "</button>" : "") +
         '<button type="button" class="ib" data-zoom="0.8" aria-label="Zoom out" title="Zoom out (-). Zooming out past the edge goes up one level.">&minus;</button>' +
         '<button type="button" class="ib" data-zoom="1.25" aria-label="Zoom in" title="Zoom in (+). Zooming into a box opens it.">+</button></div>';
-      h += '<div class="diagram' + (showCode ? "" : " hidecode") + '"><div class="zoomer">' + view.svg + '<div class="labels" aria-hidden="true"></div></div></div>';
+      h += '<div class="diagram' + (showCode ? "" : " hidecode") + '"><div class="zoomer">' + vsvg(view) + '<div class="labels" aria-hidden="true"></div></div></div>';
     } else {
       h += '<div class="nolay">Graphviz was not available when this page was built, so this level is a list. ' +
         "Install it (<code>brew install graphviz</code>) and build again to get the diagram.</div>";
@@ -1065,7 +1074,7 @@
           '</span><span class="small">' + esc(n.tip || "") + "</span></a>";
       }).join("") + "</div>";
     }
-    return h + endsLine(view);
+    return h + (vsvg(view) === view.svg ? endsLine(view) : "");
   }
   // every link of a level as text (in the right pane): what the arrows say, and the links that leave the level
   function linkList(view) {
@@ -1779,7 +1788,7 @@
     // ones go first, so a box never carries two
     lab.innerHTML = "";
     var byId = {};
-    (view.nodes || []).forEach(function (n) { byId[n.id] = n; });
+    (view.nodes || []).concat(vopt("outside") !== "off" && view.svgx ? view.xnodes || [] : []).forEach(function (n) { byId[n.id] = n; });
     // box positions in CSS pixels at scale 1, from the SVG geometry itself (not from the screen, which
     // may not have settled yet): viewBox points to pixels, plus the graph's own translation
     var g0 = svg.querySelector("g.graph");
@@ -1791,7 +1800,7 @@
       if (!shape || !data || data.nolabel || !shape.getBBox) return;
       var r = shape.getBBox();
       var el = document.createElement("div");
-      el.className = "nl" + (data.style === "stub" ? " stub" : "");
+      el.className = "nl" + (data.style === "stub" ? " stub" : "") + (data.esc ? " esc" : "");
       lab.appendChild(el);
       DG.nodes.push({ g: g, data: data, el: el, u: { x: (r.x + ox - vb[0]) * pt, y: (r.y + oy - vb[1]) * pt, w: r.width * pt, h: r.height * pt } });
     });
@@ -1842,7 +1851,7 @@
     DG.lab.style.visibility = "";
     function tryFit(n, i) {
       var el = n.el;
-      el.className = "nl " + FITS[i][0] + (n.data.style === "stub" ? " stub" : "");
+      el.className = "nl " + FITS[i][0] + (n.data.style === "stub" ? " stub" : "") + (n.data.esc ? " esc" : "");
       el.innerHTML = labelHtml(n, FITS[i][1]);
       return el.scrollHeight <= el.clientHeight + 0.5 && el.scrollWidth <= el.clientWidth + 0.5;
     }
@@ -2031,7 +2040,7 @@
         if ((href && h === href) || (eq && eqsOfHref(h).indexOf(eq) >= 0)) lit(n.g, "linked");
       });
       if (ef && et) Array.prototype.forEach.call(DG.svg.querySelectorAll("g.edge"), function (eg) {
-        var e = DG.view.edges[+(String(eg.getAttribute("id") || "").replace(/^e/, ""))];
+        var e = edgeById(DG.view, eg.getAttribute("id"));
         if (e && nodeHref2(DG.view, e.from) === ef && nodeHref2(DG.view, e.to) === et) lit(eg, "linked");
       });
     }
@@ -2120,7 +2129,7 @@
   function pointRect(x, y) { return { left: x - 8, right: x + 8, top: y - 14, bottom: y + 14 }; }
   function tipHide() { var t = $("tip"); if (t) t.hidden = true; }
   function nodeName(id) {
-    var n = DG && DG.view ? DG.view.nodes.filter(function (x) { return x.id === id; })[0] : null;
+    var n = DG && DG.view ? DG.view.nodes.concat(DG.view.xnodes || []).filter(function (x) { return x.id === id; })[0] : null;
     return n ? n.label : id;
   }
   function symName(id) { var s = D.symbols[id]; return s ? sname(s) : "?"; }
@@ -2170,7 +2179,7 @@
     var id = g.getAttribute("id");
     DG.d.classList.toggle("tracing", on);
     Array.prototype.forEach.call(DG.svg.querySelectorAll("g.edge"), function (eg) {
-      var e = DG.view.edges[+(String(eg.getAttribute("id") || "").replace(/^e/, ""))];
+      var e = edgeById(DG.view, eg.getAttribute("id"));
       // arrows hidden behind "Show more links" stay out of it
       if (on && eg.classList.contains("codelink") && DG.d.classList.contains("hidecode")) return;
       if (e && (e.from === id || e.to === id)) edgeHot(eg, on);
@@ -2289,7 +2298,7 @@
     v.innerHTML = '<div class="cvhead"><div class="cvt">' + head(level, title, cls) + ledeHtml +
       '<p class="hint">Scroll or pinch to zoom, drag to move. Zoom into a box, or click it, to open it; zoom out to go up a level.</p></div>' +
       '<div class="cvtools">' + tools + "</div></div>" +
-      '<div class="diagram cvstage htmltext' + (showCode ? "" : " hidecode") + '">' + view.svg + '<div class="cvlabels" aria-hidden="true"></div></div>';
+      '<div class="diagram cvstage htmltext' + (showCode ? "" : " hidecode") + '">' + vsvg(view) + '<div class="cvlabels" aria-hidden="true"></div></div>';
     CODE = null;
     DG = null;
     cvSetup(view);
@@ -2312,13 +2321,13 @@
     CV = { st: st, svg: svg, lab: lab, view: view, g: { x: vb[0], y: vb[1], w: vb[2], h: vb[3] }, vb: null, k: 1, kfit: 1,
       nodes: [], size: CV_SIZES[0], atFit: true, busy: false, anim: false, sel: null, drag: null, moved: false, settle: null };
     var byId = {};
-    (view.nodes || []).forEach(function (n) { byId[n.id] = n; });
+    (view.nodes || []).concat(vopt("outside") !== "off" && view.svgx ? view.xnodes || [] : []).forEach(function (n) { byId[n.id] = n; });
     Array.prototype.forEach.call(svg.querySelectorAll("g.node"), function (g) {
       var shape = g.querySelector("polygon, path, ellipse"), data = byId[g.getAttribute("id")];
       if (!shape || !data || data.nolabel || !shape.getBBox) return;
       var b = shape.getBBox();
       var el = document.createElement("div");
-      el.className = "cvl";
+      el.className = "cvl" + (data.esc ? " esc" : "");
       lab.appendChild(el);
       CV.nodes.push({ g: g, data: data, el: el, href: hrefOf(g), u: { x: b.x + ox, y: b.y + oy, w: b.width, h: b.height }, fit: false, show: 0, w: -1, h: -1 });
     });
@@ -2498,7 +2507,8 @@
   }
   function cvFits(el, n) {
     var i = el.firstChild;
-    return i.scrollWidth <= i.clientWidth + 0.5 && i.offsetHeight <= n.ch - 2 * CV_PAD + 0.5;
+    // a little slack below: rounded corners and late font metrics must not put text on the border
+    return i.scrollWidth <= i.clientWidth + 0.5 && i.offsetHeight <= n.ch - 2 * CV_PAD - 6;
   }
   function cvAnimate(to, ms, done) {
     var me = CV, from = CV.vb, t0 = Date.now();
@@ -3327,7 +3337,7 @@
       if (pi) { showLinked(pi); return; }
       var eg = t.closest(".diagram g.edge");
       if (eg && DG) {
-        var e2 = DG.view.edges[+(String(eg.getAttribute("id") || "").replace(/^e/, ""))];
+        var e2 = edgeById(DG.view, eg.getAttribute("id"));
         if (e2) {
           edgeHot(eg, true);
           tipShow(edgeTip(e2), pointRect(e.clientX, e.clientY));

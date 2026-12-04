@@ -630,6 +630,25 @@ def view_dot(view):
             out.append(f"  {q(n['id'])} [label={lab}, {a}];")
         if g:
             out.append(" }")
+    if view.get("with_esc"):
+        for n in view.get("xnodes") or []:
+            lines = "<br/>".join(hl(x) for x in wrap(n["label"], n.get("wrap", 22)))
+            attrs = {"id": n["id"], "tooltip": n.get("tip") or n["label"], "target": "_self", "shape": "box",
+                     "style": "rounded,filled", "fillcolor": "#ffffff", "color": "#9aa5b5", "penwidth": "1",
+                     "fontsize": "11", "margin": "0.12,0.05", "height": "0.3", "class": "esc"}
+            if n.get("href"):
+                attrs["URL"] = n["href"]
+            out.append(f"  {q(n['id'])} [label=<{lines}>, " + ", ".join(f"{k}={q(v)}" for k, v in attrs.items()) + "];")
+        for d, rank in (("in", "source"), ("out", "sink")):
+            ids = [n["id"] for n in view.get("xnodes") or [] if n["esc"] == d]
+            if ids:
+                out.append(f" {{ rank={rank}; " + "; ".join(q(i) for i in ids) + "; }")
+        for xi, e in enumerate(view.get("xedges") or []):
+            attrs = {"tooltip": e.get("tip", ""), "id": f"x{xi}", "class": "escedge", "color": "#2f5d9e" if e.get("flow") else "#a7b0be",
+                     "penwidth": "1.2" if e.get("flow") else "0.9", "arrowsize": "0.6", "weight": "0"}
+            if not e.get("flow"):
+                attrs["style"] = "dashed"
+            out.append(f"  {q(e['from'])} -> {q(e['to'])} [" + ", ".join(f"{k}={q(v)}" for k, v in attrs.items()) + "];")
     for rank in ("source", "sink"):
         ids = [n["id"] for n in view["nodes"] if n.get("rank") == rank]
         if len(ids) > 4 and view.get("rankdir", "LR") == "TB":
@@ -961,8 +980,67 @@ class Builder:
                 if not e["flow"] and e["from"] in inner_ids and e["to"] in inner_ids:
                     e["codelink"] = True
         flows = any(e["flow"] for e in out_edges)
+        xnodes, xedges = self._escapes(stubs, nid, title_of)
         return {"key": key, "nodes": nodes, "edges": out_edges, "links": links, "rankdir": "TB" if flows else "LR",
-                "codelinks": sum(1 for e in out_edges if e.get("codelink")), "ends": ends}
+                "codelinks": sum(1 for e in out_edges if e.get("codelink")), "ends": ends,
+                "xnodes": xnodes, "xedges": xedges}
+
+    ESC_CAP = 8
+
+    def _escapes(self, stubs, nid, title_of):
+        """Off-page connectors: one small box per outside item at the edge of the diagram (what uses
+        this level on the incoming side, what it uses on the outgoing side), arrows from the inner
+        boxes merging into it; past ESC_CAP per side the rest go into one '+N more' box."""
+        per = defaultdict(lambda: defaultdict(lambda: {"calls": 0, "other": 0, "flows": [], "inner": defaultdict(lambda: [0, 0, []])}))
+        for (d, inner, outer), e in sorted(stubs.items()):
+            if inner not in nid:
+                continue
+            s = per[d][outer]
+            s["calls"] += e["calls"]
+            s["other"] += e["other"]
+            s["flows"] += [f for f in e["flows"] if f not in s["flows"]]
+            x = s["inner"][inner]
+            x[0] += e["calls"]
+            x[1] += e["other"]
+            x[2] += [f for f in e["flows"] if f not in x[2]]
+        xnodes, xedges = [], []
+        for d in ("in", "out"):
+            ranked = sorted(per[d].items(), key=lambda kv: (-(len(kv[1]["flows"]) * 1000 + kv[1]["calls"] + kv[1]["other"]), title_of(kv[0])))
+            keep, rest = ranked[:self.ESC_CAP], ranked[self.ESC_CAP:]
+            if rest:
+                keep = ranked[:self.ESC_CAP - 1]
+                rest = ranked[self.ESC_CAP - 1:]
+            for outer, s in keep:
+                xid = f"x_{d}_{_safe(outer)}"
+                word = "Used by" if d == "in" else "Uses"
+                xnodes.append({"id": xid, "label": title_of(outer), "href": _href(outer), "esc": d, "bold": False, "wrap": 22,
+                               "tip": f"{word} {title_of(outer)}: " + ("; ".join(s["flows"]) + "; " if s["flows"] else "")
+                               + _count_text(s["calls"], s["other"])})
+                # described flows each get an arrow; plain code links only one, from the inner box
+                # with the most of them, so the edge of the diagram does not fill with lines
+                inn = sorted(s["inner"].items())
+                strongest = max(inn, key=lambda kv: kv[1][0] + kv[1][1])[0] if inn else None
+                for inner, (c, o, fl) in inn:
+                    if not fl and inner != strongest:
+                        continue
+                    a, b2 = (nid[inner], xid) if d == "out" else (xid, nid[inner])
+                    ta, tb = (title_of(inner), title_of(outer)) if d == "out" else (title_of(outer), title_of(inner))
+                    xedges.append({"from": a, "to": b2, "flow": bool(fl), "count": c + o, "calls": c, "other": o,
+                                   "tip": f"{ta} to {tb}: " + ("; ".join(fl) + "; " if fl else "") + _count_text(c, o)})
+            if rest:
+                xid = f"x_{d}_more"
+                names = ", ".join(title_of(o) for o, _ in rest)
+                xnodes.append({"id": xid, "label": f"+{len(rest)} more", "href": "", "esc": d, "bold": False, "more": True,
+                               "tip": ("Also used by: " if d == "in" else "Also uses: ") + names})
+                tot = defaultdict(int)
+                for _, s in rest:
+                    for i, (c, o, _f) in s["inner"].items():
+                        tot[i] += c + o
+                for inner in sorted(tot, key=lambda i: -tot[i])[:1]:
+                    a, b2 = (nid[inner], xid) if d == "out" else (xid, nid[inner])
+                    xedges.append({"from": a, "to": b2, "flow": False, "count": 1, "calls": 0, "other": 0,
+                                   "tip": ("Also used by: " if d == "in" else "Also uses: ") + names})
+        return xnodes, xedges
 
     # ---- where it lives: the folders
 
@@ -1390,6 +1468,13 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
             res = dict(zip(views, ex.map(lambda v: run_dot_view(dot, v), views.values())))
         bad = 0
+        drawn = lambda k: k in ("", "L") or (k.startswith("c/") and C.concepts.get(k[2:], {}).get("children"))
+        withx = {k: dict(v, with_esc=True) for k, v in views.items() if v.get("xnodes") and v.get("nodes") and drawn(k)}
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+            resx = dict(zip(withx, ex.map(lambda v: run_dot_view(dot, v), withx.values())))
+        for k, (svg, err) in resx.items():
+            if svg:
+                views[k]["svgx"] = svg
         for k, (svg, err) in res.items():
             views[k]["svg"] = svg
             if err:

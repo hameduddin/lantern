@@ -532,3 +532,8 @@ body.vo-names-outline a.mx.mb { border: 1px solid color-mix(in srgb, var(--hb) 5
 #top #vopt .voreset button { background: var(--surface); color: var(--text-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 3px 10px; }
 #top #vopt .voreset .vodone button { color: var(--accent); border-color: var(--accent); margin-left: 6px; }
 #vopt .seg button { white-space: nowrap; }
+/* off-page connectors: small boxes at the edge for the items outside the diagram */
+.nl.esc, .cvl.esc { font-weight: 400; }
+.pends p.ends { margin: 4px 0; font-size: var(--fs-body); }
+.nl.esc .nt, .cvl.esc .nt { font-weight: 400 !important; font-size: 12px !important; color: var(--text-2); }
+.nl.esc .ns, .cvl.esc .ns { display: none; }
