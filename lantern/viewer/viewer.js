@@ -166,6 +166,7 @@
     if (!h || h === "/") return SINGLE_ROOT ? { t: "concept", id: SINGLE_ROOT } : { t: "top" };
     if ((m = /^c\/(.+)$/.exec(h)) && D.concepts[m[1]]) return { t: "concept", id: m[1] };
     if (h === "L" && HAS_LAYERS) return { t: "layers" };
+    if ((m = /^L\/(layers|matrix|focus)(?:\/(.+))?$/.exec(h)) && HAS_LAYERS) return { t: "layers", av: m[1], fid: m[2] || "" };
     if (h === "I") return { t: "index" };
     if ((m = /^l\/(.+)$/.exec(h)) && D.layers[m[1]] && HAS_LAYERS) return { t: "layer", id: m[1] };
     if ((m = /^f\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "file", path: m[1] };
@@ -690,6 +691,8 @@
     { g: "Diagrams", id: "outside", label: "Show outside links", choices: [["on", "on"], ["off", "off"]], dflt: "on" },
     { g: "Diagrams", id: "everything", label: "Show everything at once", choices: [["off", "off"], ["on", "on"]], dflt: "off" },
     { g: "Diagrams", id: "margins", label: "White space around a diagram", choices: [["on", "roomy"], ["off", "tight"]], dflt: "on" },
+    { g: "Architecture", id: "archview", label: "Architecture opens as", choices: [["layers", "layers"], ["matrix", "matrix"], ["focus", "focus"]], dflt: "layers", when: function () { return HAS_LAYERS; } },
+    { g: "Architecture", id: "archout", label: "Tests, tools and other files", choices: [["on", "shown in a strip"], ["off", "hidden"]], dflt: "on", when: function () { return HAS_LAYERS; } },
     { g: "Code", id: "rawhl", label: "Syntax colours in the raw view", choices: ONOFF, dflt: "on",
       get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
     { g: "Code", id: "imlabels", label: "Equation labels", choices: ONOFF, dflt: "off",
@@ -1695,15 +1698,268 @@
     var q = squash(t, gl);
     return '<p class="lede">' + rich(q.t, q.gl) + "</p>";
   }
-  function renderLayers() {
-    var h = head("Layers", "Architecture", "layer");
-    h += '<p class="lede">The code in layers, top to bottom: each layer may use the layers below it. ' +
-      (D.layer_breaks.length ? '<span class="brk">' + plural(D.layer_breaks.length, "layer break") +
-        "</span> (a lower layer using a higher one) are drawn in red and listed " + (isCanvas() ? "in the details" : "on the right") + "." : "No layer breaks: every layer uses only the layers below it.") + "</p>";
-    var LV = vopt("everything") === "on" && D.views["L*"] && D.views["L*"].svg ? D.views["L*"] : D.views.L;
-    if (isCanvas() && LV && LV.svg) cvShow("Layers", "layer", "Architecture", h.slice(h.indexOf('<p class="lede">')), LV);
-    else showView(h + diagram(LV, LHINT), LV);
+  // ------------------------------------------------------------------ architecture
+  // three views of the layers: bands of module or file chips (no arrows until a chip is pointed at),
+  // a dependency structure matrix, and one layer or module with its direct neighbours. About nine
+  // chips per band at most: a larger layer shows its folders as modules instead of its files.
+  var ARCH = { sel: "", open: {}, units: null, byFile: null, fdata: null };
+  var ARCH_BUDGET = 9;
+  function archUnits() {
+    if (ARCH.units) return ARCH.units;
+    var units = {}, byFile = {};
+    D.layer_order.forEach(function (lid) {
+      var l = D.layers[lid], mem = l.members.slice().sort(), list = [];
+      if (mem.length <= ARCH_BUDGET) {
+        mem.forEach(function (p) { list.push({ id: "f:" + p, layer: lid, label: base(p), files: [p], key: "f:" + p, tip: (FILES[p] && firstLine(FILES[p].plain)) || p }); });
+      } else {
+        var by = {};
+        mem.forEach(function (p) { var d = dirOf(p) || "."; (by[d] = by[d] || []).push(p); });
+        var ds = Object.keys(by).sort(function (a, b) { return by[b].length - by[a].length || (a < b ? -1 : 1); });
+        var keep = ds.length > ARCH_BUDGET ? ds.slice(0, ARCH_BUDGET - 1) : ds, rest = ds.slice(keep.length);
+        keep.sort().forEach(function (d) {
+          var fm = D.folders && D.folders[d === "." ? "" : d];
+          list.push({ id: "u:" + lid + "|" + d, layer: lid, label: (d === "." ? "top folder" : d + "/"), sub: plural(by[d].length, "file"), files: by[d], key: "d:" + (d === "." ? "" : d), tip: (fm && fm.summary) || "" });
+        });
+        if (rest.length) {
+          var rf = [];
+          rest.forEach(function (d) { rf = rf.concat(by[d]); });
+          list.push({ id: "u:" + lid + "|*", layer: lid, label: plural(rest.length, "more folder"), sub: plural(rf.length, "file"), files: rf, key: "l:" + lid, tip: rest.join(", ") });
+        }
+      }
+      list.forEach(function (u) { units[u.id] = u; u.files.forEach(function (p) { byFile[p] = u.id; }); });
+      l._units = list.map(function (u) { return u.id; });
+    });
+    ARCH.units = units;
+    ARCH.byFile = byFile;
+    return units;
+  }
+  // a unit id: "l:<layer>", "f:<path>" or "u:<layer>|<folder>"
+  function archUnit(id) {
+    if (/^l:/.test(id)) { var l = D.layers[id.slice(2)]; return l ? { id: id, layer: id.slice(2), label: l.title, files: l.members, key: id, tip: firstLine(l.plain) } : null; }
+    return archUnits()[id] || null;
+  }
+  function archRank(lid) { return D.layer_order.indexOf(lid); }
+  function archSide(lid) { return !!(D.layers[lid] && D.layers[lid].side); }
+  // links between groups of files: {"a>b": [includes, calls, other]}; groupOf maps a path to a group id
+  function archDeps(groupOf) {
+    var out = {};
+    (D.fdeps || []).forEach(function (r) {
+      var a = groupOf(r[0]), b = groupOf(r[1]);
+      if (!a || !b || a === b) return;
+      var x = out[a + ">" + b] || (out[a + ">" + b] = [0, 0, 0]);
+      x[0] += r[2]; x[1] += r[3]; x[2] += r[4];
+    });
+    return out;
+  }
+  function depWords(x) {
+    var p = [];
+    if (x[0]) p.push(plural(x[0], "include"));
+    if (x[1]) p.push(plural(x[1], "call"));
+    if (x[2]) p.push(plural(x[2], "other reference"));
+    return p.join(", ");
+  }
+  function depN(x) { return x[0] + x[1] + x[2]; }
+  function archUnitOfFile(p) { archUnits(); return ARCH.byFile[p] || null; }
+  function archLayerOfFile(p) { var f = FILES[p]; return f && f.layer ? "l:" + f.layer : null; }
+  function archUp(a, b) {  // a uses b and a's layer is below b's: a layer break
+    var la = archUnit(a).layer, lb = archUnit(b).layer;
+    return !archSide(la) && !archSide(lb) && archRank(la) > archRank(lb);
+  }
+  function archBar(av) {
+    return '<div class="archbar seg" role="group" aria-label="Architecture view">' + [["layers", "Layers"], ["matrix", "Matrix"], ["focus", "Focus"]].map(function (x) {
+      return '<a href="#L/' + x[0] + (x[0] === "focus" && ARCH.sel ? "/" + encodeURIComponent(ARCH.sel) : "") + '" aria-pressed="' + (av === x[0]) + '">' + x[1] + "</a>";
+    }).join("") + "</div>";
+  }
+  function renderLayers(r) {
+    r = r || parse(location.hash);
+    var av = r.av || vopt("archview") || "layers";
+    archUnits();
+    var lede = '<p class="lede">The code in layers, top to bottom: each layer may use the layers below it. ' +
+      (D.layer_breaks.length ? '<span class="brk">' + plural(D.layer_breaks.length, "layer break") + "</span> (a lower layer using a higher one) are marked in red and listed " + (isCanvas() ? "in the details" : "on the right") + "." : "No layer breaks: every layer uses only the layers below it.") + "</p>";
+    var body = av === "matrix" ? archMatrix() : av === "focus" ? archFocus(r.fid || ARCH.sel || ("l:" + D.layer_order[0])) : archBands();
+    var v = $("view");
+    var h = head("Layers", "Architecture", "layer", archBar(av)) + lede + body;
+    if (v.classList) { v.classList.remove("codemode", "dmode"); v.classList.toggle("cvdoc", isCanvas()); v.classList.add("archmode"); }
+    v.innerHTML = h;
+    CODE = null; DG = null;
+    if (av === "focus") archFocusDraw();
+    if (av === "layers") archPaintSel();
+    archHook();
+    var fs = v.querySelector ? v.querySelector("select[data-afocus]") : null;
+    if (fs && fs.addEventListener) fs.addEventListener("change", function () { go("#L/focus/" + encodeURIComponent(fs.value)); });
     setPanel("#L", layersPanel());
+  }
+  function archChip(u) {
+    var brk = D.layer_breaks.some(function (b) { return u.files.indexOf(b.from) >= 0 || u.files.indexOf(b.to) >= 0; });
+    return '<button type="button" class="achip' + (brk ? " brkend" : "") + '" data-au="' + esc(u.id) + '" title="' + esc(u.tip || u.label) + '">' +
+      '<span class="acn">' + esc(u.label) + "</span>" + (u.sub ? '<span class="acs">' + esc(u.sub) + "</span>" : "") +
+      (brk ? '<span class="acb">break</span>' : "") + '<span class="acc"></span></button>';
+  }
+  function archBands() {
+    var units = archUnits();
+    function band(lid, side) {
+      var l = D.layers[lid];
+      var ext = l.external || [];
+      var chips = (l._units || []).map(function (id) { return archChip(units[id]); }).join("") +
+        (!l.members.length && ext.length ? ext.slice(0, 12).map(function (x) { return '<span class="achip ext"><span class="acn">' + esc(typeof x === "string" ? x : (x.name || x.id || "")) + "</span></span>"; }).join("") : "");
+      return '<div class="aband' + (side ? " side" : "") + '" data-al="' + esc(lid) + '"><div class="abl"><a href="#l/' + esc(lid) + '">' + esc(l.title) + '</a><span class="muted small">' +
+        (l.members.length ? plural(l.members.length, "file") : "outside code") + '</span></div><div class="abc">' + (chips || '<span class="muted small">No files</span>') + "</div></div>";
+    }
+    var main = D.layer_order.filter(function (id) { return !archSide(id); }).map(function (id) { return band(id, false); }).join("");
+    var side = D.layer_order.filter(archSide);
+    var strip = vopt("archout") !== "off" && side.length ? '<div class="astrip"><div class="ast">Outside the layers</div>' + side.map(function (id) { return band(id, true); }).join("") + "</div>" : "";
+    return '<p class="hint">Point at a chip to see what it uses (marked ↓) and what uses it (marked ↑), with the number of links; click to keep it selected and look it up.</p>' +
+      '<div class="abands">' + main + "</div>" + strip;
+  }
+  // the chips related to unit id: uses and used by, with counts
+  function archRelate(id, on) {
+    var view = $("view");
+    if (!view.querySelectorAll) return;
+    Array.prototype.forEach.call(view.querySelectorAll(".achip"), function (c) { c.classList.remove("hot", "uses", "usedby", "brkhot"); var cc = c.querySelector(".acc"); if (cc) cc.textContent = ""; });
+    view.classList.toggle("atrace", !!(on && id));
+    if (!on || !id) return;
+    var deps = archDeps(archUnitOfFile);
+    var me = view.querySelector('.achip[data-au="' + cssq(id) + '"]');
+    if (me) me.classList.add("hot");
+    Object.keys(deps).forEach(function (k) {
+      var p = k.split(">"), n = depN(deps[k]);
+      if (p[0] !== id && p[1] !== id) return;
+      var other = p[0] === id ? p[1] : p[0], cls = p[0] === id ? "uses" : "usedby";
+      var c = view.querySelector('.achip[data-au="' + cssq(other) + '"]');
+      if (!c) return;
+      c.classList.add(cls);
+      var cc = c.querySelector(".acc");
+      if (cc) cc.textContent = (cls === "uses" ? "↓ " : "↑ ") + n;
+      if (archUp(p[0], p[1])) c.classList.add("brkhot");
+    });
+  }
+  function archHook() {
+    var v = $("view");
+    if (ARCH.hooked || !v.addEventListener) return;
+    ARCH.hooked = true;
+    v.addEventListener("mouseover", function (e) {
+      if (!v.classList.contains("archmode")) return;
+      var c = e.target.closest && e.target.closest(".achip[data-au]");
+      // between chips of the bands the last pointed chip stays lit, so the counts do not flicker
+      if (!c && e.target.closest && e.target.closest(".abands,.astrip")) return;
+      var id = c ? c.getAttribute("data-au") : ARCH.sel;
+      if (id !== ARCH.hover) { ARCH.hover = id; archRelate(id, !!id); }
+    });
+    v.addEventListener("mouseleave", function () { if (v.classList.contains("archmode")) { ARCH.hover = ARCH.sel; archRelate(ARCH.sel, !!ARCH.sel); } });
+    v.addEventListener("mouseover", function (e) {
+      if (!v.classList.contains("archmode")) return;
+      var td = e.target.closest && e.target.closest("td[data-ax]");
+      if (!td) { if (ARCH.tipOn && !(e.target.closest && e.target.closest(".amx"))) { tipHide(); ARCH.tipOn = false; } return; }
+      var c = archCellText(td.getAttribute("data-ax"));
+      tipShow("<b>" + esc(c.a.label) + "</b> uses <b>" + esc(c.b.label) + "</b><br>" + esc(depWords(c.tot)) + " between " + plural(c.pairs.length, "pair") + " of files." +
+        (c.up ? '<br><span class="brk">A layer break: the lower layer uses the higher one.</span>' : "") + '<br><span class="muted small">Click to list them.</span>', td.getBoundingClientRect());
+      ARCH.tipOn = true;
+    });
+  }
+  function archPaintSel() { var id = ARCH.hover || ARCH.sel; if (id && archUnit(id)) archRelate(id, true); }
+  function archMatrix() {
+    var units = archUnits(), rows = [];
+    D.layer_order.filter(function (id) { return !archSide(id) && D.layers[id].members.length; }).forEach(function (lid) {
+      if (ARCH.open[lid]) D.layers[lid]._units.forEach(function (u, i) { rows.push({ id: u, label: units[u].label, layer: lid, unit: true, first: i === 0 }); });
+      else rows.push({ id: "l:" + lid, label: D.layers[lid].title, layer: lid });
+    });
+    function groupOf(p) {
+      var f = FILES[p];
+      if (!f || !f.layer || archSide(f.layer)) return null;
+      return ARCH.open[f.layer] ? ARCH.byFile[p] : "l:" + f.layer;
+    }
+    var deps = archDeps(groupOf);
+    var h = '<p class="hint">Each row uses the columns where it has a number. Above the diagonal a layer uses a lower one, as it should; <span class="brk">red cells</span> below it are layer breaks. Open a layer (+) into its modules; click a cell to list its links.</p>' +
+      '<div class="amx"><table class="dsm"><thead><tr><th class="dcorner">uses →</th>' + rows.map(function (r, j) {
+        return '<th class="dcol' + (r.unit ? " unit" : "") + '" title="' + esc(r.label) + '">' + (j + 1) + "</th>";
+      }).join("") + "</tr></thead><tbody>";
+    rows.forEach(function (r, i) {
+      var btn = !r.unit ? '<button type="button" class="dexp" data-aopen="' + esc(r.layer) + '" title="Open into its modules">+</button>' :
+        r.first ? '<button type="button" class="dexp" data-aopen="' + esc(r.layer) + '" title="Close back into one layer">&minus;</button>' : '<span class="dexp none"></span>';
+      h += '<tr class="' + (r.unit ? "unit" : "") + '"><th class="drow">' + btn + '<span class="dnum">' + (i + 1) + '</span><span class="dlab">' + esc(r.label) + "</span></th>";
+      rows.forEach(function (c, j) {
+        if (i === j) { h += '<td class="diag"></td>'; return; }
+        var x = deps[r.id + ">" + c.id];
+        if (!x) { h += "<td></td>"; return; }
+        var up = archRank(r.layer) > archRank(c.layer);
+        h += '<td class="dc' + (up ? " up" : "") + '" data-ax="' + esc(r.id + ">" + c.id) + '">' + depN(x) + "</td>";
+      });
+      h += "</tr>";
+    });
+    return h + "</tbody></table></div>";
+  }
+  function archCellText(key) {
+    var p = key.split(">"), a = archUnit(p[0]), b = archUnit(p[1]);
+    var tot = [0, 0, 0], pairs = [];
+    (D.fdeps || []).forEach(function (r) {
+      if (a.files.indexOf(r[0]) >= 0 && b.files.indexOf(r[1]) >= 0) { tot[0] += r[2]; tot[1] += r[3]; tot[2] += r[4]; pairs.push(r); }
+    });
+    return { a: a, b: b, tot: tot, pairs: pairs, up: archUp(a.id, b.id) };
+  }
+  function archCellLookup(k, a) {
+    var c = archCellText(a);
+    var h = lkHead(k, esc(c.a.label) + " uses " + esc(c.b.label), (c.up ? '<span class="brk">layer break</span>, ' : "") + depWords(c.tot));
+    var inc = c.pairs.filter(function (r) { return r[2]; }), cal = c.pairs.filter(function (r) { return r[3] || r[4]; });
+    function li(r, what) { return { k: "f:" + r[0], name: r[0] + " → " + r[1], where: what(r) }; }
+    return h + lkTwo(lkSec("Includes (" + inc.length + ")", lkList(inc.map(function (r) { return li(r, function (x) { return plural(x[2], "include"); }); }))) || '<p class="muted small">No includes.</p>',
+      lkSec("Calls and other references (" + cal.length + ")", lkList(cal.map(function (r) { return li(r, function (x) { return depWords([0, x[3], x[4]]); }); }))) || '<p class="muted small">No calls.</p>');
+  }
+  // one layer or module and its direct neighbours: what uses it on the left, what it uses on the right
+  function archFocus(id) {
+    var u = archUnit(id) || archUnit("l:" + D.layer_order[0]);
+    var gl = /^l:/.test(u.id) ? archLayerOfFile : archUnitOfFile;
+    var deps = archDeps(gl), ins = [], outs = [];
+    Object.keys(deps).forEach(function (k) {
+      var p = k.split(">");
+      if (p[1] === u.id && archUnit(p[0])) ins.push({ id: p[0], x: deps[k], up: archUp(p[0], p[1]) });
+      if (p[0] === u.id && archUnit(p[1])) outs.push({ id: p[1], x: deps[k], up: archUp(p[0], p[1]) });
+    });
+    function cap(list) {
+      list.sort(function (a, b) { return depN(b.x) - depN(a.x); });
+      if (list.length <= ARCH_BUDGET) return list;
+      var keep = list.slice(0, ARCH_BUDGET - 1), rest = list.slice(ARCH_BUDGET - 1), t = [0, 0, 0];
+      rest.forEach(function (r) { t[0] += r.x[0]; t[1] += r.x[1]; t[2] += r.x[2]; });
+      keep.push({ id: "", x: t, label: plural(rest.length, "more") });
+      return keep;
+    }
+    ins = cap(ins); outs = cap(outs);
+    ARCH.fdata = { u: u, ins: ins, outs: outs };
+    var pick = '<label class="small">Focus on <select data-afocus="1">' + D.layer_order.filter(function (l) { return D.layers[l].members.length; }).map(function (l) {
+      return '<option value="l:' + esc(l) + '"' + (u.id === "l:" + l ? " selected" : "") + ">" + esc(D.layers[l].title) + "</option>" +
+        (D.layers[l]._units || []).map(function (x) { var un = archUnits()[x]; return '<option value="' + esc(x) + '"' + (u.id === x ? " selected" : "") + ">&nbsp;&nbsp;&nbsp;" + esc(un.label) + "</option>"; }).join("");
+    }).join("") + "</select></label>";
+    function box(r) {
+      var un = r.id ? archUnit(r.id) : null;
+      return '<a class="afb nb' + (r.up ? " brk" : "") + '"' + (un ? ' href="#L/focus/' + encodeURIComponent(r.id) + '" title="' + esc(un.tip || un.label) + '"' : "") + ">" +
+        '<span class="acn">' + esc(un ? un.label : r.label) + "</span>" + (un && !/^l:/.test(un.id) ? '<span class="acs">' + esc(D.layers[un.layer].title) + "</span>" : "") + "</a>";
+    }
+    return '<div class="afbar">' + pick + '<span class="muted small">Each arrow carries its number of links; red ones break the layering.</span></div>' +
+      '<div class="afocus" id="afocus"><div class="afcol in"><div class="afh">Used by (' + ins.length + ")</div>" + (ins.map(box).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
+      '<div class="afcol mid"><div class="afb me"><span class="acn">' + esc(u.label) + '</span><span class="acs">' + esc(/^l:/.test(u.id) ? plural(u.files.length, "file") : D.layers[u.layer].title) + "</span></div></div>" +
+      '<div class="afcol out"><div class="afh">Uses (' + outs.length + ")</div>" + (outs.map(box).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
+      '<svg class="afsvg" aria-hidden="true"></svg></div>';
+  }
+  function archFocusDraw() {
+    var box = $("afocus"), F = ARCH.fdata;
+    if (!box || !box.getBoundingClientRect || !F) return;
+    var svg = box.querySelector(".afsvg"), R = box.getBoundingClientRect();
+    var me = box.querySelector(".afb.me").getBoundingClientRect();
+    var h = '<defs><marker id="afa" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,0L10,5L0,10z" fill="#8a94a6"/></marker>' +
+      '<marker id="afr" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,0L10,5L0,10z" fill="#c0392b"/></marker></defs>';
+    function line(a, b, r) {
+      var x1 = a.right - R.left, y1 = a.top + a.height / 2 - R.top, x2 = b.left - R.left, y2 = b.top + b.height / 2 - R.top, mx = (x1 + x2) / 2;
+      var col = r.up ? "#c0392b" : "#8a94a6";
+      h += '<path d="M' + x1 + "," + y1 + " C" + mx + "," + y1 + " " + mx + "," + y2 + " " + (x2 - 2) + "," + y2 + '" fill="none" stroke="' + col + '" stroke-width="' + (1 + Math.min(2.5, Math.log(1 + depN(r.x)) / 2)).toFixed(2) + '" marker-end="url(#' + (r.up ? "afr" : "afa") + ')"/>';
+      // the count sits at the end away from the middle box, where the arrows do not crowd
+      var s = String(depN(r.x)), half = (12 + s.length * 7.2) / 2;
+      var tx = b === me ? x1 + 8 + half : x2 - 12 - half, ty = b === me ? y1 : y2;
+      h += '<rect x="' + (tx - 6 - s.length * 3.6) + '" y="' + (ty - 10) + '" width="' + (12 + s.length * 7.2) + '" height="20" rx="10" fill="#fff" stroke="' + col + '" stroke-width="0.8"/><text x="' + tx + '" y="' + (ty + 4) + '" text-anchor="middle" font-size="12" fill="' + (r.up ? "#b42318" : "#4a5565") + '">' + s + "</text>";
+    }
+    var ins = box.querySelectorAll(".afcol.in .afb"), outs = box.querySelectorAll(".afcol.out .afb");
+    F.ins.forEach(function (r, i) { if (ins[i]) line(ins[i].getBoundingClientRect(), me, r); });
+    F.outs.forEach(function (r, i) { if (outs[i]) line(me, outs[i].getBoundingClientRect(), r); });
+    svg.setAttribute("width", R.width); svg.setAttribute("height", R.height);
+    svg.innerHTML = h;
   }
   function renderLayer(id) {
     var l = D.layers[id];
@@ -3321,6 +3577,7 @@
       case "m": return "Symbol";
       case "top": return "Overview";
       case "L": return "Layers";
+      case "x": return "Links";
       case "help": return "Help";
       default: return "";
     }
@@ -3331,6 +3588,7 @@
     switch (lkKind(k)) {
       case "c": return D.concepts[a] ? D.concepts[a].title : a;
       case "l": return D.layers[a] ? D.layers[a].title : a;
+      case "x": x = a.split(">"); return archUnit(x[0]) && archUnit(x[1]) ? archUnit(x[0]).label + " uses " + archUnit(x[1]).label : a;
       case "f": return base(a);
       case "s": return D.symbols[a] ? sname(D.symbols[a]) : a;
       case "n": x = lkSplit(a, ":"); return base(x[0]) + ":" + x[1];
@@ -3355,7 +3613,8 @@
       case "n": x = lkSplit(a, ":"); return !!FILES[x[0]];
       case "r": x = lkSplit(a, "#"); return !!(FILES[x[0]] && (FILES[x[0]].regions || [])[x[1]]);
       case "m": x = lkSplit(a, "#"); return !!(FILES[x[0]] && (FILES[x[0]].sm || [])[x[1]]);
-      case "d": return D.files.some(function (f) { return f.path.indexOf(a.replace(/\/$/, "") + "/") === 0; });
+      case "d": return !a || D.files.some(function (f) { return f.path.indexOf(a.replace(/\/$/, "") + "/") === 0; });
+      case "x": x = a.split(">"); return x.length === 2 && !!archUnit(x[0]) && !!archUnit(x[1]);
       case "eq": return !!D.math[a];
       case "g": return !!glossTerm(a);
       case "top": case "help": return true;
@@ -3464,8 +3723,10 @@
         side = '<p class="lkp">' + rich(x.plain, x.gl && x.gl.plain) + "</p>" + (x.analogy ? '<p class="lkp muted"><i>Think of it as: ' + rich(x.analogy, x.gl && x.gl.analogy) + "</i></p>" : "");
         main = lkSec("Files (" + x.members.length + ")", lkList(x.members.filter(function (p) { return FILES[p]; }).map(function (p) { return { k: "f:" + p, name: p, where: firstLine(FILES[p].plain), code: 1 }; })));
         return h + lkTwo(side, main || '<p class="muted small">No files.</p>');
+      case "x":
+        return archCellLookup(k, a);
       case "d":
-        var pre = a.replace(/\/$/, "") + "/";
+        var pre = a ? a.replace(/\/$/, "") + "/" : "";
         var fs = D.files.filter(function (y) { return y.path.indexOf(pre) === 0; });
         return lkHead(k, esc(pre), plural(fs.length, "file")) + lkList(fs.map(function (y) { return { k: "f:" + y.path, name: y.path, where: firstLine(y.plain), code: 1 }; }));
       case "eq":
@@ -3780,9 +4041,9 @@
     $("view").scrollTop = 0;
     $("panel").scrollTop = 0;
     CV = null;
-    if ($("view").classList) $("view").classList.remove("cvmode", "cvdoc", "ixmode");
+    if ($("view").classList) $("view").classList.remove("cvmode", "cvdoc", "ixmode", "archmode", "atrace");
     if (r.t === "top") renderTop();
-    else if (r.t === "layers") renderLayers();
+    else if (r.t === "layers") renderLayers(r);
     else if (r.t === "layer") renderLayer(r.id);
     else if (r.t === "concept") renderConcept(r.id);
     else if (r.t === "folder") renderFolder(r.path);
@@ -4035,7 +4296,7 @@
       if (!t.closest("#vopt")) voptToggle(false);
       var rh = t.closest("[data-rawhl]");
       if (rh) { e.preventDefault(); SET.rawhl = SET.rawhl === false; savePrefs(); logEv("toggle", "raw-colours", { on: SET.rawhl }); render(); return; }
-      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind]");
+      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind],[data-au],[data-ax],[data-aopen]");
       if (!a) return;
       if (a.hasAttribute("data-layout")) { e.preventDefault(); setLayout(a.getAttribute("data-layout")); return; }
       if (a.hasAttribute("data-sheet")) { e.preventDefault(); toggleSheet(); return; }
@@ -4056,6 +4317,9 @@
       }
       if (a.hasAttribute("data-imlabels")) { e.preventDefault(); setLabels(!SET.imlabels); return; }
       if (a.hasAttribute("data-zoom")) { e.preventDefault(); zoomAt(null, null, +a.getAttribute("data-zoom")); return; }
+      if (a.hasAttribute("data-au")) { e.preventDefault(); var au = a.getAttribute("data-au"); ARCH.sel = ARCH.sel === au ? "" : au; archRelate(ARCH.sel, !!ARCH.sel); if (ARCH.sel) lkOpen(archUnit(au).key); return; }
+      if (a.hasAttribute("data-ax")) { e.preventDefault(); lkOpen("x:" + a.getAttribute("data-ax")); return; }
+      if (a.hasAttribute("data-aopen")) { e.preventDefault(); var ao = a.getAttribute("data-aopen"); ARCH.open[ao] = !ARCH.open[ao]; renderLayers(); return; }
       if (a.hasAttribute("data-ixkind")) { e.preventDefault(); ixSetKind(a.getAttribute("data-ixkind")); return; }
       if (a.hasAttribute("data-mode")) {
         // on a file, code or symbol page, switch the view it belongs to and stay on it

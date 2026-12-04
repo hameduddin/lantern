@@ -581,3 +581,71 @@ g.edge.allx:not(.hot) path, g.edge.allx:not(.hot) polygon { opacity: 0.45; }
 .ixt { font-size: 13px; line-height: 19px; color: var(--text-2); }
 #outline ul.ixo li { display: flex; justify-content: space-between; padding: 2px 0; }
 #view.ixmode.cvdoc { padding: var(--sp4) 20px 16px; }
+
+/* architecture */
+.archbar { margin-left: auto; }
+.vh .archbar a { padding: 4px 12px; }
+#view.archmode .hint { color: #5b6472; font-size: 13px; margin: 4px 0 14px; }
+.abands { display: flex; flex-direction: column; gap: 0; border: 1px solid #e3e7ee; border-radius: 10px; overflow: hidden; }
+.aband { display: grid; grid-template-columns: 190px 1fr; border-top: 1px solid #e9edf3; background: #fff; }
+.aband:first-child { border-top: 0; }
+.aband:nth-child(even) { background: #fafbfd; }
+.abl { padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid #eef1f5; }
+.abl a { font-weight: 600; color: #1f2937; text-decoration: none; line-height: 1.3; }
+.abl a:hover { text-decoration: underline; }
+.abc { display: flex; flex-wrap: wrap; gap: 14px 10px; padding: 12px 12px 16px; align-items: flex-start; }
+.achip { font: inherit; position: relative; display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 11px; border: 1px solid #d5dbe4; border-radius: 8px; background: #fff; cursor: pointer; text-align: left; color: #1f2937; transition: opacity .12s, border-color .12s, box-shadow .12s; }
+.achip .acn { font-size: 13px; font-weight: 500; white-space: nowrap; }
+.achip .acs { font-size: 11.5px; color: #6b7380; white-space: nowrap; }
+.achip .acb { position: absolute; top: -8px; right: -6px; font-size: 10px; line-height: 14px; padding: 0 5px; border-radius: 7px; background: #c0392b; color: #fff; font-weight: 600; }
+.achip.brkend { border-color: #d9534f; box-shadow: inset 3px 0 0 #d9534f; }
+.achip .acc:empty { display: none; }
+.achip .acc { position: absolute; bottom: -9px; left: 8px; font-size: 10.5px; line-height: 15px; padding: 0 6px; border-radius: 8px; font-weight: 600; color: #fff; background: #2a5db0; white-space: nowrap; }
+.achip.ext { cursor: default; background: #f4f6f9; border-style: dashed; }
+.achip:hover { border-color: #7a8699; }
+#view.atrace .achip { opacity: 0.32; }
+#view.atrace .achip.hot, #view.atrace .achip.uses, #view.atrace .achip.usedby { opacity: 1; }
+#view.atrace .achip.hot { border-color: #1f2937; box-shadow: 0 0 0 2px #1f293722; }
+#view.atrace .achip.uses { border-color: #2a5db0; background: #f1f5fd; }
+#view.atrace .achip.usedby { border-color: #8a5a00; background: #fdf7ea; }
+#view.atrace .achip.usedby .acc { background: #8a5a00; }
+#view.atrace .achip.brkhot { border-color: #c0392b; background: #fdf0ee; }
+#view.atrace .achip.brkhot .acc { background: #c0392b; }
+.astrip { margin-top: 18px; border: 1px dashed #cfd6e0; border-radius: 10px; overflow: hidden; }
+.ast { font-size: 12px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: #6b7380; padding: 8px 14px; background: #f6f8fb; border-bottom: 1px dashed #dde3eb; }
+.aband.side { background: #fbfcfd; }
+.amx { overflow: auto; border: 1px solid #e3e7ee; border-radius: 10px; max-width: 100%; }
+table.dsm { border-collapse: collapse; font-size: 12.5px; }
+table.dsm th, table.dsm td { border: 1px solid #edf0f4; }
+table.dsm thead th { background: #f6f8fb; color: #5b6472; font-weight: 600; min-width: 34px; height: 30px; padding: 0 4px; text-align: center; position: sticky; top: 0; }
+table.dsm th.dcorner { text-align: left; padding: 0 12px; font-weight: 500; color: #8a93a2; }
+table.dsm th.drow { text-align: left; font-weight: 500; white-space: nowrap; max-width: 260px; padding: 4px 12px 4px 6px; background: #fff; position: sticky; left: 0; }
+table.dsm tr.unit th.drow { background: #fafbfd; font-weight: 400; }
+table.dsm tr.unit th.drow .dlab { padding-left: 10px; }
+.dexp { font: inherit; width: 20px; height: 20px; line-height: 18px; padding: 0; margin-right: 6px; border: 1px solid #cfd6e0; border-radius: 5px; background: #fff; cursor: pointer; color: #4a5565; vertical-align: middle; display: inline-block; text-align: center; }
+.dexp.none { border-color: transparent; background: none; cursor: default; }
+.dnum { display: inline-block; min-width: 22px; color: #8a93a2; font-variant-numeric: tabular-nums; }
+table.dsm td { min-width: 32px; padding: 0 3px; height: 30px; text-align: center; font-variant-numeric: tabular-nums; color: #2a3443; }
+table.dsm td.diag { background: #eef1f5; }
+table.dsm td.dc { background: #eaf1fc; cursor: pointer; }
+table.dsm td.dc:hover { outline: 2px solid #2a5db0; outline-offset: -2px; }
+table.dsm td.dc.up { background: #fbe3df; color: #b42318; font-weight: 600; }
+table.dsm td.dc.up:hover { outline-color: #c0392b; }
+.afbar { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin: 0 0 14px; }
+.afbar select { font: inherit; padding: 3px 6px; margin-left: 6px; }
+.afocus { position: relative; max-width: 1180px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) minmax(0, 1fr); column-gap: clamp(40px, 5vw, 90px); align-items: center; padding: 8px 4px 16px; }
+.afcol { display: flex; flex-direction: column; gap: 8px; position: relative; z-index: 1; }
+.afcol.mid { align-self: center; }
+.afh { font-size: 12px; font-weight: 600; color: #6b7380; text-transform: uppercase; letter-spacing: .03em; margin-bottom: 2px; }
+.afb { display: flex; flex-direction: column; gap: 1px; padding: 7px 12px; border: 1px solid #d5dbe4; border-radius: 8px; background: #fff; color: #1f2937; text-decoration: none; }
+.afb .acn { font-size: 13px; font-weight: 500; overflow-wrap: break-word; }
+.afb .acs { font-size: 11.5px; color: #6b7380; }
+a.afb:hover { border-color: #7a8699; }
+.afb.brk { border-color: #d9534f; box-shadow: inset 3px 0 0 #d9534f; }
+.afb.me { border: 2px solid #1f2937; padding: 12px 16px; }
+.afb.me .acn { font-size: 15px; font-weight: 600; }
+.afsvg { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 0; overflow: visible; }
+.amx { width: max-content; }
+table.dsm .dlab { display: inline-block; white-space: normal; vertical-align: middle; max-width: 200px; line-height: 1.3; }
+table.dsm th.drow { min-width: 250px; }
+@media (max-width: 1300px) { table.dsm .dlab { max-width: 150px; } table.dsm th.drow { min-width: 210px; } table.dsm td, table.dsm thead th { min-width: 30px; font-size: 12px; } }

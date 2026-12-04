@@ -1924,6 +1924,15 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         inline += INLINE_MATH.findall(t or "")
     imath = build_inline_math(inline, M["macros"], cache_dir, texbin, log, render_math) if M["present"] else {}
 
+    # file to file links for the architecture views: [from, to, includes, calls, other references]
+    dep = defaultdict(lambda: [0, 0, 0])
+    for (fa, fb), (calls, other) in B.flinks.items():
+        d = dep[(B.file_by_id[fa]["path"], B.file_by_id[fb]["path"])]
+        d[1] += calls
+        d[2] += other
+    for (fa, fb), n in B.finc.items():
+        dep[(B.file_by_id[fa]["path"], B.file_by_id[fb]["path"])][0] += n
+    fdeps = [[a, b] + v for (a, b), v in sorted(dep.items()) if a != b]
     m = st.meta()
     data = {
         "project": {"title": C.project.get("title") or m["project"], "plain": C.project.get("plain", ""),
@@ -1935,7 +1944,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         "layer_breaks": getattr(B, "breaks", []),
         "ext_use": {p: u for p, u in getattr(B, "ext_use", {}).items()},
         "xref": xref, "mentions": mentions, "facts": dict(C.facts),
-        "folders": folders, "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
+        "folders": folders, "fdeps": fdeps, "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
     }
     st.close()
     return data
