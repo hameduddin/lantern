@@ -445,6 +445,19 @@ class SampleIndex(unittest.TestCase):
         self.assertEqual(code_tag_re("EQ").findall("x // [IM a] [EQ e.f]"), ["e.f"])
         d = {"text": "/r/x/a.cpp", "n": ["(lambda at /r/x/a.cpp:3)"], "k": {"v": "/r/x/b"}}
         self.assertEqual(_drop_root(d, "/r/x/"), {"text": "/r/x/a.cpp", "n": ["(lambda at a.cpp:3)"], "k": {"v": "b"}})
+        # the bare root, the dash Graphviz escapes, and a longer name that only starts like the root
+        s = ["under /r/a-b.", "<text>/r/a&#45;b/c.h</text>", "/r/a-bc/d"]
+        self.assertEqual(_drop_root(s, "/r/a-b"), ["under ..", "<text>c.h</text>", "/r/a-bc/d"])
+        # Other files under a top concept with files of its own is not a mix the knowledge made
+        from lantern.build import Content
+        w = []
+        Content({"concepts": [{"id": "a", "members": ["src/a.py"]}]}, {"src/a.py", "src/b.py"}, w.append)
+        self.assertFalse([m for m in w if "both sub-concepts and files" in m], w)
+        # a title that holds a placeholder of the template stays text
+        from lantern.build import render_page
+        page = render_page({"project": {"title": "T /*DATA*/ /*JS*/ <!--TITLE--> T"}})
+        self.assertIn("<title>T /*DATA*/ /*JS*/ &lt;!--TITLE--&gt; T | Lantern</title>", page)
+        self.assertIn('<script id="lantern-data" type="application/json">{"project"', page)
 
     def test_build_page_without_tools(self):
         data, html, out, log = self.build_page("plain.html", dot=False, render_math=False)

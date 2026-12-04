@@ -89,6 +89,7 @@ def main(argv=None):
     p = sub.add_parser("extract", help="write out the exports embedded in a page and check them against their manifests")
     p.add_argument("page", help="HTML page from lantern build")
     p.add_argument("outdir", help="directory to write to")
+    p.add_argument("--force", action="store_true", help="write into a directory that is not empty (files of the same name are replaced)")
 
     p = sub.add_parser("reanchor", help="move regions and refresh hashes after line shifts")
     p.add_argument("--knowledge", required=True, help="knowledge directory (<repo>/docs/lantern)")
@@ -207,7 +208,7 @@ def main(argv=None):
         from lantern.export import ExportError, extract
 
         try:
-            extract(a.page, a.outdir, log=lambda m: print(m, flush=True))
+            extract(a.page, a.outdir, log=lambda m: print(m, flush=True), force=a.force)
         except ExportError as e:
             sys.exit(f"lantern extract: {e}")
         return 0

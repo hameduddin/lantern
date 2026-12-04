@@ -105,7 +105,7 @@ class Content:
                 self.concepts[c["parent"]]["children"].append(c["id"])
         for c in self.concepts.values():
             c["children"].sort(key=lambda i: (self.concepts[i]["order"], i))
-            if c["children"] and c["members"]:
+            if [ch for ch in c["children"] if ch != UNPLACED] and c["members"]:  # not the Other files Lantern adds
                 warn(f"concept {c['id']} has both sub-concepts and files; both are shown at its level")
         self.flows = []
         for f in data.get("flows", []):
@@ -2200,14 +2200,27 @@ class Builder:
 # ---------------------------------------------------------------------------------------------
 
 
-def _drop_root(x, prefix, key=None):
-    """x with prefix removed from every string, except file texts (key "text")."""
+def _root_re(root):
+    """The absolute root of the checkout as it may appear in a string: as written, resolved, escaped
+    for HTML, and with Graphviz's &#45; for a dash. Followed by "/" it is a prefix; else, at the end
+    of a path, the root itself."""
+    roots = {r.rstrip("/") for r in (root, os.path.realpath(root)) if r and r.rstrip("/")}
+    forms = sorted({f for r in roots for e in (r, html.escape(r)) for f in (e, e.replace("-", "&#45;"))}, key=len, reverse=True)
+    return forms, re.compile("(?:" + "|".join(map(re.escape, forms)) + r")(/|(?![\w-]))")
+
+
+def _drop_root(x, root, key=None, _rx=None):
+    """x with the absolute root of the checkout taken out of every string except file texts (key
+    "text"): "<root>/" goes and the bare root becomes "."."""
+    forms, rx = _rx or _root_re(root)
     if isinstance(x, str):
-        return x if key == "text" or prefix not in x else x.replace(prefix, "")
+        if key == "text" or not any(f in x for f in forms):
+            return x
+        return rx.sub(lambda m: "" if m.group(1) == "/" else ".", x)
     if isinstance(x, dict):
-        return {k: _drop_root(v, prefix, k) for k, v in x.items()}
+        return {k: _drop_root(v, root, k, (forms, rx)) for k, v in x.items()}
     if isinstance(x, list):
-        return [_drop_root(v, prefix, key) for v in x]
+        return [_drop_root(v, root, key, (forms, rx)) for v in x]
     return x
 
 
@@ -2241,13 +2254,8 @@ def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texb
     # first, so that a missing commit or the size cap stops the build before any work
     skip = [out_path, cache_dir, os.path.join(os.path.dirname(os.path.abspath(out_path)), ".lantern-cache")]
     xs = make_exports(db_path, exports, repo=repo, max_mb=max_mb, worktree=worktree, skip=skip, log=log)
-    data = page_data(db_path, cache_dir=cache_dir, dot=dot, texbin=texbin, render_math=render_math, log=log)
-    if not keep_root:
-        # the builder's own folders: the root itself, and the root inside the indexer's names (a
-        # lambda's type is "(lambda at <root>/file:line)"); file texts stay exactly as indexed
-        root = data["project"].pop("root", None)
-        if root:
-            data = _drop_root(data, root.rstrip("/") + "/")
+    data = page_data(db_path, cache_dir=cache_dir, dot=dot, texbin=texbin, render_math=render_math, log=log,
+                     keep_root=keep_root)
     page = render_page(data, xs)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(page)
@@ -2257,8 +2265,11 @@ def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texb
     return data
 
 
-def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print):
-    """The data the page embeds, read from the knowledge database only."""
+def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print,
+              keep_root=True):
+    """The data the page embeds, read from the knowledge database only. keep_root=False leaves the
+    absolute root of the checkout out: from the views before Graphviz draws them, and from the rest
+    at the end (file texts stay exactly as indexed)."""
     from lantern import kdb
 
     warnings = []
@@ -2284,7 +2295,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         if p not in paths:
             extra[p] = stored.get(p)
             if extra[p] is None:
-                warn(f"{p} is a concept or layer member but is neither indexed nor readable under {root}")
+                warn(f"{p} is a concept or layer member but is neither indexed nor readable in the checkout")
     B = Builder(st, C, extra)
     B.case_label = _test_cases(st)
 
@@ -2311,6 +2322,8 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         if B.breaks:
             warn(f"{len(B.breaks)} layer breaks: a lower layer uses a higher one, e.g. "
                  f"{B.breaks[0]['from']} uses {B.breaks[0]['to']}")
+    if not keep_root and root:
+        views = _drop_root(views, root)  # before Graphviz, which escapes a dash in its output
     dot = None if dot is False else dot or shutil.which("dot") or next((p for p in ("/opt/homebrew/bin/dot", "/usr/local/bin/dot")
                                               if os.path.exists(p)), None)
     if dot:
@@ -2567,6 +2580,11 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         "folders": folders, "fdeps": fdeps, "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
     }
     st.close()
+    if not keep_root:
+        # the builder's own folders, also inside the indexer's names and in the diagrams
+        data["project"].pop("root", None)
+        if root:
+            data = _drop_root(data, root)
     return data
 
 
@@ -2746,8 +2764,16 @@ def render_page(data, exports=()):
     # safe inside <script>: no '</script>', no raw line separators
     for ch in ("<", ">", chr(0x2028), chr(0x2029)):
         blob = blob.replace(ch, BS + "u%04x" % ord(ch))
-    title = html.escape(data["project"]["title"]) + " | Lantern"
-    page = read("page.html").replace("<!--TITLE-->", title).replace("<!--EXPORTS-->", export_tags(exports), 1)
-    page = page.replace("/*CSS*/", graph_css() + read("viewer.css"), 1).replace("/*JS*/", read("viewer.js"), 1)
-    return page.replace("/*DATA*/", blob, 1)  # last, so nothing searches the project's text
+    fill = {"<!--TITLE-->": html.escape(data["project"]["title"]) + " | Lantern", "<!--EXPORTS-->": export_tags(exports),
+            "/*CSS*/": graph_css() + read("viewer.css"), "/*JS*/": read("viewer.js"), "/*DATA*/": blob}
+    # one pass over the template only, each placeholder once: nothing filled in is searched again,
+    # so a title or a project text that holds a placeholder stays text
+    done = set()
+
+    def put(m):
+        if m.group(0) in done:
+            return m.group(0)
+        done.add(m.group(0))
+        return fill[m.group(0)]
+    return re.sub("|".join(map(re.escape, fill)), put, read("page.html"))
 

@@ -46,7 +46,7 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
     lantern build    --db <name.lantern.sqlite> --out <page.html> [--cache <dir>] [--dot <path>] [--texbin <dir>]
                      [--snapshot | --snapshot-worktree] [--snapshot-git] [--embed-db] [--snapshot-max-mb N] [--repo <repo>]
                      [--keep-root]
-    lantern extract  <page.html> <outdir>                       # writes out what the page embeds
+    lantern extract  <page.html> <outdir> [--force]             # writes out what the page embeds
     lantern check    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--math <repo>/docs/math]
     lantern stamp    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--dry-run]
     lantern reanchor --knowledge <repo>/docs/lantern --repo <repo> [--index <name.index.sqlite>] [--rev <git rev>] [--dry-run]
@@ -109,10 +109,13 @@ commit, date, and per file its path, size and sha256), offered in the page's Exp
 * `--snapshot-max-mb N` (default 50): the most the exports may take together. The size is
   estimated first and the build stops before writing anything bigger.
 
-`lantern extract <page.html> <outdir>` writes what a page embeds back to files. It checks every
-entry of every export first: listed in the zip's manifest, with the hash the manifest gives, at a
-name that stays in the folder and passes through no symbolic link, and, for a link, pointing
-inside the folder. Only then does it write anything. File modes come from the manifest.
+`lantern extract <page.html> <outdir> [--force]` writes what a page embeds back to files. It checks
+every entry of every export first: listed in the zip's manifest, with the hash the manifest gives,
+at a name that stays in the folder and passes through no symbolic link, and no two names that differ
+only in case (one place on a case-insensitive disk). Only then does it write anything. A symbolic
+link that ends outside the folder, followed through the other links as the filesystem would, is
+left out and the log lists it; the rest is written. A folder that is not empty is refused unless
+`--force`, which replaces files of the same name. File modes come from the manifest.
 
 `fill-regions` makes the coverage of every indexed C++ file complete and deterministic: each line that
 no region covers (blank lines, and a closing brace right after a covered line, count as covered) is
