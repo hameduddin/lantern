@@ -703,7 +703,7 @@
   var VOPTS = [
     { g: "Appearance", id: "theme", label: "Colours", choices: [["light", "light"], ["dark", "dark"], ["auto", "follow the system"]], dflt: "light" },
     { g: "Appearance", id: "textsize", label: "Text size", choices: [["s", "smaller"], ["m", "default"], ["l", "larger"], ["xl", "largest"]], dflt: "m" },
-    { g: "Appearance", id: "names", label: "Names in text", choices: [["dot", "link with dot"], ["outline", "outlined"]], dflt: "dot" },
+    { g: "Appearance", id: "names", label: "Names in text", choices: [["dot", "link with dot"], ["outline", "outlined"]], dflt: "outline" },
     { g: "Appearance", id: "colorBy", label: "Colour by", choices: [["position", "position"], ["layer", "layer"]], dflt: "position", when: function () { return HAS_LAYERS; } },
     { g: "Diagrams", id: "outside", label: "Show outside links", choices: [["on", "on"], ["off", "off"]], dflt: "on" },
     { g: "Diagrams", id: "everything", label: "Show everything at once", choices: [["off", "off"], ["on", "on"]], dflt: "off" },
@@ -1800,10 +1800,10 @@
   function head(level, title, cls, extra) {
     return '<div class="vh">' + (level ? tag(level, cls) : "") + "<h1>" + esc(title) + "</h1>" + (extra || "") + "</div>";
   }
-  // the title, analogy and description of a place, shown once, here in the middle
+  // the description of a place, shown once, here in the middle; analogies are never shown (owner rule:
+  // plain technical language, no analogies), even if a knowledge file still has one
   function lede(plain, analogy, gl) {
-    return (analogy ? '<p class="lede"><i>Think of it as: ' + rich(analogy, gl && gl.analogy) + "</i></p>" : "") +
-      (plain ? '<p class="lede">' + rich(plain, gl && gl.plain) + "</p>" : "");
+    return plain ? '<p class="lede">' + rich(plain, gl && gl.plain) + "</p>" : "";
   }
   // a description shown by its first sentence, with "more" to show the rest in place
   // a description, whole (no "more" link)
