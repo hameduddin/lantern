@@ -22,8 +22,8 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
-from lantern.citations import (CIT, TEXT_FIELDS, body_of, case_of_key, cite_key, cite_status, cite_suggest, index_case_rows,
-                               index_resolver, line_citations, lines_outside, text_lines)
+from lantern.citations import (CIT, body_of, case_of_key, cite_check, cite_positions, cite_suggest, index_case_rows,
+                               index_resolver, lines_outside, text_lines)
 from lantern.build import read_anchors
 from lantern import readability as R
 from lantern.config import resolve_config
@@ -255,25 +255,24 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
         check_refs(f"symbol note {key}: plain", v.get("plain", ""), ext)
     for v in data.get("layers", []):
         check_refs(f"layer {v.get('id')}: plain", v.get("plain", ""))
-    # each line citation against its own record of the cited text (lantern stamp writes it, reanchor moves it)
+    # each line citation against its own record of the cited text (lantern stamp writes it; nothing moves it)
     from lantern.reanchor import _texted, tracked
 
     parts, cur, is_file = K.read_dir(knowledge_dir), {}, tracked(repo)
     for rel in sorted(parts):
         for target, item in _texted(parts[rel], rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
-            for field in TEXT_FIELDS:
-                for m, p, a, b in line_citations(item.get(field) if isinstance(item.get(field), str) else "", is_file):
-                    if p not in cur:
-                        try:
-                            with open(os.path.join(repo, p), "rb") as f:
-                                cur[p] = text_lines(f.read())
-                        except OSError:
-                            cur[p] = None
-                    state, where, why = cite_status(cur[p], p, a, b, inputs.get(cite_key(p, a, b)),
-                                                    cite_suggest(item, inputs))
-                    if state != "ok":
-                        err(f"{target}: {field}: [[{m.group(1)}]]: {why}")
+            suggest = cite_suggest(item, inputs)
+            for i, (field, m, p, a, b, key) in enumerate(cite_positions(item, is_file)):
+                if p not in cur:
+                    try:
+                        with open(os.path.join(repo, p), "rb") as f:
+                            cur[p] = text_lines(f.read())
+                    except OSError:
+                        cur[p] = None
+                state, where, why = cite_check(cur[p], p, a, b, inputs, i, key, suggest)
+                if state != "ok":
+                    err(f"{target}: {field}: [[{m.group(1)}]]: {why}")
     for f, regs in data.get("regions", {}).items():
         flines = lines_of(f)
         if flines is None:

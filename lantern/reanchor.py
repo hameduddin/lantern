@@ -20,6 +20,7 @@ Line citations [[path:a-b]] are never moved: each is checked against its own rec
 
 import datetime
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -27,8 +28,9 @@ import subprocess
 from collections import defaultdict
 
 from lantern import knowledge as K
-from lantern.citations import (CITE_TEXT, TEXT_FIELDS, case_of_key, cite_key, cite_places, cite_record, cite_status,
-                               cite_suggest, cite_text_sha, index_case_rows, line_citations, text_lines)
+from lantern.citations import (CITE_ORDER, CITE_TEXT, case_of_key, cite_check, cite_order, cite_own, cite_places,
+                               cite_status,
+                               cite_positions, cite_record, cite_suggest, cite_text_sha, index_case_rows, text_lines)
 
 
 def _h(s):
@@ -171,9 +173,11 @@ def reanchor(knowledge_dir, repo, index=None, revs=(), write=True, log=print, to
 
     def stamp(item, frm, method, target, sha):
         """The item's own refresh: its input becomes the new hash; every other input (citation records, the
-        cited text's hash, earlier file:<path> records) stays: only lantern stamp's rules drop those."""
+        cited text's hash, earlier file:<path> records) stays: only lantern stamp's rules drop those. A region's
+        earlier region:<path>:<a>-<b> input goes (the target names its lines, so the old one is its own)."""
         p = item.setdefault(K.PROV, {})
-        inputs = {k: v for k, v in (p.get("inputs") or {}).items() if k != target}
+        own = target.rsplit(":", 1)[0] + ":" if target.startswith("region:") else None
+        inputs = {k: v for k, v in (p.get("inputs") or {}).items() if k != target and not (own and k.startswith(own))}
         inputs[target] = sha
         p["inputs"] = inputs
         p["reanchored"] = {"date": today, "commit": head, "from": frm, "method": method}
@@ -363,12 +367,10 @@ def check_citations(parts, repo, rep):
         for target, item in _texted(parts[rel], rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
             suggest = cite_suggest(item, inputs)
-            for field in TEXT_FIELDS:
-                if isinstance(item.get(field), str):
-                    for m, p, a, b in line_citations(item[field], is_file):
-                        state, _, why = cite_status(lines(p), p, a, b, inputs.get(cite_key(p, a, b)), suggest)
-                        if state != "ok":
-                            rep["citations_reported"].append((target, m.group(1), why))
+            for i, (_, m, p, a, b, key) in enumerate(cite_positions(item, is_file)):
+                state, _, why = cite_check(lines(p), p, a, b, inputs, i, key, suggest)
+                if state != "ok":
+                    rep["citations_reported"].append((target, m.group(1), why))
     return rep
 
 
@@ -477,7 +479,9 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
     # differs from the file now (the citation may predate the change): that is reported. A record of a
     # citation no longer in the text is dropped; a file:<path> record of an item that is not that file's own
     # note goes once all its citations of that file have their records (only when it cites that file). A
-    # record that exists but no longer matches its lines is kept and logged, never re-recorded silently.
+    # record that exists but no longer matches its lines is kept and logged, never re-recorded silently. A
+    # record is the citation's own only while cite-order says so (citations.cite_own); one at a range a
+    # citation was moved to is logged and left for the agent to check and delete.
     files, nrec, is_file = {}, 0, tracked(repo)
 
     def cur(p):
@@ -494,40 +498,56 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
             keys, held, cited, all_ok = set(), set(), set(), True
             suggest = cite_suggest(item, inputs)
-            for field in TEXT_FIELDS:
-                for _, p, a, b in line_citations(item.get(field) if isinstance(item.get(field), str) else "", is_file):
-                    key = cite_key(p, a, b)
-                    keys.add(key)
-                    cited.add(p)
-                    ls, sha = cur(p)
-                    if key in inputs:
-                        state, _, why = cite_status(ls, p, a, b, inputs[key], suggest)
-                        if state != "ok":
-                            all_ok = False
-                            log(f"{target}: [[{p}:{a}-{b}]]: its record does not match the current lines: {why}")
-                        continue
-                    old = inputs.get("file:" + p)
-                    if old and sha and old != sha:
-                        held.add(p)
+            order, new_order, fresh = cite_order(inputs), [], set()
+            for i, (_, _, p, a, b, key) in enumerate(cite_positions(item, is_file)):
+                keys.add(key)
+                cited.add(p)
+                ls, sha = cur(p)
+                new_order.append(None)
+                if key in inputs and not (key in fresh or cite_own(order, i, key)):
+                    all_ok = False
+                    _, _, why = cite_check(ls, p, a, b, inputs, i, key, suggest)
+                    log(f"{target}: [[{p}:{a}-{b}]]: {why}")
+                    continue
+                if key in inputs:
+                    new_order[i] = key
+                    state, _, why = cite_status(ls, p, a, b, inputs[key], suggest)
+                    if state != "ok":
                         all_ok = False
-                        log(f"{target}: [[{p}:{a}-{b}]]: not recorded: {p} changed since this was written (its "
-                            f"file:{p} record): check the citation, then remove the file:{p} record and run stamp")
-                        continue
-                    rec = cite_record(ls, a, b) if ls is not None else None
-                    if rec is None:
-                        log(f"{target}: [[{p}:{a}-{b}]] is not in the repository's {p}: no record")
-                        held.add(p)
-                        all_ok = False
-                        continue
-                    item.setdefault(K.PROV, {}).setdefault("inputs", {})[key] = rec
-                    inputs = item[K.PROV]["inputs"]
-                    others = cite_places(ls, a, b)
-                    all_ok = all_ok and not others
-                    log(f"{target}: recorded the text of {p}:{a}-{b}" + (
-                        f"; ambiguous: the lines with their neighbours also occur at "
-                        + ", ".join(f"{p}:{i}" for i in others[:5]) + ": check and reanchor will report it; cite a "
-                        "range that occurs once" if others else ""))
-                    nrec, changed[rel] = nrec + 1, doc
+                        log(f"{target}: [[{p}:{a}-{b}]]: its record does not match the current lines: {why}")
+                    continue
+                old = inputs.get("file:" + p)
+                if old and sha and old != sha:
+                    held.add(p)
+                    all_ok = False
+                    log(f"{target}: [[{p}:{a}-{b}]]: not recorded: {p} changed since this was written (its "
+                        f"file:{p} record): check the citation, then remove the file:{p} record and run stamp")
+                    continue
+                rec = cite_record(ls, a, b) if ls is not None else None
+                if rec is None:
+                    log(f"{target}: [[{p}:{a}-{b}]] is not in the repository's {p}: no record")
+                    held.add(p)
+                    all_ok = False
+                    continue
+                item.setdefault(K.PROV, {}).setdefault("inputs", {})[key] = rec
+                inputs = item[K.PROV]["inputs"]
+                fresh.add(key)
+                new_order[i] = key
+                others = cite_places(ls, a, b)
+                all_ok = all_ok and not others
+                log(f"{target}: recorded the text of {p}:{a}-{b}" + (
+                    f"; ambiguous: the lines with their neighbours also occur at "
+                    + ", ".join(f"{p}:{j}" for j in others[:5]) + ": check and reanchor will report it; cite a "
+                    "range that occurs once" if others else ""))
+                nrec, changed[rel] = nrec + 1, doc
+            # which record is each citation's own, for the next check (citations.cite_own)
+            if keys and inputs.get(CITE_ORDER) != json.dumps(new_order):
+                item.setdefault(K.PROV, {}).setdefault("inputs", {})[CITE_ORDER] = json.dumps(new_order)
+                inputs = item[K.PROV]["inputs"]
+                changed[rel] = doc
+            elif not keys and CITE_ORDER in inputs:
+                del inputs[CITE_ORDER]
+                changed[rel] = doc
             # the item's text when every citation is ok: from then on a record at a range is the citation's
             # own as long as the text is unchanged (citations.cite_suggest)
             if keys and all_ok and inputs.get(CITE_TEXT) != cite_text_sha(item):

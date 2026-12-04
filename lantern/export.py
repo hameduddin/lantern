@@ -401,12 +401,12 @@ def _is_abs(s):
 
 
 # an absolute path inside a text: "/" then two or more path parts, where a path starts
-_ABS_IN = re.compile(r"(?:file://|(?<=-[IL])|(?<=-isystem)|(?<=-iquote)|(?<![^\W_])(?<![.~/:<-]))/[\w.+-](?:[\w.+ -]*[\w.+-])?(?:/[\w.+-]+)+/?")
+_ABS_IN = re.compile(r"(?:file://|(?<=-[IL])|(?<=-isystem)|(?<=-iquote)|(?<![^\W_])(?<![.~/:<-]))/[\w.+](?:[\w.+ -]*[\w.+-])?(?:/[\w.+-]+)+/?")
 # a command-line flag written against a path (-I/x, -F/x, -isystem/x, --sysroot=/x): blanked before the search
 _FLAG = re.compile(r"(?:(?<=\s)|^|(?<=[\"'(,]))-{1,2}[A-Za-z][\w-]*=?(?=/)")
 # a glob: * or [ right after a /, or * or ? that continue the last part (a path character follows,
 # after at most one dot). When unsure it is a path: a false warning is harmless, a missed path is not.
-_GLOB_AFTER = re.compile(r"(?<=/)[*\[]|\*+(?=\.?[\w?/\[])|\?(?=[\w*/\[])")
+_GLOB_AFTER = re.compile(r"(?<=/)[*\[]|\*+(?=\.?(?:[\w/\[]|\?[\w*/\[]))|\?(?=[\w*/\[])")
 
 
 def _abs_in(s):

@@ -92,6 +92,9 @@ def _ctx_sha(lines, a, b):
 
 CTX_START, CTX_END, CITE_FORMAT = "\0start of file", "\0end of file", "c2"
 CITE_TEXT = "cite-text"  # provenance.inputs key: sha256 of the item's text fields when stamp last found every citation ok
+# provenance.inputs key: a JSON list with one entry per line citation of the item, in text order (cite_positions),
+# written by stamp: the citation's range key when the record at that range is the citation's own, else null
+CITE_ORDER = "cite-order"
 
 
 def cite_text_sha(item):
@@ -106,6 +109,46 @@ def cite_suggest(item, inputs):
     """True when the item's text is what it was when stamp last found all its citations ok: only then can a
     record be taken to belong to the citation now at its range, and a suggested place be given."""
     return bool(inputs.get(CITE_TEXT)) and inputs.get(CITE_TEXT) == cite_text_sha(item)
+
+
+def cite_positions(item, is_file=None):
+    """[(field, match, path, a, b, key)] of an item's line citations in text order (TEXT_FIELDS in order, then
+    position in the field): the order CITE_ORDER records."""
+    out = []
+    for f in TEXT_FIELDS:
+        if isinstance(item.get(f), str):
+            out += [(f, m, p, a, b, cite_key(p, a, b)) for m, p, a, b in line_citations(item[f], is_file)]
+    return out
+
+
+def cite_order(inputs):
+    """The CITE_ORDER list of an item's inputs; [] when there is none."""
+    import json
+
+    try:
+        v = json.loads(inputs.get(CITE_ORDER) or "[]")
+    except (TypeError, ValueError):
+        return []
+    return v if isinstance(v, list) else []
+
+
+def cite_own(order, i, key):
+    """True when the record at the range of the citation at position i (key) is that citation's own: stamp
+    recorded it for the citation at the same position with the same range. A record at a range the agent
+    moved a citation to, or at a range whose citation now sits at another place in the text, may be another
+    citation's, so it is never taken as this one's."""
+    return i < len(order) and order[i] == key
+
+
+def cite_check(lines, path, a, b, inputs, i, key, suggest=False):
+    """cite_status for the citation at position i, with the record taken as its own only when cite_own says so."""
+    rec = inputs.get(key)
+    if rec and rec.split()[:1] == [CITE_FORMAT] and not cite_own(cite_order(inputs), i, key):
+        return "changed", None, (f"the record at {path}:{a}-{b} was not made for this citation (the citation was "
+                                 "moved there, or the item's citations were added, removed or reordered since "
+                                 "stamp), so it may be another citation's: check the citation against the current "
+                                 f"file; if it is right, delete its record {key}, otherwise fix it; then run lantern stamp")
+    return cite_status(lines, path, a, b, rec, suggest)
 
 
 def _places(lines, n, core, ctx):
