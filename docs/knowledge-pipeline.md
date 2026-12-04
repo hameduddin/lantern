@@ -211,6 +211,10 @@ Purpose: when you look at a part of the code, see which verification runs exerci
 - Sources for vesuvius: Catch2 tags and results, check.sh logs, the README validation table, docs/math/sympy/run_all.py output, refs/README.md for the papers.
 - Hook now: none beyond keeping item ids stable; the tables are added when this is designed.
 
+## Later: the project's official documentation (owner, 2026-12-03; not designed yet)
+
+A section of the page for the project's own documentation (for vesuvius: README, docs/skeleton, docs/math with its PDF, user guides; for Sofia Flow: its manual and decision records), rendered readably, searchable with the rest, and cross-linked both ways: mentions of code, concepts and equations in the documents become links, and each item's lookup shows the documentation passages about it. Stored in the knowledge database like everything else (documents as sources, passages as items). Hook now: none beyond the mentions table and stable item ids.
+
 ## What must exist now (hooks), so all of the above stays an extension, not a rewrite
 
 Owner decision (2026-12-03): do not build the items above yet; make sure the structure allows them.
