@@ -24,9 +24,10 @@ temporary bare repository that fetches only the described commit from it.
 
 `lantern extract` trusts nothing in the page: every entry must be named in its manifest and match
 its hash, every target must be a place inside the output folder reached through real directories
-only, and no two names may differ only in case; all of this is checked for every export before the
-first file is written. A symbolic link that ends outside the folder, followed through the other
-links as the filesystem would, is left out with a warning. A folder that is not empty is refused
+only; all of this is checked for every export before the first file is written. On a disk that
+ignores case, names that differ only in case are left out and listed. A symbolic link among the
+source files that ends outside files/ (the rest: outside the folder), followed through the other
+links as the filesystem would, or with an absolute target, is left out with a warning. A folder that is not empty is refused
 unless asked (force). The file mode comes from the manifest, never from the zip.
 """
 import base64
@@ -285,9 +286,21 @@ def _bundle(repo, commit, budget):
         _git(t, "fetch", "-q", "--no-tags", "--upload-pack",
              "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
              _git(repo, "rev-parse", "--show-toplevel").decode().strip(), commit + ":refs/heads/snapshot")
+        # git fetch can exit 0 and still not write the ref (a shallow source): check what it did
+        got = subprocess.run(["git", "-C", t, "rev-parse", "--verify", "-q", "refs/heads/snapshot^{commit}"],
+                             capture_output=True, text=True)
+        if got.returncode or got.stdout.strip() != _git(repo, "rev-parse", commit + "^{commit}").decode().strip():
+            raise ExportError(f"--snapshot-git: fetching commit {commit[:12]} from {repo} did not give it "
+                              f"(a shallow clone? run 'git fetch --unshallow' there)")
         _git(t, "symbolic-ref", "HEAD", "refs/heads/snapshot")
         out = os.path.join(t, "x.bundle")
         _git(t, "bundle", "create", "-q", out, "HEAD", "refs/heads/snapshot")
+        if not os.path.exists(out):
+            raise ExportError("--snapshot-git: git bundle create wrote no bundle")
+        _git(t, "bundle", "verify", "-q", out)
+        heads = _git(t, "bundle", "list-heads", out).decode()
+        if commit not in heads and _git(t, "rev-parse", "HEAD").decode().strip() not in heads:
+            raise ExportError("--snapshot-git: the bundle does not hold the described commit")
         with open(out, "rb") as f:
             return f.read()
 
@@ -312,6 +325,9 @@ def make_exports(db_path, kinds, repo=None, max_mb=50, worktree=False, skip=(), 
         date = _git(repo, "show", "-s", "--format=%cI", info["commit"]).decode().strip()
         if prefix and "history" in kinds:
             log(f"warning: --snapshot-git bundles the whole repository that holds {prefix}, not only the project")
+        if "history" in kinds and _git(repo, "rev-parse", "--is-shallow-repository").decode().strip() != "false":
+            raise ExportError(f"--snapshot-git: {repo} is a shallow clone, so its history cannot be bundled; "
+                              f"run 'git fetch --unshallow' there first, or leave out --snapshot-git")
     if "database" in kinds:
         budget.check("database", os.path.getsize(db_path), estimate=True)
     if "files" in kinds:
@@ -375,14 +391,27 @@ def strip_root(s, pattern):
     return rx.sub(lambda m: "" if m.group(1) == "/" else ".", s)
 
 
-_ABS = re.compile(r"(?:file://)?/[^\s\"']*")
+# columns that hold code as indexed, like the file texts (statements and their parts)
+CODE_COLUMNS = {("statements", "parts")}
+
+
+def _is_abs(s):
+    """One absolute path of the build machine (spaces allowed) or a file:// URL."""
+    return isinstance(s, str) and "\n" not in s and (s.startswith("file://") or os.path.isabs(s))
+
+
+# an absolute path inside a text: "/" then two or more path parts, where a path starts
+_ABS_IN = re.compile(r"(?:file://|(?<![\w.~/:<>-]))/[\w.+-]+/[\w.+ -]*")
 
 
 def _no_abs(v):
     """A value that is one absolute path (or file:// URL) of the build machine becomes its file name;
     a JSON object or list has each such string inside it changed the same way."""
     def one(s):
-        return os.path.basename(s.rstrip("/")) if isinstance(s, str) and _ABS.fullmatch(s) else s
+        if not _is_abs(s):
+            return s
+        p = s[len("file://"):] if s.startswith("file://") else s
+        return os.path.basename(p.rstrip("/"))
 
     def walk(x):
         if isinstance(x, dict):
@@ -471,6 +500,27 @@ def _db_without_root(db_path, root, log=print):
                             left.append(f"{name}.{col} ({n})")
             if left:
                 log("warning: --embed-db: the root of the checkout is still in " + ", ".join(left))
+            # any other absolute path outside the file texts (a folder of the build machine, a system
+            # header in a name): named, with one example, so the builder can judge it
+            db.create_function("lantern_abs", 1, lambda s: (m.group(0) if isinstance(s, str) and (m := _ABS_IN.search(s)) else None),
+                               deterministic=True)
+            seen = []
+            for name, sql in tables(True):
+                if name in shadow:
+                    continue  # a full-text index's own tables: checked through the index itself
+                cols = text_cols(name)
+                # a file's own text in the index (target file:<path>) is a file text
+                code = " AND target NOT LIKE 'file:%'" if name in virtual and "target" in cols else ""
+                for col in cols:
+                    if (name, col) in CODE_COLUMNS:
+                        continue
+                    c = q(col)
+                    n, ex = db.execute(f"SELECT count(*), min(lantern_abs({c})) FROM {q(name)} "
+                                       f"WHERE typeof({c}) = 'text' AND lantern_abs({c}) IS NOT NULL{code}").fetchone()
+                    if n:
+                        seen.append(f"{name}.{col} ({n}, e.g. {ex.strip()})")
+            if seen:
+                log("warning: --embed-db: absolute paths outside file texts remain in " + "; ".join(seen))
             db.execute("VACUUM")
         finally:
             db.close()
@@ -574,6 +624,21 @@ def _resolve(root, path, links, planned):
     return done
 
 
+def _ignores_case(outdir):
+    """True when the disk that holds outdir (or its nearest existing parent) treats names that differ
+    only in case as one: a probe file is made there and looked up in upper case."""
+    d = os.path.abspath(outdir)
+    while not os.path.isdir(d):
+        d = os.path.dirname(d)
+    fd, p = tempfile.mkstemp(prefix=".lantern-case-probe-", dir=d)
+    os.close(fd)
+    try:
+        q = os.path.join(d, os.path.basename(p).upper())
+        return os.path.exists(q)
+    finally:
+        os.remove(p)
+
+
 def _outside_links(root, entries, planned):
     """The planned links that end outside root, followed through each other and through the links
     already in the folder. A link left out can change where another one ends, so this repeats until
@@ -582,9 +647,14 @@ def _outside_links(root, entries, planned):
     out = sorted(n for n, t in links.items() if t.startswith("/"))  # an absolute target is never inside
     for n in out:
         del links[n]
+
+    def leaves(n, t):
+        # a link in the extracted tree (files/...) must stay in that tree, not only in the output folder
+        end = _resolve(root, "/".join(n.split("/")[:-1] + [t]), links, planned)
+        top = n.split("/")[0]
+        return end is None or (top == "files" and "/" in n and end[:1] != ["files"])
     while True:
-        bad = sorted(n for n, t in links.items()
-                     if _resolve(root, "/".join(n.split("/")[:-1] + [t]), links, planned) is None)
+        bad = sorted(n for n, t in links.items() if leaves(n, t))
         if not bad:
             return out
         out += bad
@@ -688,19 +758,33 @@ def extract(page_path, outdir, log=print, force=False):
     entries = [(n, mode, data) for _, _, todo in plans for n, mode, data in todo]
     if len({n for n, _, _ in entries}) != len(entries):
         raise ExportError("two exports name the same entry")
-    # every name written, folders included; on a case-insensitive disk two that differ only in case
-    # are one place, so they are refused everywhere
-    planned, folders = {}, set()
+    # on a disk that ignores case, two names (or folders) that differ only in case are one place:
+    # every entry under such a name is left out and listed; elsewhere they are all written
+    clash = set()
+    if _ignores_case(outdir):
+        seen = {}
+        for n, _, _ in entries:
+            parts = _split(n)
+            for i in range(1, len(parts) + 1):
+                p = "/".join(parts[:i])
+                seen.setdefault(p.casefold(), set()).add(p)
+        clash = {p for names in seen.values() if len(names) > 1 for p in names}
+    if clash:
+        def under(n):
+            parts = n.split("/")
+            return any("/".join(parts[:i]) in clash for i in range(1, len(parts) + 1))
+        gone = sorted(n for n, _, _ in entries if under(n))
+        log(f"warning: {outdir} is on a disk that ignores case, so {len(gone)} entries whose names differ only "
+            f"in case are not written: " + ", ".join(gone[:20]) + (", ..." if len(gone) > 20 else ""))
+        entries = [e for e in entries if e[0] not in set(gone)]
+        plans = [(x, man, [e for e in todo if e[0] == todo[0][0] or e[0] not in set(gone)]) for x, man, todo in plans]
+    planned, folders = set(), set()
     for n, _, _ in entries:
         parts = _split(n)
         for i in range(1, len(parts) + 1):
-            p = "/".join(parts[:i])
+            planned.add("/".join(parts[:i]))
             if i < len(parts):
-                folders.add(p)
-            other = planned.setdefault(p.casefold(), p)
-            if other != p:
-                raise ExportError(f"{n}: {other} and {p} differ only in case")
-    planned = set(planned.values())
+                folders.add("/".join(parts[:i]))
     links = {n for n, mode, _ in entries if mode == 0o120000}
     for n, mode, data in entries:
         _check_target(root, n)
@@ -713,7 +797,8 @@ def extract(page_path, outdir, log=print, force=False):
             raise ExportError(f"{n}: both a file and a folder in the exports")
     skipped = set(_outside_links(root, entries, planned))
     if skipped:
-        log(f"warning: {len(skipped)} symbolic links end outside {outdir} and are not written: "
+        log(f"warning: {len(skipped)} symbolic links end outside the folder they belong to (files/ for the "
+            f"source files, {outdir} for the rest) and are not written: "
             + ", ".join(sorted(skipped)[:20]) + (", ..." if len(skipped) > 20 else ""))
     os.makedirs(root, exist_ok=True)
     for x, man, todo in plans:

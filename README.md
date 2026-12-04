@@ -101,24 +101,29 @@ commit, date, and per file its path, size and sha256), offered in the page's Exp
   paths relative to it.
 * `--snapshot-git`: a git bundle of the indexed commit and its history ("Export with history"),
   fetched into a scratch repository without reading every blob. It holds the whole repository,
-  also when the project is only a folder of it (the build warns then).
+  also when the project is only a folder of it (the build warns then). A shallow clone has no
+  history to bundle: the build stops and says to run `git fetch --unshallow` first.
 * `--embed-db`: a copy of the knowledge database ("Export knowledge database") with the build
   machine's folders taken out: the root of the indexed checkout leaves every text where a path
   starts (`<root>/` goes, the bare root becomes `.`; the rule the page uses too, so URLs and
   neighbouring paths stay), `projects.root` is emptied, and the paths in `knowledge_meta` and the
-  stored config (index, knowledge folder, config file, compile database) become file names. The
+  stored config (index, knowledge folder, config file, compile database, any absolute path or
+  `file://` URL, spaces included) become file names. The
   statistics tables are computed again and the copy is vacuumed, so no old row or page still holds
-  the root. File texts stay as indexed. Any text that still holds the root is named in the build log.
+  the root. File texts stay as indexed. Any text that still holds the root, and any absolute path
+  left outside the file texts (with an example), is named in the build log.
 * `--snapshot-max-mb N` (default 50): the most the exports may take together. The size is
   estimated first and the build stops before writing anything bigger.
 
 `lantern extract <page.html> <outdir> [--force]` writes what a page embeds back to files. It checks
 every entry of every export first: listed in the zip's manifest, with the hash the manifest gives,
-at a name that stays in the folder and passes through no symbolic link, and no two names that differ
-only in case (one place on a case-insensitive disk). Only then does it write anything. A symbolic
-link that ends outside the folder, followed through the other links as the filesystem would, is
-left out and the log lists it; the rest is written. A folder that is not empty is refused unless
-`--force`, which replaces files of the same name. File modes come from the manifest.
+at a name that stays in the folder and passes through no symbolic link. Only then does it write
+anything. A symbolic link among the source files that ends outside `files/` (the extracted tree),
+followed through the other links as the filesystem would, or that has an absolute target, is left
+out and the log lists it; the rest is written. On a disk that ignores case (tested in the output
+folder), names that differ only in case would be one file, so they are left out and listed; on
+other disks they are all written. A folder that is not empty is refused unless `--force`, which
+replaces files of the same name. File modes come from the manifest.
 
 `fill-regions` makes the coverage of every indexed C++ file complete and deterministic: each line that
 no region covers (blank lines, and a closing brace right after a covered line, count as covered) is

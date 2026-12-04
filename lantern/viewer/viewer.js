@@ -4394,7 +4394,7 @@
       setPanel("#s/" + r.id, symbolPanel(s));
     }
     var last = c[c.length - 1];
-    document.title = (last ? last.label + " | " : "") + D.project.title + " | Lantern";
+    document.title = (last && last.label !== D.project.title ? last.label + " | " : "") + D.project.title + " | Lantern";
     var prev = lastHash;
     lastHash = location.hash || "#";
     afterRender(prev);
