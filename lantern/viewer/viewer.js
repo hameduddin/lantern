@@ -316,13 +316,16 @@
   var IX_KINDS = [["all", "Everything"], ["file", "Files"], ["folder", "Folders"], ["function", "Functions"], ["class", "Classes and types"],
     ["test", "Tests"], ["eq", "Equations"], ["term", "Glossary terms"], ["concept", "Stages and groups"], ["layer", "Layers"], ["other", "Other code"]];
   // where the own name of a qualified name starts: after the last "::" outside template brackets, -1 when there is none
-  function qualSplit(q) {
-    var depth = 0, at = -1;
+  // Where the own name starts in a qualified name: after the last scope separator outside brackets,
+  // "::" in C and C++, "." in Python (lang is the file's language); -1 when there is none
+  function qualSplit(q, lang) {
+    var dot = lang === "python", depth = 0, at = -1;
     for (var i = 0; i < q.length; i++) {
       var c = q.charAt(i);
-      if (c === "<" || c === "(") depth++;
-      else if ((c === ">" || c === ")") && depth > 0) depth--;
-      else if (c === ":" && depth === 0 && q.charAt(i + 1) === ":") { at = i + 2; i++; }
+      if (c === "<" || c === "(" || c === "[") depth++;
+      else if ((c === ">" || c === ")" || c === "]") && depth > 0) depth--;
+      else if (depth === 0 && dot && c === ".") at = i + 1;
+      else if (depth === 0 && !dot && c === ":" && q.charAt(i + 1) === ":") { at = i + 2; i++; }
     }
     return at;
   }
@@ -352,7 +355,7 @@
       if (!s.p) return;
       var f = D.files[s.f];
       var kind = s.tc ? "test" : FN[s.k] ? "function" : CL[s.k] ? "class" : "other";
-      var sp0 = s.tc ? -1 : qualSplit(s.q);
+      var sp0 = s.tc ? -1 : qualSplit(s.q, f.lang);
       add({ n: s.q, own: sp0 < 0 ? s.q : s.q.slice(sp0), pre: sp0 < 0 ? "" : s.q.slice(0, sp0), kind: kind, kl: s.tc ? "Test" : kindName(s), loc: f.path + ":" + s.l, txt: firstSentence(flat(s.p)), key: "s:" + id,
         stage: stageOf(f.concept), layer: f.layer || "", folder: dirOf(f.path), path: f.path + ":" + ("00000" + s.l).slice(-6) });
     });
