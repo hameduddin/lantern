@@ -5,12 +5,12 @@ indexes the code into SQLite, joins the index with the project's knowledge files
 database, then `lantern build` writes from that database alone a self-contained page (inline
 CSS, JS and SVG, no network) that goes from the big picture down to every line:
 
-    How it works:    overview  >  concepts (any depth)  >  group of files  >  file  >  code
-    How it is built: layers   >  one layer                                >  file  >  code
+    Concepts:    overview  >  concepts (any depth)  >  group of files  >  file  >  code
+    Architecture: layers   >  one layer                                >  file  >  code
 
 Each level is one view; clicking a box (or zooming into it) goes into it and the view is replaced.
-The two views are two ways into the same files: "How it works" follows the pipeline (what goes in,
-the stages, what comes out), "How it is built" stacks the code in layers from the programs you run
+The two views are two ways into the same files: "Concepts" follows the pipeline (what goes in,
+the stages, what comes out), "Architecture" stacks the code in layers from the programs you run
 down to the outside libraries, with the dependency arrows that go the wrong way drawn in red. The concepts, the
 plain-language explanations and the flows between parts come from the knowledge files, kept in the
 project's own repository (`docs/lantern`, below), which are Lantern's format for conceptual layers. The math comes from LaTeX
@@ -221,7 +221,7 @@ The content object (each item may also hold its provenance; every key except `co
                                             "math": ["core.problem:assemble"], "sha256": "<of its source>"}}
     }
 
-* **Concepts** (the pipeline, "How it works") form a tree of any depth. `parent: null` makes a top concept; the overview shows
+* **Concepts** (the pipeline, the "Concepts" tab) form a tree of any depth. `parent: null` makes a top concept; the overview shows
   the top concepts (with a single top concept, the overview is that concept's view). `order` sorts
   siblings. Files belong to leaf concepts through `members`; every indexed file should belong to
   exactly one concept (the rest go to a "Not placed yet" concept, with a warning). Members that are
@@ -236,7 +236,7 @@ The content object (each item may also hold its provenance; every key except `co
   with `external` holds no files; it maps each outside library to the starts of its include names,
   and the page shows which files and layers include it. Choose layers from the actual dependencies
   (the `relationships` table: includes, calls, uses), not from folder names. Without `layers`
-  the page has only the "How it works" view.
+  the page has only the "Concepts" view.
 * **Files** are keyed by path. `sha256` is of the file text; when it differs from the indexed text
   the explanation is tagged as possibly out of date.
 * **Symbols** are keyed by qualified name, or by `name@path` when the same name is defined in

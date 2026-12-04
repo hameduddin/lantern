@@ -336,7 +336,7 @@ body.canvas.sheet .cvhead { padding-right: calc(var(--sheet-w) + 20px); }
 .cvstage svg path, .cvstage svg polygon, .cvstage svg ellipse, .cvstage svg polyline { vector-effect: non-scaling-stroke; }
 .cvstage.leaving svg, .cvstage.leaving .cvlabels { opacity: 0; transition: opacity .24s; }
 .cvstage.diving .cvl:not(.diving) { opacity: 0; }
-.cvlabels { position: absolute; inset: 0; pointer-events: none; transition: opacity .12s; }
+.cvlabels { position: absolute; inset: 0; pointer-events: none; transition: opacity .12s; overflow: hidden; }
 .cvlabels.moving .cvl { visibility: hidden; }
 .cvl { position: absolute; left: 0; top: 0; padding: 10px; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; color: var(--text); }
 .cvi { width: 100%; line-height: 1.25; }
@@ -466,3 +466,26 @@ a.lkl.mono { font: 12.5px var(--mono); }
 .lkm .mn { left: 10px; right: 10px; }
 .lkm .mn:hover { z-index: 3; background: var(--surface); box-shadow: 0 0 0 6px var(--surface), 0 6px 18px 6px rgba(16, 24, 40, .12); }
 .lkm .mn:hover .nrest { display: inline; }
+
+/* where an item lives: one quiet line under its title */
+p.loc { margin: 2px 0 6px; font-size: var(--fs-body); color: var(--text-3); line-height: 1.6; }
+p.loc a { color: var(--text-2); }
+p.loc a:hover { color: var(--accent); }
+p.loc .locn { color: var(--text-3); margin-left: 2px; }
+.copyp { margin-left: 8px; vertical-align: -5px; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--surface); color: var(--text-3); cursor: pointer; opacity: 0; transition: opacity .12s; }
+p.loc:hover .copyp, .copyp:focus-visible { opacity: 1; }
+.copyp:hover { color: var(--accent); border-color: var(--accent); }
+.copyp.done { opacity: 1; color: #1c7a6f; border-color: #1c7a6f; }
+/* the level ladder: places above link up, levels below are inactive */
+#crumbs .ladder a { padding: 1px 6px; border-radius: 9px; color: var(--text-2); }
+#crumbs .ladder a:hover { background: var(--accent-bg); color: var(--accent); text-decoration: none; }
+#crumbs .ladder span.off { color: #b4bcc8; }
+/* scrolled into the code: the head keeps only its title line */
+#view.codemode.compact > .lede, #view.codemode.compact > .loc, #view.codemode.compact > pre.sig, #view.codemode.compact > .codebar { display: none; }
+#view.codemode.compact > .vh { padding-bottom: 6px; }
+.codebar .tgl { font-size: var(--fs-meta); color: var(--text-2); border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-sm); padding: 2px 9px; cursor: pointer; }
+.codebar .tgl:hover { border-color: var(--accent); color: var(--accent); }
+.codebar .tgl[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+p.hint.cvup { margin: 2px 0 6px; }
+#view.codemode.compact > p.cvup { display: none; }

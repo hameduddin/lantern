@@ -20,8 +20,8 @@
   D.layer_breaks = D.layer_breaks || [];
   D.ext_use = D.ext_use || {};
   var HAS_LAYERS = D.layer_order.length > 0 && !!D.views.L;
-  // which of the two views a file, code or symbol page belongs to: "flow" (How it works, the
-  // concepts and flows) or "build" (How it is built, the layers); set by the last concept or layer page
+  // which of the two views a file, code or symbol page belongs to: "flow" (Concepts, the
+  // concepts and flows) or "build" (Architecture, the layers); set by the last concept or layer page
   var MODE = "flow";
   var outlineMode = null;
   var lastHash = null;
@@ -155,6 +155,7 @@
     if ((m = /^code\/(.+?)(?::(\d+))?$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +(m[2] || 0) };
     if ((m = /^raw\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "raw", path: m[1] };
     if ((m = /^s\/(\d+)$/.exec(h)) && D.symbols[m[1]]) return { t: "symbol", id: m[1] };
+    if ((m = /^d\/(.*)$/.exec(h)) && folderFiles(m[1]).length) return { t: "folder", path: m[1].replace(/\/$/, "") };
     return { t: "missing", h: h };
   }
   function modeOf(r) {
@@ -169,8 +170,14 @@
     if (r.t === "concept") cid = r.id;
     if (r.t === "file" || r.t === "code" || r.t === "raw") { file = FILES[r.path]; cid = file.concept; }
     if (r.t === "symbol") { sym = D.symbols[r.id]; file = D.files[sym.f]; cid = file.concept; }
+    if (r.t === "folder") {
+      out.push({ label: D.project.title, href: "#", level: "overview" });
+      var acc = "";
+      r.path.split("/").filter(Boolean).forEach(function (p) { acc += (acc ? "/" : "") + p; out.push({ label: p + "/", href: "#d/" + acc, level: "folder" }); });
+      return out;
+    }
     if (modeOf(r) === "build") {
-      out.push({ label: "How it is built", href: "#L", level: "layers" });
+      out.push({ label: "Architecture", href: "#L", level: "layers" });
       var lid = r.t === "layer" ? r.id : (file ? file.layer : null);
       if (lid && D.layers[lid]) out.push({ label: D.layers[lid].title, href: "#l/" + lid, level: "layer", lid: lid });
     } else {
@@ -191,6 +198,77 @@
     if (c.length > 1) go(c[c.length - 2].href);
   }
 
+  // ------------------------------------------------------------------ where things live
+  function folderFiles(dir) {
+    dir = String(dir || "").replace(/\/$/, "");
+    return D.files.filter(function (f) { return !dir || f.path.indexOf(dir + "/") === 0; });
+  }
+  function dirOf(p) { var i = p.lastIndexOf("/"); return i < 0 ? "" : p.slice(0, i); }
+  function lineCount(f) { return f.text == null ? 0 : (f.text.match(/\n/g) || []).length + (/\n$/.test(f.text) ? 0 : 1); }
+  // a path with each folder part linking to its folder page, the last part as given
+  function pathLinks(p, last) {
+    var parts = p.split("/"), name = parts.pop(), acc = "", h = "";
+    parts.forEach(function (x) { acc += (acc ? "/" : "") + x; h += '<a class="locd" href="#d/' + esc(acc) + '">' + esc(x) + "/</a>"; });
+    return h + (last != null ? last : esc(name));
+  }
+  function copyBtn(text) {
+    return '<button type="button" class="copyp" data-copy="' + esc(text) + '" title="Copy the path" aria-label="Copy the path">' +
+      '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.2" fill="none" stroke="currentColor"/><path d="M8.5 2.5v-1h-7v7h1" fill="none" stroke="currentColor"/></svg></button>';
+  }
+  function filesOfConcept(id) {
+    var c = D.concepts[id], out = c.members.slice();
+    c.children.forEach(function (k) { out = out.concat(filesOfConcept(k)); });
+    return out;
+  }
+  // the folders a set of files sits in, as links, most files first
+  function foldersLine(paths) {
+    var n = {};
+    paths.forEach(function (p) { if (FILES[p]) { var d = dirOf(p) || "."; n[d] = (n[d] || 0) + 1; } });
+    var ds = Object.keys(n).sort(function (a, b) { return n[b] - n[a] || (a < b ? -1 : 1); });
+    if (!ds.length) return "";
+    return "In " + ds.map(function (d) {
+      return (d === "." ? "the top folder" : '<a class="locd" href="#d/' + esc(d) + '">' + esc(d) + "/</a>") + ' <span class="locn">(' + plural(n[d], "file") + ")</span>";
+    }).join(", ");
+  }
+  // one quiet line under the title: where the item lives
+  function locLine(r) {
+    var h = "", copy = "";
+    if (r.t === "file" || r.t === "code" || r.t === "raw") {
+      var f = FILES[r.path];
+      h = pathLinks(f.path) + ' <span class="locn">' + plural(lineCount(f), "line") + "</span>";
+      copy = f.path;
+    } else if (r.t === "symbol") {
+      var s = D.symbols[r.id], sf = D.files[s.f];
+      h = pathLinks(sf.path, '<a href="#f/' + esc(sf.path) + '">' + esc(base(sf.path)) + "</a>") + ', <a href="#code/' + esc(sf.path) + ":" + s.l + '">lines ' + s.l + " to " + Math.max(s.l, s.e) + "</a>";
+      copy = sf.path + ":" + s.l;
+    } else if (r.t === "concept") h = foldersLine(filesOfConcept(r.id));
+    else if (r.t === "layer") h = foldersLine(D.layers[r.id].members);
+    else if (r.t === "folder") { var ff = folderFiles(r.path); h = pathLinks(r.path + "/x", "") + ' <span class="locn">' + plural(ff.length, "file") + "</span>"; copy = r.path + "/"; }
+    if (!h) return "";
+    return '<p class="loc">' + h + (copy ? copyBtn(copy) : "") + "</p>";
+  }
+  function renderFolder(path) {
+    var pre = path ? path + "/" : "", files = folderFiles(path), subs = {}, here = [];
+    files.forEach(function (f) {
+      var rest = f.path.slice(pre.length), i = rest.indexOf("/");
+      if (i < 0) here.push(f); else { var d = pre + rest.slice(0, i); subs[d] = (subs[d] || 0) + 1; }
+    });
+    var h = head("Folder", (path || ".") + "/", "file") + locLine({ t: "folder", path: path });
+    h += '<div class="fgrid"><div class="tiles">' + Object.keys(subs).sort().map(function (d) {
+      return '<a class="tile" href="#d/' + esc(d) + '"><span class="tn">' + esc(base(d)) + '/</span><span class="tm">' + plural(subs[d], "file") + "</span></a>";
+    }).join("") + here.map(function (f) {
+      return '<a class="tile" href="#f/' + esc(f.path) + '"><span class="tn">' + esc(base(f.path)) + "</span>" + (f.plain ? '<span class="td">' + esc(firstLine(f.plain)) + "</span>" : "") +
+        '<span class="tm">' + plural(lineCount(f), "line") + "</span></a>";
+    }).join("") + "</div></div>";
+    var v = $("view");
+    if (v.classList) { v.classList.remove("codemode", "dmode"); v.classList.toggle("cvdoc", isCanvas()); }
+    v.innerHTML = h;
+    CODE = null; DG = null;
+    setPanel("#d/" + path, '<h3>Files (' + files.length + ')</h3><ul class="plain">' + files.map(function (f) {
+      return '<li><a href="#f/' + esc(f.path) + '">' + esc(f.path) + '</a><span class="ann"><br><span class="small muted">' + esc(firstLine(f.plain)) + "</span></span></li>";
+    }).join("") + "</ul>");
+  }
+
   // ------------------------------------------------------------------ frame
   // the navigation guide: the outline switch, the breadcrumb, the ladder of levels with the current
   // one marked, and a small map of the level above with the current block highlighted
@@ -205,6 +283,7 @@
     if (r.t === "concept") return r.id === SINGLE_ROOT ? "Overview" : (D.concepts[r.id].children.length ? "Stage" : "Group");
     if (r.t === "symbol") return kindName(D.symbols[r.id]);
     if (r.t === "missing") return "";
+    if (r.t === "folder") return "Folder";
     return "File";
   }
   // the level name of a symbol page: Function for functions, otherwise its own kind (Class, Struct, ...)
@@ -227,7 +306,7 @@
       var last = i === c.length - 1;
       if (i >= 1 && i <= k && !last) {
         if (i === 1) parts.push('<button type="button" class="cr crmore" data-crumbs="1" aria-haspopup="true" aria-expanded="false" title="' +
-          esc(c.slice(1, k + 1).map(function (y) { return y.label; }).join(" > ")) + '">...</button>');
+          esc(c.slice(1, k + 1).map(function (y) { return y.label; }).join(" > ")) + '">' + k + " more</button>");
         return;
       }
       parts.push(last ? '<span class="cr cur">' + esc(x.label) + "</span>" : '<a class="cr" href="' + esc(x.href) + '">' + esc(x.label) + "</a>");
@@ -277,8 +356,18 @@
     var here = levelName(r);
     var steps = LADDER[modeOf(r)].slice();
     if (r.t === "symbol") steps[steps.length - 1] = here;
+    // each level above this one links to the nearest place of that kind on the way here
+    function stepOf(x) {
+      if (x.level === "concept") return conceptLevel(x.id);
+      return { overview: "Overview", layers: "Layers", layer: "Layer", file: "File" }[x.level] || (x.level === "function" ? kindName(D.symbols[x.sym]) : "");
+    }
+    var at = {};
+    c.slice(0, -1).forEach(function (x) { at[stepOf(x)] = x.href; });
+    if (r.t === "file" || r.t === "code" || r.t === "raw" || r.t === "symbol") delete at[here];
     html += '<div class="ladder" title="The levels of this view; the current one is marked">' + steps.map(function (n) {
-      return '<span class="' + (n === here ? "on" : "") + '">' + esc(n) + "</span>";
+      if (n === here) return '<span class="on">' + esc(n) + "</span>";
+      if (at[n]) return '<a href="' + esc(at[n]) + '" title="Up to this ' + esc(n.toLowerCase()) + '">' + esc(n) + "</a>";
+      return '<span class="off">' + esc(n) + "</span>";
     }).join("<i>&rsaquo;</i>") + "</div>";
     if (isCanvas()) html += '<button type="button" id="sheet-btn" data-sheet="1" aria-controls="lookup" aria-pressed="' + (LK.open && lkCur() === routeKey() ? "true" : "false") +
       '" title="The details of this place in the lookup pane (i)">' + SHEET_ICON + "<span>Details</span></button>";
@@ -383,12 +472,12 @@
     }
     outlineMode = MODE;
     if (MODE === "build") {
-      $("outline").innerHTML = '<p class="ohead">How it is built: layers, top to bottom</p><ul><li><a href="#L" data-o="L"><b>All layers</b></a></li>' +
+      $("outline").innerHTML = '<p class="ohead">Architecture: layers, top to bottom</p><ul><li><a href="#L" data-o="L"><b>All layers</b></a></li>' +
         D.layer_order.map(layerLi).join("") + "</ul>";
       return;
     }
     var top = SINGLE_ROOT ? "" : '<li><a href="#" data-o="top"><b>' + esc(D.project.title) + "</b></a></li>";
-    $("outline").innerHTML = (HAS_LAYERS ? '<p class="ohead">How it works: stages and groups</p>' : "") +
+    $("outline").innerHTML = (HAS_LAYERS ? '<p class="ohead">Concepts: stages and groups</p>' : "") +
       "<ul>" + top + D.roots.map(conceptLi).join("") + "</ul>";
   }
   function markOutline(c, r) {
@@ -820,24 +909,23 @@
       (plain ? '<p class="lede">' + rich(plain, gl && gl.plain) + "</p>" : "");
   }
   // a description shown by its first sentence, with "more" to show the rest in place
+  // a description, whole (no "more" link)
   function ledeMore(t, gl) {
-    var s = richSplit(t, gl);
-    if (!s.rest) return '<p class="lede">' + s.first + "</p>";
-    return '<p class="lede">' + s.first + '<span class="lrest" hidden> ' + s.rest + "</span> " +
-      '<a href="#" class="more" data-more="1" aria-expanded="false">more</a></p>';
+    var q = squash(t, gl);
+    return '<p class="lede">' + rich(q.t, q.gl) + "</p>";
   }
   function renderLayers() {
-    var h = head("Layers", "How it is built", "layer");
+    var h = head("Layers", "Architecture", "layer");
     h += '<p class="lede">The code in layers, top to bottom: each layer may use the layers below it. ' +
       (D.layer_breaks.length ? '<span class="brk">' + plural(D.layer_breaks.length, "layer break") +
         "</span> (a lower layer using a higher one) are drawn in red and listed " + (isCanvas() ? "in the details" : "on the right") + "." : "No layer breaks: every layer uses only the layers below it.") + "</p>";
-    if (isCanvas() && D.views.L && D.views.L.svg) cvShow("Layers", "layer", "How it is built", h.slice(h.indexOf('<p class="lede">')), D.views.L);
+    if (isCanvas() && D.views.L && D.views.L.svg) cvShow("Layers", "layer", "Architecture", h.slice(h.indexOf('<p class="lede">')), D.views.L);
     else showView(h + diagram(D.views.L, LHINT), D.views.L);
     setPanel("#L", layersPanel());
   }
   function renderLayer(id) {
     var l = D.layers[id];
-    var h = head("Layer", l.title, "layer") + lede(l.plain, l.analogy, l.gl);
+    var h = head("Layer", l.title, "layer") + locLine({ t: "layer", id: id }) + lede(l.plain, l.analogy, l.gl);
     var v = D.views["l/" + id];
     var nfiles = v ? v.nodes.filter(function (n) { return n.style !== "stub" && n.href; }).length : 0;
     showView(h + (nfiles ? fileGrid(v, id) : emptyLine(null)), null);
@@ -861,10 +949,11 @@
     var v = D.views["c/" + id];
     var leaf = !c.children.length;
     var top = id === SINGLE_ROOT && D.project.plain, cgl = top ? D.project_gl : c.gl;
-    var h = head(conceptLevel(id), c.title) + lede(top ? D.project.plain : c.plain, c.analogy, cgl);
+    var loc = id === SINGLE_ROOT ? "" : locLine({ t: "concept", id: id });
+    var h = head(conceptLevel(id), c.title) + loc + lede(top ? D.project.plain : c.plain, c.analogy, cgl);
     if (leaf && c.members.length) showView(h + fileGrid(v, null), null);
     else if (leaf) showView(h + emptyLine(c), null);
-    else if (isCanvas() && v && v.svg) cvShow(conceptLevel(id), "", c.title, ledeMore(top ? D.project.plain : c.plain, cgl && cgl.plain), v);
+    else if (isCanvas() && v && v.svg) cvShow(conceptLevel(id), "", c.title, loc + ledeMore(top ? D.project.plain : c.plain, cgl && cgl.plain), v);
     else showView(h + diagram(v, HINT), v);
     setPanel("#c/" + id, conceptPanel(id));
   }
@@ -879,6 +968,7 @@
   }
   function showView(html, view) {
     var v = $("view");
+    if (isCanvas()) html = html.replace(/(<\/h1><\/div>)/, "$1" + CV_UPHINT);
     if (v.classList) { v.classList.remove("codemode"); v.classList.toggle("dmode", !!(view && view.svg)); v.classList.toggle("cvdoc", isCanvas()); }
     v.innerHTML = html;
     CODE = null;
@@ -998,16 +1088,17 @@
       (f.text == null ? "" : '<a href="' + esc(raw ? "#f/" + f.path : "#raw/" + f.path) + '">' + (raw ? "Show the annotated code" : "Show the raw file") + "</a>") +
       (wc ? '<a href="' + esc(wc) + '" target="_blank">Open the working copy</a>' : "") + "</div>";
     if (sym) {
-      h = head(kindName(sym), sname(sym), "code", staleTag(sym));
+      h = head(kindName(sym), sname(sym), "code", staleTag(sym)) + locLine({ t: "symbol", id: sym.id });
       h += '<pre class="sig">' + esc(signature(sym, lines)) + "</pre>";
       if (sym.p) h += ledeMore(sym.p, sym.gl && sym.gl.plain);
     } else {
-      h = head("File", f.path, "file", staleTag(f));
+      h = head("File", base(f.path), "file", staleTag(f)) + locLine({ t: "file", path: f.path });
       if (f.plain) h += ledeMore(f.plain, f.gl && f.gl.plain);
     }
     h += bar;
+    if (isCanvas()) h = h.replace(/(<\/h1>[^]*?<\/div>)/, "$1" + CV_UPHINT);
     var v = $("view");
-    if (v.classList) { v.classList.add("codemode"); v.classList.remove("dmode", "cvdoc"); }
+    if (v.classList) { v.classList.add("codemode"); v.classList.remove("dmode", "cvdoc", "compact"); }
     DG = null;
     CODE = null;
     if (f.text == null) {
@@ -1015,9 +1106,14 @@
       return;
     }
     if (raw) {
-      v.innerHTML = h + '<div class="codewrap"><div class="codescroll"><pre class="raw"></pre></div></div>';
+      var hlOn = SET.rawhl !== false;
+      v.innerHTML = h.replace('<div class="codebar">', '<div class="codebar"><button type="button" class="tgl" data-rawhl="1" aria-pressed="' + hlOn + '" title="Colour the syntax of the raw file (kept in this browser)">Syntax colours: ' + (hlOn ? "on" : "off") + "</button>") +
+        '<div class="codewrap"><div class="codescroll"><pre class="raw"></pre></div></div>';
       var pre = v.querySelector("pre.raw");
-      if (pre) pre.textContent = f.text;
+      if (pre && hlOn) {
+        var st0 = { block: false }, lg = langOf(f.path);
+        pre.innerHTML = lines.map(function (t) { return lineHtml(t, lg, null, st0, null); }).join("\n");
+      } else if (pre) pre.textContent = f.text;
       return;
     }
     var occByLine = {};
@@ -1040,6 +1136,19 @@
     var sc = v.querySelector(".codescroll");
     if (sc && sc.addEventListener) {
       sc.addEventListener("scroll", syncMargin);
+      // scrolled into the code, the head shrinks to its title line; back at the top it opens again
+      // only the reader's own scrolling counts, not the jump to a function's first line
+      var mine = function () { sc._user = true; };
+      sc.addEventListener("wheel", mine, { passive: true });
+      sc.addEventListener("touchstart", mine, { passive: true });
+      sc.addEventListener("pointerdown", mine);
+      sc.addEventListener("keydown", mine);
+      sc.addEventListener("scroll", function () {
+        if (!sc._user) return;
+        var on = v.classList.contains("compact");
+        if (!on && sc.scrollTop > 48) v.classList.add("compact");
+        else if (on && sc.scrollTop <= 2) v.classList.remove("compact");
+      });
       var mg = v.querySelector(".margin");
       // the wheel over the notes scrolls the code
       if (mg && mg.addEventListener) mg.addEventListener("wheel", function (e) { sc.scrollTop += e.deltaY; sc.scrollLeft += e.deltaX; e.preventDefault(); }, { passive: false });
@@ -1265,8 +1374,8 @@
       "<li><b>Group</b>: the files that implement one part, grouped by folder. Hovering a file marks the files it uses and the files that use it.</li>" +
       "<li><b>File</b>: the source as indexed, line by line, with notes in the margin.</li>" +
       "<li><b>Function</b>: one definition in a file, with its signature, its callers and what it calls.</li></ul>" +
-      (HAS_LAYERS ? "<h3>Two views</h3><p><b>How it works</b> follows the computation from the inputs to the results: stages, then groups of files. " +
-        "<b>How it is built</b> shows the same files as layers, from the executables at the top to the external libraries at the bottom; a layer may use the layers below it. " +
+      (HAS_LAYERS ? "<h3>Two views</h3><p><b>Concepts</b> follows the computation from the inputs to the results: stages, then groups of files. " +
+        "<b>Architecture</b> shows the same files as layers, from the executables at the top to the external libraries at the bottom; a layer may use the layers below it. " +
         'Red arrows go upward (a lower layer using a higher one): these are <span class="brk">layer breaks</span>, listed in the right pane. ' +
         "Both views lead to the same files, and a file's explanation names its stage and its layer. On a file, the view buttons keep the file.</p>" : "") +
       "<h3>Diagrams</h3><p>Scroll, pinch or press <kbd>+</kbd> and <kbd>-</kbd> to zoom, and drag to pan. Zoom into a box until it fills about half the pane to open it; zoom far out to go up a level, where the box you came from is highlighted. " +
@@ -1870,6 +1979,9 @@
   var SHEET = false;
   var CV_FILL = 0.4, CV_KCAP = 2, CV_PAD = 10, CV_SIZES = [15, 13, 12], CV_UP = 1.3;
   var CVLOG = { dives: [], leaves: 0 };
+  var LEAVING = false;
+  var CV_UPHINT = '<p class="hint cvup">Pinch out, or hold ' + (/Mac|iPhone|iPad/.test((typeof navigator !== "undefined" && navigator.platform) || "") ? "Cmd" : "Ctrl") +
+    ' and scroll down, to go up a level (or press <kbd>-</kbd> or <kbd>Esc</kbd>).</p>';
   function isCanvas() { return SET.layout === "canvas"; }
   function reducedMotion() {
     try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { return false; }
@@ -2092,11 +2204,9 @@
       var w = Math.round((n.u.x + n.u.w - vb.x) * k) - x, h = Math.round((n.u.y + n.u.h - vb.y) * k) - y;
       var s = n.el.style;
       n.x = x; n.y = y; n.w = w; n.h = h;
-      // the label sits in the visible part of the box, so its text is never cut by the stage edge
-      var sw = CV.lab.clientWidth, sh = CV.lab.clientHeight;
-      var cx = Math.max(0, x), cy = Math.max(0, y);
-      var cw = Math.min(sw, x + w) - cx, ch = Math.min(sh, y + h) - cy;
-      if (cw <= 0 || ch <= 0) { cw = 0; ch = 0; }
+      // the label covers its whole box and stays centred in it; a box partly outside the stage is
+      // simply cut by the stage edge, never moved or stretched to stay in view
+      var cx = x, cy = y, cw = w, ch = h;
       s.transform = "translate(" + cx + "px," + cy + "px)";
       if (cw === n.cw && ch === n.ch) return;
       n.cw = cw; n.ch = ch;
@@ -2220,7 +2330,7 @@
       CV.busy = true;
       CV.st.classList.add("leaving");
       cvAnimate(cvScaled(CV.vb, 2.2), reducedMotion() ? 0 : 260, function () { pendingEnter = "out"; go(to); });
-    } else if (!CV) { pendingEnter = "out"; go(to); }
+    } else if (!CV && !LEAVING) { LEAVING = true; setTimeout(function () { LEAVING = false; }, 500); pendingEnter = "out"; go(to); }
   }
   function cvResize() {
     if (!CV) return;
@@ -2400,7 +2510,7 @@
       case "g": var t = glossTerm(a); return t ? t.t : a;
       case "m": x = lkSplit(a, "#"); var sm = FILES[x[0]] && (FILES[x[0]].sm || [])[x[1]]; return sm ? sm.i : a;
       case "top": return D.project.title;
-      case "L": return "How it is built";
+      case "L": return "Architecture";
       case "help": return "How to read this page";
       default: return k;
     }
@@ -2577,7 +2687,7 @@
         return lkHead(k, esc(D.project.title), "") + lkTwo('<p class="lkp">' + rich(D.project.plain, D.project_gl && D.project_gl.plain) + "</p>",
           lkSec("Stages", lkList(D.roots.map(function (c) { return { k: "c:" + c, name: D.concepts[c].title, where: firstLine(D.concepts[c].plain) }; }))));
       case "L":
-        return lkHead(k, "How it is built", plural(D.layer_breaks.length, "layer break")) + lkList(D.layer_order.map(function (id) { return { k: "l:" + id, name: D.layers[id].title, where: firstLine(D.layers[id].plain) }; }));
+        return lkHead(k, "Architecture", plural(D.layer_breaks.length, "layer break")) + lkList(D.layer_order.map(function (id) { return { k: "l:" + id, name: D.layers[id].title, where: firstLine(D.layers[id].plain) }; }));
       case "help":
         return '<div class="lkhelp">' + helpPanel() + "</div>";
     }
@@ -2843,6 +2953,7 @@
     else if (r.t === "layers") renderLayers();
     else if (r.t === "layer") renderLayer(r.id);
     else if (r.t === "concept") renderConcept(r.id);
+    else if (r.t === "folder") renderFolder(r.path);
     else if (r.t === "file" || r.t === "code" || r.t === "raw") {
       renderCode(FILES[r.path], r.t === "code" ? r.line : 0, null, r.t === "raw");
       setPanel("#f/" + r.path, filePanel(FILES[r.path]));
@@ -2875,6 +2986,7 @@
     v.addEventListener("gesturestart", function (e) { e.preventDefault(); g0 = 1; });
     v.addEventListener("gesturechange", function (e) {
       e.preventDefault();
+      if (isCanvas()) return;
       zoomAt(e.clientX, e.clientY, e.scale / g0);
       g0 = e.scale;
     });
@@ -2904,14 +3016,23 @@
     window.addEventListener("mouseup", function () { Z.drag = null; if (CV) CV.drag = null; });
     // in the canvas layout a pinch out on a page of files or of code goes up a level
     var pinchOut = 0, pinchT = null;
+    // the rule (said in the hint line of these pages): a pinch out, or Ctrl or Cmd with the wheel
+    // turned down (the direction that zooms out on a diagram), goes up one level; a plain wheel scrolls
     v.addEventListener("wheel", function (e) {
-      if (!isCanvas() || CV || !e.ctrlKey) return;
+      if (!isCanvas() || CV || !(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      pinchOut = Math.max(0, pinchOut + e.deltaY);
+      var dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      pinchOut = Math.max(0, pinchOut + dy);
       if (pinchT) clearTimeout(pinchT);
       pinchT = setTimeout(function () { pinchOut = 0; }, 400);
-      if (pinchOut > 60) { pinchOut = 0; cvLeave(); }
+      if (pinchOut > 40) { pinchOut = 0; cvLeave(); }
     }, { passive: false });
+    // Safari reports a pinch as gesture events
+    v.addEventListener("gesturechange", function (e) {
+      if (!isCanvas() || CV) return;
+      e.preventDefault();
+      if (e.scale < 0.75) cvLeave();
+    });
     // a drag is not a click
     v.addEventListener("click", function (e) {
       if (Z.moved) { e.preventDefault(); e.stopPropagation(); Z.moved = false; }
@@ -3042,6 +3163,18 @@
         if (e.metaKey || e.ctrlKey) lkGo(lt.k); else lkOpen(lt.k, !!lt.el.closest("#lookup"));
         return;
       }
+      var cp = t.closest("[data-copy]");
+      if (cp) {
+        e.preventDefault();
+        var txt = cp.getAttribute("data-copy");
+        try { if (navigator.clipboard) navigator.clipboard.writeText(txt); } catch (err) { /* no clipboard */ }
+        cp.classList.add("done");
+        setTimeout(function () { cp.classList.remove("done"); }, 1200);
+        logEv("copy-path", txt);
+        return;
+      }
+      var rh = t.closest("[data-rawhl]");
+      if (rh) { e.preventDefault(); SET.rawhl = SET.rawhl === false; savePrefs(); logEv("toggle", "raw-colours", { on: SET.rawhl }); render(); return; }
       var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit]");
       if (!a) return;
       if (a.hasAttribute("data-layout")) { e.preventDefault(); setLayout(a.getAttribute("data-layout")); return; }
@@ -3102,7 +3235,7 @@
       else if (k === "l" || k === "L") { e.preventDefault(); lkToggle(); }
       else if (cv && (k === "i" || k === "I" || k === "]")) { e.preventDefault(); toggleSheet(); }
       else if (cv && (k === "+" || k === "=")) { e.preventDefault(); cvZoomAt(null, null, 1.3); }
-      else if (cv && (k === "-" || k === "_")) { e.preventDefault(); cvZoomAt(null, null, 1 / 1.3); }
+      else if (cv && (k === "-" || k === "_")) { e.preventDefault(); if (CV) cvZoomAt(null, null, 1 / 1.3); else cvLeave(); }
       else if (cv && k === "0") { e.preventDefault(); if (CV && !CV.busy) { CV.busy = true; cvAnimate(cvFitVB(), 220, cvSettled); } }
       else if (k === "]") { e.preventDefault(); togglePanel(); }
       else if (k === "+" || k === "=") { e.preventDefault(); zoomAt(null, null, 1.3); }

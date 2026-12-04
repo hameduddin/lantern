@@ -88,9 +88,9 @@ try {
   if (layerIds.length) {
     const f = D.files.find((x) => x.layer && x.concept);
     visit("#l/" + f.layer); visit("#f/" + f.path);
-    checks.buildCrumbs = els.crumbs.innerHTML.includes("How it is built");
+    checks.buildCrumbs = els.crumbs.innerHTML.includes("Architecture");
     visit("#c/" + f.concept); visit("#f/" + f.path);
-    checks.flowCrumbs = !els.crumbs.innerHTML.includes("How it is built");
+    checks.flowCrumbs = !els.crumbs.innerHTML.includes("Architecture");
     visit("#L");
     checks.layerPanel = els.panel.innerHTML.length > 0;
   }
