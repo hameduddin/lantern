@@ -28,7 +28,7 @@ import subprocess
 from collections import defaultdict
 
 from lantern import knowledge as K
-from lantern.citations import (CITE_FILE, CITE_OWN, CITE_TEXT, case_of_key, cite_check, cite_owner, cite_places,
+from lantern.citations import (CITE_FILE, CITE_OK, CITE_OWN, CITE_TEXT, case_of_key, cite_check, cite_owner, cite_places,
                                cite_positions, cite_record, cite_status, cite_text_sha, index_case_rows, read_cited)
 
 
@@ -483,7 +483,7 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
     for rel, doc in sorted(parts.items()):
         for target, item in _texted(doc, rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
-            keys, held, cited, bad, own_keys, fresh = set(), set(), set(), set(), set(), set()
+            keys, held, cited, own_keys, ok_keys, fresh = set(), set(), set(), set(), set(), set()
             for _, _, p, a, b, key in cite_positions(item, is_file):
                 keys.add(key)
                 cited.add(p)
@@ -491,19 +491,18 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
                 if key in inputs:
                     own, suggest = (True, False) if key in fresh else cite_owner(item, inputs, key, p, sha)
                     if not own:
-                        bad.add(p)
                         log(f"{target}: [[{p}:{a}-{b}]]: {cite_check(ls, p, a, b, inputs, key, own, suggest)[2]}")
                         continue
                     own_keys.add(key)
                     state, _, why = cite_status(ls, p, a, b, inputs[key], suggest)
-                    if state != "ok":
-                        bad.add(p)
+                    if state == "ok":
+                        ok_keys.add(key)
+                    else:
                         log(f"{target}: [[{p}:{a}-{b}]]: its record does not match the current lines: {why}")
                     continue
                 old = inputs.get("file:" + p)
                 if old and sha and old != sha:
                     held.add(p)
-                    bad.add(p)
                     log(f"{target}: [[{p}:{a}-{b}]]: not recorded: {p} changed since this was written (its "
                         f"file:{p} record): check the citation, then remove the file:{p} record and run stamp")
                     continue
@@ -511,27 +510,27 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
                 if rec is None:
                     log(f"{target}: [[{p}:{a}-{b}]] is not in the repository's {p}: no record")
                     held.add(p)
-                    bad.add(p)
                     continue
                 item.setdefault(K.PROV, {}).setdefault("inputs", {})[key] = rec
                 inputs = item[K.PROV]["inputs"]
                 fresh.add(key)
                 own_keys.add(key)
                 others = cite_places(ls, a, b)
-                if others:
-                    bad.add(p)
+                if not others:
+                    ok_keys.add(key)
                 log(f"{target}: recorded the text of {p}:{a}-{b}" + (
                     f"; ambiguous: the lines with their neighbours also occur at "
                     + ", ".join(f"{p}:{j}" for j in others[:5]) + ": check and reanchor will report it; cite a "
                     "range that occurs once" if others else ""))
                 nrec, changed[rel] = nrec + 1, doc
             # what the next check takes as each citation's own record (citations.cite_owner): the text now, the
-            # records taken as their citations' own, and each cited file whose citations are all ok
-            new = {CITE_TEXT: cite_text_sha(item), CITE_OWN: json.dumps(sorted(own_keys))} if keys else {}
-            for p in sorted(cited - bad):
+            # records taken as their citations' own, those that are ok, and each cited file as it is now
+            new = {CITE_TEXT: cite_text_sha(item), CITE_OWN: json.dumps(sorted(own_keys)),
+                   CITE_OK: json.dumps(sorted(ok_keys))} if keys else {}
+            for p in sorted(cited):
                 if cur(p)[1]:
                     new[CITE_FILE + p] = cur(p)[1]
-            for k in [k for k in inputs if k in (CITE_TEXT, CITE_OWN, "cite-order") or k.startswith(CITE_FILE)]:
+            for k in [k for k in inputs if k in (CITE_TEXT, CITE_OWN, CITE_OK, "cite-order") or k.startswith(CITE_FILE)]:
                 if k not in new:
                     del inputs[k]
                     changed[rel] = doc

@@ -93,9 +93,8 @@ def _ctx_sha(lines, a, b):
 CTX_START, CTX_END, CITE_FORMAT = "\0start of file", "\0end of file", "c2"
 CITE_TEXT = "cite-text"  # provenance.inputs key: sha256 of the item's text fields at the last stamp
 CITE_OWN = "cite-own"  # provenance.inputs key: JSON list of the range keys whose records were their citations' own then
-# provenance.inputs key prefix: + path, the sha256 of that file at the last stamp, written only when every citation
-# of that file in the item had its own record and was ok then
-CITE_FILE = "cite-file:"
+CITE_OK = "cite-ok"  # provenance.inputs key: JSON list of those of them whose citations were ok then
+CITE_FILE = "cite-file:"  # provenance.inputs key prefix: + path, the sha256 of that file at the last stamp
 
 
 def cite_text_sha(item):
@@ -128,36 +127,40 @@ def read_cited(repo, path):
     return text_lines(raw), hashlib.sha256(raw).hexdigest()
 
 
+def _key_list(inputs, name):
+    import json
+
+    try:
+        v = json.loads(inputs.get(name) or "[]")
+    except (TypeError, ValueError):
+        return []
+    return v if isinstance(v, list) else []
+
+
 def cite_owner(item, inputs, key, path, file_sha):
     """(own, suggest) for the record at a citation's range (key): is it that citation's own, and may a place be
     suggested from it. Own when the item's text is what it was at the last stamp (CITE_TEXT) and stamp took
     the record as its citation's own then (CITE_OWN): the citations are the same ones, so the record is
     theirs, and a place may be suggested. Own also when the cited file is byte for byte what it was at the
-    last stamp and every citation of it was ok then (CITE_FILE): the record is then exactly what stamp would
-    record now, whoever it was made for. Otherwise (the text was edited and the file changed since) a record
-    at the range may be another citation's: never taken as this one's."""
-    import json
-
-    if inputs.get(CITE_TEXT) and inputs[CITE_TEXT] == cite_text_sha(item):
-        if CITE_OWN not in inputs:  # an earlier lantern wrote cite-text only when every citation was ok
-            return True, True
-        try:
-            own = key in json.loads(inputs[CITE_OWN])
-        except (TypeError, ValueError):
-            own = False
-        if own:
-            return True, True
-    return bool(file_sha) and inputs.get(CITE_FILE + path) == file_sha, False
+    last stamp (CITE_FILE) and the record at this range was ok then (CITE_OK): the record is then exactly what
+    stamp would record now, whoever it was made for. Otherwise a record at the range may be another
+    citation's: never taken as this one's."""
+    if inputs.get(CITE_TEXT) == cite_text_sha(item) and key in _key_list(inputs, CITE_OWN):
+        return True, True
+    return bool(file_sha) and inputs.get(CITE_FILE + path) == file_sha and key in _key_list(inputs, CITE_OK), False
 
 
 def cite_check(lines, path, a, b, inputs, key, own, suggest):
     """cite_status, with a record that cite_owner does not take as the citation's own reported."""
     rec = inputs.get(key)
+    if rec and not own and rec.split()[:1] == [CITE_FORMAT] and CITE_OWN not in inputs:
+        return "changed", None, ("the record is from an earlier lantern: check the citation, then delete its record "
+                                 "and run lantern stamp")
     if rec and not own and rec.split()[:1] == [CITE_FORMAT]:
         return "changed", None, (f"the record at {path}:{a}-{b} cannot be taken as this citation's: the item's "
-                                 f"text and {path} both changed since stamp last checked them, so it may be another "
-                                 "citation's: check the citation against the current file; if it is right, delete "
-                                 f"its record {key}, otherwise fix it; then run lantern stamp")
+                                 f"text changed since stamp, and {path} changed or the record was not ok then, so "
+                                 "it may be another citation's: check the citation against the current file; if it "
+                                 f"is right, delete its record {key}, otherwise fix it; then run lantern stamp")
     return cite_status(lines, path, a, b, rec, suggest)
 
 

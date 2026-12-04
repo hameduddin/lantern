@@ -434,8 +434,9 @@ it was at the last stamp and the record was taken as the citation's own then: on
 record at a range may be another citation's, so the agent is told to check against the file.
 A record counts as its citation's own only when the item's text is what it was at the last stamp and stamp
 took it as its own then (`"cite-text"`, `"cite-own"`), or when the cited file is byte for byte what it was
-at the last stamp and all the item's citations of it were ok then (`"cite-file:<path>"`): the record is
-then what stamp would record now. When both the text and the file changed, a record at a range may be
+at the last stamp (`"cite-file:<path>"`) and the record was ok then (`"cite-ok"`): the record is then
+what stamp would record now. Records of an item stamped by an earlier lantern (no `"cite-own"`) are
+reported once: the agent checks each citation, deletes the record and runs stamp. When both the text and the file changed, a record at a range may be
 another citation's, so it is reported until the agent checks the citation and deletes the record.
 `reanchor` refreshing a note's own hash keeps every other input. A path
 counts as cited when it is a tracked file or looks like one, so `[[sec:2]]` is a label. stamp does not
