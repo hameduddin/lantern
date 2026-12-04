@@ -707,6 +707,7 @@
     { g: "Diagrams", id: "margins", label: "White space around a diagram", choices: [["on", "roomy"], ["off", "tight"]], dflt: "on" },
     { g: "Architecture", id: "archview", label: "Architecture opens as", choices: [["layers", "layers"], ["matrix", "matrix"], ["focus", "focus"]], dflt: "layers", when: function () { return HAS_LAYERS; } },
     { g: "Architecture", id: "archout", label: "Tests, tools and other files", choices: [["on", "shown in a strip"], ["off", "hidden"]], dflt: "on", when: function () { return HAS_LAYERS; } },
+    { g: "Code", id: "fold", label: "Fold boilerplate", choices: ONOFF, dflt: "on" },
     { g: "Code", id: "rawhl", label: "Syntax colours in the raw view", choices: ONOFF, dflt: "on",
       get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
     { g: "Code", id: "imlabels", label: "Equation labels", choices: ONOFF, dflt: "off",
@@ -2179,7 +2180,7 @@
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     var h;
     var wc = workingCopy(f);
-    var bar = '<div class="codebar"><span class="muted">Commit ' + esc((D.project.commit || "").slice(0, 12)) +
+    var bar = '<div class="codebar"><button type="button" class="focusbtn" data-focus="1" title="Hide the outline and the right pane (F); Esc or F leaves">Focus</button><span class="muted">Commit ' + esc((D.project.commit || "").slice(0, 12)) +
       (f.unindexed ? ", the file at build time (not indexed)" : ", as indexed") + "</span>" +
       (f.text == null ? "" : '<a href="' + esc(raw ? "#f/" + f.path : "#raw/" + f.path) + '">' + (raw ? "Show the annotated code" : "Show the raw file") + "</a>") +
       (wc ? '<a href="' + esc(wc) + '" target="_blank">Open the working copy</a>' : "") + "</div>";
@@ -2218,9 +2219,15 @@
     var state = { block: false };
     var lo = sym ? sym.l : line, hi = sym ? sym.e : line;
     var rows = [];
+    var folds = foldSpans(f, lines.length, lo), fi = 0;
     for (var k = 0; k < lines.length; k++) {
       var ln = k + 1;
       var cls = ln === line && !sym ? "target" : (lo && ln >= lo && ln <= hi ? "hl" : "");
+      while (fi < folds.length && folds[fi].b < ln) fi++;
+      var fd = folds[fi] && ln >= folds[fi].a ? folds[fi] : null;
+      if (fd && ln === fd.a) rows.push('<tr class="foldrow" data-fold="' + fi + '"><td class="n"></td><td><button type="button" class="fold" data-fold="' + fi +
+        '" title="Show these lines">' + esc(plural(fd.b - fd.a + 1, "line") + ": " + fd.label) + "</button></td></tr>");
+      if (fd) cls = (cls ? cls + " " : "") + "fh";
       rows.push('<tr id="L' + ln + '" data-n="' + ln + '"' + (cls ? ' class="' + cls + '"' : "") + '><td class="n"><a href="#code/' + esc(f.path) + ":" + ln +
         '" tabindex="-1">' + ln + "</a></td><td>" + lineHtml(lines[k], lang, occByLine[ln], state, f) + "</td></tr>");
     }
@@ -2228,7 +2235,7 @@
     v.innerHTML = h + '<div class="codewrap' + (SET.notes && notes.length ? "" : " nomargin") + '"><div class="codescroll"><div class="codecol"><div class="regs" aria-hidden="true"></div><div class="rng" hidden></div><div class="lrngs" aria-hidden="true"></div>' +
       '<table class="code"><tbody>' + rows.join("") + '</tbody></table></div></div><div class="margin" aria-label="Notes on the code"><div class="mi">' +
       notes.map(function (x, i) { return noteHtml(x, i); }).join("") + "</div></div></div>";
-    CODE = { f: f, notes: notes, n: lines.length };
+    CODE = { f: f, notes: notes, n: lines.length, folds: folds };
     var sc = v.querySelector(".codescroll");
     if (sc && sc.addEventListener) {
       sc.addEventListener("scroll", syncMargin);
@@ -2254,6 +2261,56 @@
     if (sc && target && target.offsetTop != null) sc.scrollTop = Math.max(0, target.offsetTop - 48);
     syncMargin();
   }
+  // Focus mode (F, or the Focus button above the code): the outline and the right pane go, so only
+  // the middle view (the code and its margin notes) shows; Esc or F again leaves.
+  var FOCUS = false;
+  function setFocus(on) {
+    FOCUS = !!on;
+    document.body.classList.toggle("focus", FOCUS);
+    var b = $("focusout");
+    if (!b && document.createElement && document.body.appendChild) {
+      b = document.createElement("button");
+      b.id = "focusout";
+      b.type = "button";
+      b.setAttribute("data-focus", "1");
+      b.textContent = "Leave focus (Esc)";
+      document.body.appendChild(b);
+    }
+    if (b) b.hidden = !FOCUS;
+    logEv("toggle", "focus", { on: FOCUS });
+    if (CODE) { placeNotes(); syncMargin(); }
+    else if (DG) setupDiagram(DG.view);
+    else if (CV) cvResize();
+  }
+  // Boilerplate (include lists, a header comment, runs of error checks or logging; the build's
+  // boilerplate table) folds to one line, "12 lines: includes", until the reader opens it. A span
+  // that holds the line the page jumps to stays open. Settings: Fold boilerplate.
+  var FOLD_KIND = { include: "includes", check: "error checks", log: "logging", blank_comment: "header comment" };
+  function foldSpans(f, n, keep) {
+    if (vopt("fold") === "off" || !f.bp) return [];
+    return f.bp.filter(function (s) {
+      var a = s[0], b = Math.min(s[1], n);
+      if (b - a + 1 < 3 || !FOLD_KIND[s[2]]) return false;
+      if (s[2] === "blank_comment" && a > 2) return false;  // comments inside the code explain it: never folded
+      return !(keep && keep >= a && keep <= b);
+    }).map(function (s) { return { a: s[0], b: Math.min(s[1], n), label: FOLD_KIND[s[2]], open: false }; });
+  }
+  function foldOpen(i) {
+    var fd = CODE && CODE.folds && CODE.folds[i];
+    if (!fd || fd.open) return;
+    fd.open = true;
+    var v = $("view");
+    var fr = v.querySelector('tr.foldrow[data-fold="' + i + '"]');
+    if (fr) fr.classList.add("open");
+    for (var n = fd.a; n <= fd.b; n++) { var r = document.getElementById("L" + n); if (r) r.classList.remove("fh"); }
+    placeNotes();
+    syncMargin();
+    logEv("fold", CODE.f.path + ":" + fd.a);
+  }
+  // open the fold that hides line n (a jump to a line inside it)
+  function foldReveal(n) {
+    (CODE && CODE.folds || []).forEach(function (fd, i) { if (!fd.open && n >= fd.a && n <= fd.b) foldOpen(i); });
+  }
   // the margin follows the code's scroll; it folds away while no note is in view, so the code gets
   // the width
   function syncMargin() {
@@ -2269,7 +2326,7 @@
       if (el.classList.contains("float")) {
         var x = CODE.notes[+el.getAttribute("data-i")];
         if (!g || !x) return;
-        t = g.top + (x.a - 1) * g.h; b = g.top + x.b * g.h;
+        t = g.y(x.a); b = g.y(x.b + 1);
       }
       if (b > top && t < bot) any = true;
     });
@@ -2300,11 +2357,20 @@
   function noteHtml(x, i) {
     return '<div class="mn' + (x.auto ? " auto" : "") + '" data-i="' + i + '">' + noteInner(x) + "</div>";
   }
+  // the geometry of the code rows: y(n) is the top of line n, a folded span counting as one row
   function rowGeom() {
     var v = $("view"), t = v.querySelector ? v.querySelector("table.code") : null;
-    var r = t && t.querySelector("tr");
+    var r = t && t.querySelector("tr:not(.fh):not(.foldrow)");
     if (!r || !r.offsetHeight) return null;
-    return { top: t.offsetTop, h: r.offsetHeight };
+    var top = t.offsetTop, h = r.offsetHeight, folds = (CODE && CODE.folds || []).filter(function (fd) { return !fd.open; });
+    return { top: top, h: h, y: function (n) {
+      var k = n - 1;
+      for (var i = 0; i < folds.length; i++) {
+        if (n > folds[i].b) k -= folds[i].b - folds[i].a;
+        else if (n >= folds[i].a) k -= n - folds[i].a;
+      }
+      return top + k * h;
+    } };
   }
   // each note starts at the first line of its region (clamped to three lines); a note that collides
   // with the one above moves down, but only while it still sits beside its region; one that cannot
@@ -2329,7 +2395,7 @@
     CODE.rest = {};
     Array.prototype.forEach.call(els, function (el) {
       var i = +el.getAttribute("data-i"), x = CODE.notes[i];
-      var want = g.top + (x.a - 1) * g.h, limit = Math.max(g.top + (x.b - 1) * g.h, want + g.h);
+      var want = g.y(x.a), limit = Math.max(g.y(x.b), want + g.h);
       var top = Math.max(want, bottom + 6);
       el.classList.remove("float");
       if (top > limit) { el.classList.add("float"); el.style.top = want + "px"; CODE.rest[i] = -1; return; }
@@ -2352,8 +2418,8 @@
       while (stack.length && stack[stack.length - 1].b < x.a) stack.pop();
       var d = Math.min(stack.length, 3);
       stack.push(x);
-      html += '<div class="reg' + (x.auto ? " auto" : "") + '" data-i="' + i + '" style="top:' + (g.top + (x.a - 1) * g.h) + "px;height:" +
-        ((x.b - x.a + 1) * g.h) + "px;--d:" + d + '"></div>';
+      html += '<div class="reg' + (x.auto ? " auto" : "") + '" data-i="' + i + '" style="top:' + g.y(x.a) + "px;height:" +
+        Math.max(g.h, g.y(x.b + 1) - g.y(x.a)) + "px;--d:" + d + '"></div>';
     });
     box.innerHTML = html;
   }
@@ -2373,8 +2439,8 @@
     if (i == null || !CODE || !CODE.notes[i] || !g || !SET.notes) { rng.hidden = true; return; }
     var x = CODE.notes[i];
     rng.hidden = false;
-    rng.style.top = (g.top + (x.a - 1) * g.h) + "px";
-    rng.style.height = ((x.b - x.a + 1) * g.h) + "px";
+    rng.style.top = g.y(x.a) + "px";
+    rng.style.height = Math.max(g.h, g.y(x.b + 1) - g.y(x.a)) + "px";
     var el = v.querySelector('.mn[data-i="' + i + '"]');
     if (el) { el.classList.add("hot", "open"); placeNotes(i); }
     var rg = v.querySelector('.reg[data-i="' + i + '"]');
@@ -2915,7 +2981,7 @@
         var first = ranges[0], tm = setTimeout(function () {
           var sc = v.querySelector(".codescroll"), g = rowGeom();
           if (!sc || !g) return;
-          var top = g.top + (first.a - 1) * g.h, bot = g.top + first.b * g.h;
+          var top = g.y(first.a), bot = g.y(first.b + 1);
           if (top < sc.scrollTop || top > sc.scrollTop + sc.clientHeight - 2 * g.h) {
             if (sc.scrollTo) sc.scrollTo({ top: Math.max(0, top - 3 * g.h), behavior: reducedMotion() ? "auto" : "smooth" });
             else sc.scrollTop = Math.max(0, top - 3 * g.h);
@@ -2929,7 +2995,7 @@
     var v = $("view"), box = v.querySelector ? v.querySelector(".lrngs") : null, g = rowGeom();
     if (!box || !g) return;
     box.innerHTML = ranges.map(function (x) {
-      return '<div class="lrng" style="top:' + (g.top + (x.a - 1) * g.h) + "px;height:" + ((x.b - x.a + 1) * g.h) + 'px"></div>';
+      return '<div class="lrng" style="top:' + g.y(x.a) + "px;height:" + Math.max(g.h, g.y(x.b + 1) - g.y(x.a)) + 'px"></div>';
     }).join("");
     LINKED.push(function () { box.innerHTML = ""; });
   }
@@ -4410,7 +4476,7 @@
       if (!t.closest("#vopt")) voptToggle(false);
       var rh = t.closest("[data-rawhl]");
       if (rh) { e.preventDefault(); SET.rawhl = SET.rawhl === false; savePrefs(); logEv("toggle", "raw-colours", { on: SET.rawhl }); render(); return; }
-      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind],[data-au],[data-ax],[data-aopen]");
+      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind],[data-au],[data-ax],[data-aopen],[data-fold],[data-focus]");
       if (!a) return;
       if (a.hasAttribute("data-layout")) { e.preventDefault(); setLayout(a.getAttribute("data-layout")); return; }
       if (a.hasAttribute("data-sheet")) { e.preventDefault(); toggleSheet(); return; }
@@ -4433,6 +4499,8 @@
       if (a.hasAttribute("data-zoom")) { e.preventDefault(); zoomAt(null, null, +a.getAttribute("data-zoom")); return; }
       if (a.hasAttribute("data-au")) { e.preventDefault(); var au = a.getAttribute("data-au"); ARCH.sel = ARCH.sel === au ? "" : au; archRelate(ARCH.sel, !!ARCH.sel); if (ARCH.sel) lkOpen(archUnit(au).key); return; }
       if (a.hasAttribute("data-ax")) { e.preventDefault(); lkOpen("x:" + a.getAttribute("data-ax")); return; }
+      if (a.hasAttribute("data-focus")) { e.preventDefault(); setFocus(!FOCUS); return; }
+      if (a.hasAttribute("data-fold")) { e.preventDefault(); foldOpen(+a.getAttribute("data-fold")); return; }
       if (a.hasAttribute("data-aopen")) { e.preventDefault(); var ao = a.getAttribute("data-aopen"); ARCH.open[ao] = !ARCH.open[ao]; renderLayers(); return; }
       if (a.hasAttribute("data-ixkind")) { e.preventDefault(); ixSetKind(a.getAttribute("data-ixkind")); return; }
       if (a.hasAttribute("data-mode")) {
@@ -4466,10 +4534,12 @@
       var k = e.key, cv = isCanvas();
       if (k === "Escape") {
         e.preventDefault();
-        if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu();
+        if (FOCUS) setFocus(false);
+        else if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu();
         else if (LK.open) { lkShow(false); logEv("escape", "lookup"); }
         else up();
       }
+      else if (k === "f" || k === "F") { e.preventDefault(); setFocus(!FOCUS); }
       else if (k === "v" || k === "V") { e.preventDefault(); setLayout(cv ? "panes" : "canvas"); }
       else if (k === "l" || k === "L") { e.preventDefault(); lkToggle(); }
       else if (cv && (k === "i" || k === "I" || k === "]")) { e.preventDefault(); toggleSheet(); }

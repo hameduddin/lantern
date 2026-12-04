@@ -284,6 +284,13 @@ table.code td { padding: 0 var(--sp3) 0 var(--sp2); vertical-align: top; white-s
 table.code td.n { color: #a0aab8; text-align: right; user-select: none; width: 1%; padding-left: var(--sp3); }
 table.code td.n a { color: inherit; }
 table.code tr.hl td { background: rgba(255, 214, 102, .18); }
+/* folded boilerplate: one row in place of the span, the same height as a line of code */
+table.code tr.fh { display: none; }
+table.code tr.foldrow.open { display: none; }
+table.code tr.foldrow td { background: var(--surface-2); border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line); }
+table.code button.fold { font: inherit; line-height: inherit; color: var(--text-3); background: none; border: 0; padding: 0; cursor: pointer; }
+table.code button.fold::before { content: "+ "; color: var(--accent); }
+table.code button.fold:hover { color: var(--accent); text-decoration: underline; }
 table.code tr.target td { background: rgba(255, 200, 60, .38); }
 /* a note shows its title and first sentence; the rest while it or its lines are hovered */
 .mn { position: absolute; left: 10px; right: 10px; font-size: var(--fs-meta); line-height: 1.45; color: var(--text-3); transition: color .1s; }
@@ -318,6 +325,15 @@ pre.raw { margin: 0; padding: var(--sp3); font: 12.5px/1.6 var(--mono); }
    sheet that slides in from the right over it. */
 :root { --sheet-w: clamp(340px, 30vw, 420px); }
 body.canvas #outline { display: none; }
+/* focus mode (F): only the middle view, the code and its margin notes */
+body.focus #main, body.focus.canvas #main { display: block; position: relative; }
+body.focus #outline, body.focus #side { display: none !important; }
+body.focus #view { position: absolute; inset: 0; max-width: 1500px; margin: 0 auto; }
+body.focus.canvas.sheet #view.cvdoc, body.focus.canvas.sheet #view.codemode { padding-right: 20px; }
+#focusout { position: fixed; right: 18px; bottom: 16px; z-index: 40; font: var(--fs-body) var(--font); color: var(--text-2); background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--r-sm); padding: 5px 10px; box-shadow: var(--shadow); cursor: pointer; }
+#focusout[hidden] { display: none; }
+.codebar button.focusbtn { font: var(--fs-meta) var(--font); color: var(--accent); background: none; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 1px 8px; cursor: pointer; }
 body.canvas #main { display: block; position: relative; }
 body.canvas #view { position: absolute; inset: 0; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
 body.canvas #view.cvdoc { display: block; overflow: auto; padding: var(--sp4) max(20px, calc((100% - 1240px) / 2)) 40px; }
