@@ -69,54 +69,85 @@ node is installed, run the page script against a minimal fake DOM over every rou
 
 ## The page
 
-* **Levels.** The overview shows the top concepts (for vesuvius: what you give it, the program,
-  what you get back) and the flows between them. Each concept opens into its parts, as deep as the
-  content file goes; a leaf concept opens into its files and the calls between them; a file opens
-  into its functions and types with the calls between them; a symbol opens the code at its
-  definition.
-* **Diagrams.** Laid out by Graphviz at build time and embedded as SVG; every box is a link.
-  Solid blue arrows are flows from content.json with their plain label (and the number of code
-  links behind them). Dashed grey arrows are code links found by the indexer (calls and other
-  references, summed per pair). Where a level has described flows, the code-only links between its
-  parts are hidden until "Show code links" is pressed. Links that leave the current concept end at
-  note-shaped stubs on the edge ("calls into Find the eigenvalues (12)", "called from Helper tools
-  and tests (45)"), each a link to that place, so nothing floats unconnected. Every diagram also has
-  its links as a list underneath.
-* **Two views.** A toggle at the top switches between "How it works" (the concepts and flows) and
-  "How it is built" (the layers, when content.json has them). On a file, code or symbol page the
-  toggle keeps the page and switches the breadcrumb and outline to the other view; a file's panel
-  always names both its stage (concept path) and its layer.
-* **Layers.** The layers page draws each layer as a horizontal band, top to bottom, with the
-  includes, calls and references between layers summed on the arrows (links that skip a layer,
-  and those of the side layers such as tests, are behind "Show all links"). Opening a layer shows
-  its files and the links between them, with the layers above and below as note-shaped boxes at
-  the top and bottom. An arrow that goes upward (a file in a lower layer using one in a higher
-  layer) is red; these layer breaks are listed in the side panel, in the build warnings and by the
-  vesuvius validator. A layer with `external` is one box for the outside libraries, found from the
-  `#include <...>` lines of every file.
-* **Zoom.** The mouse wheel, a pinch or `+`/`-` zoom the current diagram (drag to move, `0` to
-  reset). Zooming far into a box opens it: the box grows to fill the view and the next level fades
-  in. Zooming far out goes up one level, where the box you came from is highlighted. The diagrams
-  are static SVG laid out at build time; zooming only scales them.
-* **Where you are.** The bar under the title is the navigation guide: the breadcrumb, the ladder of
-  levels (Overview > Stage > Group > File > Function > Code, or Layers > Layer > File > Function >
-  Code) with the current one marked, and a small map of the level above with your place
-  highlighted (click it to go up). The outline on the left lists every level of the current view
-  with the current place highlighted, the place in the URL hash (`#c/<concept>`, `#L`, `#l/<layer>`, `#f/<path>`,
-  `#code/<path>:<line>`, `#s/<symbol id>`) so Back and Forward work, Escape for up one level, `/` for search.
-* **Explanations.** The panel on the right shows the plain text, the analogy and the equations of
-  whatever is open; diagram boxes and outline entries show a short version on hover. An
-  explanation whose sha256 no longer matches the indexed text is tagged "may be out of date".
-* **Math.** Equations attached to a concept (its `math`), a file (`anchors.tsv`) or a symbol
-  (content.json `math` and `anchors.tsv`) are shown rendered, with their number and an
-  "open in the PDF" link (`#nameddest=` from the hyperref destination in the `.aux`). In the code,
-  `[IM label]` in a comment is a link that shows the equation.
-* **Code.** The full file at the indexed commit with line numbers and light syntax colouring.
-  With annotations on, each definition that has an explanation gets a note above it, and every
-  indexed name links to its definition (hover for its plain text). "Show the raw file" shows the
-  bare text; "open the working copy" opens the file on disk. Files that are concept members but are
-  not indexed (README.md, Python tools) are shown as text from the working copy at build time.
-* **Search.** Client side, over concept titles and texts, file paths and texts, and symbol names.
+One self-contained HTML file (no network, no CDN). The diagrams are laid out by Graphviz at build
+time; the script draws text, cards and the code on top.
+
+* **Layout.** The canvas fills the window. A slim translucent strip at the top holds the
+  breadcrumb, the ladder of levels (the current one marked; code levels in green), the view
+  toggle, "Link details", "Jump" (Cmd-K), help and settings. Everything else floats above the
+  canvas and can be hidden.
+* **Three views.** "How it works" (concepts and flows, key `1`), "How it is built" (layers, `2`)
+  and "Where it lives" (folders as a treemap sized by lines of code, tinted by stage or layer,
+  `3`). The keys keep the current selection highlighted in the other view. Every path shown
+  (`src / solvers / slepc_eps.cpp : 502`) is a row of links into the folder view.
+* **Semantic zoom.** Wheel, pinch, drag or `+`/`-`. Text inside a block grows with the zoom in
+  steps (title, then the summary, then the long text with a "longer" switch, then the names of its
+  children), redrawn only when the gesture settles and only for blocks on screen. Zooming far into
+  a block opens it; far out goes up a level. `F` or Shift+1 fits the view, Shift+2 the selection.
+* **Arrows.** Thickness is the number of code links, blue a written flow, red a layer break.
+  Hovering or focusing an arrow highlights it and both end blocks and shows a card: the flow label
+  or the count, the top five calls (caller to callee, each with file:line) and, for a break, the
+  reason. A click pins the card. "Link details" (`L`) labels every arrow at its middle, skipping
+  labels that would overlap. The legend is in settings.
+* **Cards.** Hovering a block, arrow or link for 250 ms shows a card (it stays while the pointer
+  moves onto it; Esc closes it; Space shows it for the focused block). Pinned cards can be dragged.
+* **Sheet.** A non-modal panel with Explanation, Math and Code tabs. Drag its handle to dock it at
+  the bottom, left or right (the zones light up) or let go elsewhere to float it; it snaps to peek,
+  half and full, resizes from its edge, and a tap cycles the sizes, a double tap or `S` hides it.
+  It opens on a file or function or on "More", never covers the selected block, and remembers its
+  place. The Explanation tab starts with a Location line (folder, file, lines, stage, layer) and
+  "Show in" links, and ends with "Referenced by". Math lists each equation with the code lines
+  that implement it; hovering one highlights the other.
+* **Code.** The source exactly as indexed, monospaced; everything Lantern adds is sans-serif,
+  tinted and labelled. Zooming into a file walks down an abstraction ladder: functions as cards,
+  then a function's numbered sections, then groups, then statements in a standard form ("Loop over
+  k (12 lines): calls refine and check; may throw"), then the real lines. Opening one card unfolds
+  only that step. Levels with a single child are skipped and a function has at most three
+  abstract levels. Written regions from content.json (purple, "Lantern note") override the
+  sections built from the syntax tree (teal, "standard form", from the `statements` table); notes
+  from the index (amber, "from the index") cover callees, `[IM]` equations and named options.
+  Hovering a line shows the innermost note in the right margin; `A` cycles notes on hover, all,
+  off. "Show all lines" opens everything. Functions over 250 lines or with statements nested more than 4 deep are
+  listed in the audit in settings.
+* **Links in the text.** `[[name]]` and backticked names that resolve (concept, layer, folder,
+  file, symbol, `name@path`, equation label) become links. A click goes there, Cmd/Ctrl-click
+  opens it in the sheet, a hover previews it. Unresolved `[[name]]` stays plain text and is
+  reported by the build.
+* **Finding things.** `O` or the left edge tab opens the outline of every level. Cmd-K (or `/`)
+  opens a fuzzy jump palette over concepts, layers, folders, files, functions and equations, with
+  level and path on each result. A minimap of the level above appears while you move (click or
+  drag it). `?` lists all keys. Routes live in the URL hash (`#c/<concept>`, `#L`,
+  `#l/<layer>`, `#d/<folder>`, `#f/<path>`, `#code/<path>:<line>`, `#s/<symbol id>`), so Back
+  and Forward work; Escape closes the topmost thing, then goes up a level.
+* **Settings** (stored in the browser): hover cards, outline, palette, minimap, link details,
+  translucency, the interaction log, the folder tint, the legend, the audit, "Reset layout",
+  "Export log" and "Reset log".
+* **Extension points.** `window.Lantern` has `registerTab` (sheet tabs; the three built-in tabs
+  register through it), `registerAction` ("Try it", "Check this" and "Test this" are registered
+  and shown disabled: they need the local helper, planned) and `registerBadge` (badges on blocks
+  and equations computed from the facts of a target id).
+
+### Interaction log
+
+On by default (a red dot in the strip while recording; switch off in settings). Events go to
+IndexedDB in this browser (database `lantern-log`, at most 50,000, oldest dropped). "Export log" saves
+them as JSON lines; nothing leaves the page unless `window.LANTERN_LOG_ENDPOINT` is set, in which
+case batches are POSTed there as JSON arrays. One event:
+
+    {"time": "2026-12-03T10:15:02.120Z", "session": "<session id>", "type": "viewport",
+     "target": "concept:solve", "view": "flow", "route": "concept:solve",
+     "visible": ["file:src/solvers/slepc_eps.cpp", "..."], "centered": "file:src/solvers/slepc_eps.cpp", "lod": 3}
+
+Targets are stable knowledge ids, never DOM ids: `concept:<id>`, `layer:<id>`, `layers`,
+`folder:<path>`, `file:<path>` (`file:<path>:<line>` for a line), `symbol:<qualified name>@<path>`,
+`region:<path>:<a>-<b>`, `eq:<label>`, `edge:<from>><to>`, `top`. Types: `session`, `view` (route change), `switch-view`, `zoom` (a level-of-detail step), `dive` and
+`leave` (zooming into or out of a block), `viewport` (after 300 ms still: visible ids, `centered`,
+`lod`), `code-viewport` (visible line range, centered region, level), `focus_end` (`ms`, `kind`
+centered or hover: when the centered target or a hover of 600 ms or more ends), `click`, `more`,
+`open-in-sheet`, `sheet`, `sheet-tab`, `sheet-dock`, `panel`, `search` (query and result count),
+`search-choice`, `search-none`, `palette`, `drawer`, `minimap`, `toggle`, `code-open`, `code-fold`,
+`code-lines`, `code-level`, `pin`, `stretch`, `equation`, `fit`, `pan`, `escape`, `reset`.
+
 
 `lantern serve` still works and serves the older live page (a zoomable module map next to the
 code). It loads Cytoscape.js, elkjs and CodeMirror from a CDN, so it needs network access; it does
@@ -177,6 +208,16 @@ Lantern's format for the layers above the code. Every key except `concepts` is o
   its exact extent as indexed (`symbols.code_hash`).
 * **Math labels** name equations or sections in the notes; a label with a suffix after a dot
   (`physics.viscoelastic:div_stress.x`) shows the whole equation.
+* **Regions** (`"regions": {"<path>": [{"lines": [a, b], "kind": "function|section|math|check|loop|group|line",
+  "title": "...", "plain": "...", "parent": <index or null>, "math": ["label"], "sha256": "<of lines a..b joined with newlines>"}]}`)
+  are written commentary on line ranges, shown as the code's abstraction cards and margin notes.
+  A range whose sha256 no longer matches is marked stale. Without regions the page builds the
+  sections from the syntax tree.
+* **References.** In any `plain`, `[[name]]` (or `[[name|shown text]]`) links to a concept,
+  layer, folder, file, symbol (`name` or `name@path`) or equation label; a backticked name links
+  when it resolves to exactly one place.
+* **Facts** (`"facts": [{"target": "<stable id>", "kind": "...", "payload": {...}}]`) are shown as
+  badges on the target. Nothing produces them yet.
 
 ## Configuration: lantern.toml
 
@@ -242,6 +283,7 @@ in characters.
 | symbols | stable key (clang USR or SCIP symbol), name, qualified name, display name, kind, parent, file, full extent, name position, defined flag, signature, doc comment, code hash |
 | occurrences | every place a symbol's name appears: file, range, role (definition, declaration, reference), enclosing symbol |
 | relationships | one row per site: calls, uses (non-call references from inside a symbol), inherits, overrides (symbol to symbol), includes (file to file) |
+| statements | one row per statement of each function body (libclang): lines, kind (for, range_for, while, if, else, switch, case, try, catch, return, throw, decl, assign, call, macro, ...), parent statement, parts as JSON; used for the standard-form notes |
 | facts | plugin output |
 | plain_names, explainers, annotations, flowcharts | empty for now; keyed by symbol key plus code hash (or anchor hash) so they survive re-indexing and can be flagged stale |
 

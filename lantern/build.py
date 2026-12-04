@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 from collections import defaultdict
@@ -107,6 +108,13 @@ class Content:
                 warn(f"flow {f.get('from')} -> {f.get('to')}: unknown concept; skipped")
         self.files = data.get("files") or {}
         self.symbols = data.get("symbols") or {}
+        self.regions = data.get("regions") or {}
+        # facts about targets by stable id (content.json "facts": [{target, kind, payload}]); the page
+        # shows them as badges; nothing produces them yet
+        self.facts = defaultdict(list)
+        for x in data.get("facts") or []:
+            if isinstance(x, dict) and x.get("target") and x.get("kind"):
+                self.facts[str(x["target"])].append({"kind": str(x["kind"]), "payload": x.get("payload")})
         self._read_layers(data.get("layers") or [], paths, warn)
 
     def _read_layers(self, raw, paths, warn):
@@ -417,9 +425,10 @@ def wrap(text, width=24):
     return lines or [""]
 
 
-def run_dot(dot, src):
+def run_dot(dot, src, engine=None):
     try:
-        r = subprocess.run([dot, "-Tsvg"], input=src.encode("utf-8"), capture_output=True, timeout=120)
+        r = subprocess.run([dot, "-Tsvg"] + (["-K" + engine] if engine else []), input=src.encode("utf-8"),
+                           capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as e:
         return None, str(e)
     if r.returncode != 0:
@@ -427,7 +436,8 @@ def run_dot(dot, src):
     svg = r.stdout.decode("utf-8")
     svg = svg[svg.find("<svg"):]
     svg = re.sub(r"<!--.*?-->", "", svg, flags=re.S)
-    svg = re.sub(r"<title>[^<]*</title>", "", svg)  # node ids; the tooltips are on the links
+    svg = re.sub(r"<title>[^<]*</title>", "", svg)  # node ids
+    svg = re.sub(r'\sxlink:title="[^"]*"', "", svg)  # the page shows its own cards instead of tooltips
     return re.sub(r">\s+<", "><", svg), None
 
 
@@ -462,6 +472,10 @@ def view_dot(view):
                 attrs.update(fillcolor=n.get("fill", "#eef4ff"), color=n.get("border", "#5b7bb0"), penwidth="1.3")
             if n.get("width"):
                 attrs["width"] = str(n["width"])
+            if n.get("area"):
+                attrs["area"] = f"{n['area']:.3f}"
+            if n.get("nolabel"):
+                lab = '""'
             a = ", ".join(f"{k}={q(v)}" for k, v in attrs.items())
             out.append(f"  {q(n['id'])} [label={lab}, {a}];")
         if g:
@@ -475,8 +489,9 @@ def view_dot(view):
     chain = view.get("chain", [])
     for a, b in zip(chain, chain[1:]):
         out.append(f"  {q(a)} -> {q(b)} [style=invis, weight=20];")
-    for e in view["edges"]:
-        attrs = {"tooltip": e.get("tip", "")}
+    for ei, e in enumerate(view["edges"]):
+        # the id ties the drawn arrow to view["edges"][ei], so the page can explain it
+        attrs = {"tooltip": e.get("tip", ""), "id": f"e{ei}"}
         if e.get("label"):
             attrs["label"] = "\n".join(x for part in e["label"].split("\n") for x in wrap(part, 30))
         if e.get("brk"):
@@ -569,24 +584,34 @@ class Builder:
         self.owner = store.owners()
         self.outline = store.outline
         rels = store.db().execute(
-            "SELECT kind, src_symbol_id, dst_symbol_id, site_file_id FROM relationships "
+            "SELECT kind, src_symbol_id, dst_symbol_id, site_file_id, site_line FROM relationships "
             f"WHERE commit_id=? AND kind IN ({','.join('?' * len(LINK_KINDS))})", (cid, *LINK_KINDS)).fetchall()
         # link counts between files and between outline symbols: (a, b) -> [calls, other]
         self.flinks = defaultdict(lambda: [0, 0])
         self.slinks = defaultdict(lambda: [0, 0])
         self.callers = defaultdict(lambda: defaultdict(int))
         self.callees = defaultdict(lambda: defaultdict(int))
-        for kind, a, b, site in rels:
+        # the symbol pairs behind each file pair ("f", fa, fb) and outline symbol pair ("s", oa, ob):
+        # {(src, dst, 0 for a call or 1 for another reference): count}, and one site of each
+        self.pair_top = defaultdict(lambda: defaultdict(int))
+        self.site = {}
+        self.file_index = {f["id"]: i for i, f in enumerate(self.files)}
+        for kind, a, b, site, line in rels:
             sa, sb = self.sym_by_id.get(a), self.sym_by_id.get(b)
             if not sa or not sb:
                 continue
             i = 0 if kind == "calls" else 1
             fa, fb = site or sa["file_id"], sb["file_id"]
+            key = (a, b, i)
             if fa != fb:
                 self.flinks[(fa, fb)][i] += 1
+                self.pair_top[("f", fa, fb)][key] += 1
             oa, ob = self.owner.get(a), self.owner.get(b)
             if oa and ob and oa != ob:
                 self.slinks[(oa, ob)][i] += 1
+                self.pair_top[("s", oa, ob)][key] += 1
+            if line and (key not in self.site or line < self.site[key][1]):
+                self.site[key] = (fa, line)
             if kind == "calls" and a != b:
                 self.callees[a][b] += 1
                 self.callers[b][a] += 1
@@ -595,6 +620,31 @@ class Builder:
                                        "WHERE commit_id=? AND kind='includes'", (cid,)):
             if a and b and a != b:
                 self.finc[(a, b)] += 1
+
+    def top_links(self, pairs, n=5):
+        """The strongest symbol links behind a set of file or symbol pairs, calls first:
+        [[src symbol id, dst symbol id, count, file index of a site, its line, "c" or "u"]]."""
+        tot = defaultdict(int)
+        for p in pairs or ():
+            for k, c in self.pair_top.get(p, {}).items():
+                tot[k] += c
+        out = []
+        for (a, b, i), c in sorted(tot.items(), key=lambda x: (x[0][2], -x[1], x[0][0], x[0][1]))[:n]:
+            fid, line = self.site.get((a, b, i), (self.sym_by_id[a]["file_id"], self.sym_by_id[a]["start_line"]))
+            out.append([a, b, c, self.file_index.get(fid, -1), line, "u" if i else "c"])
+        return out
+
+    def _fpairs(self, triples):
+        out = []
+        for pa, pb, _ in triples:
+            a, b = self.file_by_path.get(pa), self.file_by_path.get(pb)
+            if a and b:
+                out.append(("f", a["id"], b["id"]))
+        return out
+
+    @staticmethod
+    def _top_files(triples, n=5):
+        return [[a, b, c] for a, b, c in sorted(triples, key=lambda x: (-x[2], x[0], x[1]))[:n]]
 
     def fpath(self, path):
         return self.C.path(self.C.file_concept[path]) + ["file:" + path]
@@ -653,7 +703,7 @@ class Builder:
         nid = {i: "n_" + _safe(i) for i in items}
         edges, stubs = {}, {}
 
-        def add(a_end, b_end, calls, other, flow=None):
+        def add(a_end, b_end, calls, other, flow=None, pair=None):
             pa, pb = self.place(a_end, here), self.place(b_end, here)
             if pa[0] is None or pb[0] is None or (pa[0] == "out" and pb[0] == "out"):
                 return
@@ -667,13 +717,15 @@ class Builder:
                 e = stubs.setdefault(("in", pb[1], pa[1]), {"calls": 0, "other": 0, "flows": []})
             e["calls"] += calls
             e["other"] += other
+            if pair:
+                e.setdefault("pairs", set()).add(pair)
             if flow and flow not in e["flows"]:
                 e["flows"].append(flow)
 
         for (fa, fb), (calls, other) in self.flinks.items():
             pa, pb = self.file_by_id[fa]["path"], self.file_by_id[fb]["path"]
             if pa in C.file_concept and pb in C.file_concept:
-                add(self.fpath(pa), self.fpath(pb), calls, other)
+                add(self.fpath(pa), self.fpath(pb), calls, other, pair=("f", fa, fb))
         for fl in C.flows:
             add(C.path(fl["from"]), C.path(fl["to"]), 0, 0, fl["label"])
         return self._assemble("c/" + cid if cid else "", nodes, nid, edges, stubs, self._title)
@@ -693,7 +745,8 @@ class Builder:
             cnt = _count_text(e["calls"], e["other"])
             label = (flows + (f"\n({n} code links)" if n else "")) if flows else (str(n) if n > 1 else "")
             out_edges.append({"from": nid[a], "to": nid[b], "label": label, "flow": bool(flows), "count": n,
-                              "tip": f"{title_of(a)} to {title_of(b)}: " + (flows + "; " if flows else "") + cnt})
+                              "tip": f"{title_of(a)} to {title_of(b)}: " + (flows + "; " if flows else "") + cnt,
+                              "calls": e["calls"], "other": e["other"], "top": self.top_links(e.get("pairs"))})
             links.append({"from": a, "to": b, "flows": e["flows"], "calls": e["calls"], "other": e["other"]})
         stub_nodes = {}
         for (d, inner, outer), e in sorted(stubs.items()):
@@ -707,7 +760,8 @@ class Builder:
             label = (flows + (f" ({n})" if n else "")) if flows else (str(n) if n > 1 else "")
             ends = (nid[inner], sid) if d == "out" else (sid, nid[inner])
             out_edges.append({"from": ends[0], "to": ends[1], "label": label, "flow": bool(flows), "count": n,
-                              "tip": (flows + "; " if flows else "") + _count_text(e["calls"], e["other"])})
+                              "tip": (flows + "; " if flows else "") + _count_text(e["calls"], e["other"]),
+                              "calls": e["calls"], "other": e["other"], "top": self.top_links(e.get("pairs"))})
             links.append({"stub": d, "inner": inner, "outer": outer, "flows": e["flows"],
                           "calls": e["calls"], "other": e["other"]})
         for s in stub_nodes.values():
@@ -729,6 +783,60 @@ class Builder:
         flows = any(e["flow"] for e in out_edges)
         return {"key": key, "nodes": nodes, "edges": out_edges, "links": links, "rankdir": "TB" if flows else "LR",
                 "codelinks": sum(1 for e in out_edges if e.get("codelink"))}
+
+    # ---- where it lives: the folders
+
+    def dir_views(self):
+        """One view per folder: its subfolders and files as a treemap (Graphviz patchwork), each box
+        sized by lines of code. A chain of folders with one subfolder and no files is one box."""
+        loc = {f["path"]: max(1, f["line_count"] or (f["text"] or "").count("\n") + 1) for f in self.files}
+        for p, t in self.extra.items():
+            loc[p] = max(1, (t or "").count("\n") + 1)
+        sub, files = defaultdict(set), defaultdict(list)
+        for p in loc:
+            parts = p.split("/")
+            files["/".join(parts[:-1])].append(p)
+            for i in range(len(parts) - 1):
+                sub["/".join(parts[:i])].add("/".join(parts[: i + 1]))
+        total = {}
+
+        def size(d):
+            if d not in total:
+                total[d] = sum(loc[p] for p in files[d]) + sum(size(s) for s in sub[d])
+            return total[d]
+
+        def count(d):
+            return len(files[d]) + sum(count(s) for s in sub[d])
+
+        def collapse(d):
+            while len(sub[d]) == 1 and not files[d]:
+                d = next(iter(sub[d]))
+            return d
+
+        views = {}
+        todo = [""]
+        while todo:
+            d = todo.pop()
+            nodes = []
+            for s in sorted(sub[d]):
+                t = collapse(s)
+                todo.append(t)
+                n = count(t)
+                nodes.append({"id": "n_d_" + _safe(t), "label": t[len(d) + 1 if d else 0:] + "/", "nolabel": True,
+                              "sub": f"{n} file{'s' if n != 1 else ''}, {size(t)} lines", "href": "#d/" + t,
+                              "tip": t + "/", "area": size(t), "fill": "#f3f4f6", "border": "#8a94a6", "dir": t})
+            for p in sorted(files[d]):
+                nodes.append({"id": "n_" + _safe("file:" + p), "label": os.path.basename(p), "nolabel": True,
+                              "sub": f"{loc[p]} lines", "href": "#f/" + p, "tip": p, "area": loc[p],
+                              "fill": "#ffffff", "border": "#b08a4a", "path": p})
+            if not nodes:
+                continue
+            tot = sum(n["area"] for n in nodes)
+            for n in nodes:
+                n["area"] = max(n["area"], tot * 0.006)  # every box stays big enough to point at
+            views["d/" + d] = {"key": "d/" + d, "nodes": nodes, "edges": [], "links": [], "engine": "patchwork",
+                               "dir": d, "codelinks": 0}
+        return views
 
     # ---- the structure: layers
 
@@ -790,12 +898,14 @@ class Builder:
         nodes = [self._lnode(l) for l in main] + [self._lnode(l, wide=False) for l in side]
         nid = {l: "n_L_" + _safe(l) for l in C.layer_order}
         agg = defaultdict(lambda: [0, 0, 0])
+        fpairs = defaultdict(list)  # (layer, layer): [(file, file, count)]
         for (pa, pb), v in self.ldeps.items():
             la, lb = C.file_layer[pa], C.file_layer[pb]
             if la != lb:
                 a = agg[(la, lb)]
                 for i in range(3):
                     a[i] += v[i]
+                fpairs[(la, lb)].append((pa, pb, sum(v)))
         ext = defaultdict(lambda: defaultdict(set))  # (layer, ext layer) -> library -> files
         for p, use in self.ext_use.items():
             for elid, libs in use.items():
@@ -807,7 +917,9 @@ class Builder:
             n = inc + calls + other
             brk = not A["side"] and not Bl["side"] and A["order"] > Bl["order"]
             e = {"from": nid[la], "to": nid[lb], "label": f"{n} (layer break)" if brk else str(n), "count": n,
-                 "tip": f"{A['title']} uses {Bl['title']}: " + _dep_text(inc, calls, other)}
+                 "tip": f"{A['title']} uses {Bl['title']}: " + _dep_text(inc, calls, other),
+                 "includes": inc, "calls": calls, "other": other,
+                 "top": self.top_links(self._fpairs(fpairs[(la, lb)])), "fp": self._top_files(fpairs[(la, lb)])}
             if brk:
                 e.update(brk=True, constraint=False)
             elif A["side"] or Bl["side"] or abs(main.index(lb) - main.index(la)) > 1:
@@ -849,19 +961,24 @@ class Builder:
                 n["cluster"] = (os.path.dirname(i[5:]) or ".") + "/"
         nid = {i: "n_" + _safe(i) for i in items}
         inner, stubs = {}, {}
+        fpairs = defaultdict(list)
         for (pa, pb), (inc, calls, other) in self.ldeps.items():
             la, lb = C.file_layer[pa], C.file_layer[pb]
             if la == lid and lb == lid:
-                d = inner.setdefault(("file:" + pa, "file:" + pb), [0, 0, 0])
+                k = ("file:" + pa, "file:" + pb)
+                d = inner.setdefault(k, [0, 0, 0])
             elif la == lid:
-                d = stubs.setdefault(("out", "file:" + pa, lb), [0, 0, 0])
+                k = ("out", "file:" + pa, lb)
+                d = stubs.setdefault(k, [0, 0, 0])
             elif lb == lid:
-                d = stubs.setdefault(("in", "file:" + pb, la), [0, 0, 0])
+                k = ("in", "file:" + pb, la)
+                d = stubs.setdefault(k, [0, 0, 0])
             else:
                 continue
             d[0] += inc
             d[1] += calls
             d[2] += other
+            fpairs[k].append((pa, pb, inc + calls + other))
         for p in L["members"]:
             for elid, libs in self.ext_use.get(p, {}).items():
                 stubs[("out", "file:" + p, elid)] = libs
@@ -869,7 +986,9 @@ class Builder:
         for (a, b), (inc, calls, other) in sorted(inner.items()):
             n = inc + calls + other
             edges.append({"from": nid[a], "to": nid[b], "label": str(n) if n > 1 else "", "count": n,
-                          "tip": f"{self._title(a)} uses {self._title(b)}: " + _dep_text(inc, calls, other)})
+                          "tip": f"{self._title(a)} uses {self._title(b)}: " + _dep_text(inc, calls, other),
+                          "includes": inc, "calls": calls, "other": other,
+                          "top": self.top_links(self._fpairs(fpairs[(a, b)]))})
             links.append({"from": a, "to": b, "flows": [], "includes": inc, "calls": calls, "other": other})
 
         def above(o):
@@ -893,7 +1012,8 @@ class Builder:
                 s["n"] += n
                 e = {"from": nid[item] if d == "out" else sid, "to": sid if d == "out" else nid[item],
                      "label": (f"{n} (layer break)" if brk else (str(n) if n > 1 else "")), "count": n,
-                     "tip": _dep_text(inc, calls, other)}
+                     "tip": _dep_text(inc, calls, other), "includes": inc, "calls": calls, "other": other,
+                     "top": self.top_links(self._fpairs(fpairs[(d, item, o)])), "fp": self._top_files(fpairs[(d, item, o)])}
                 links.append({"stub": d, "inner": item, "outer": "layer:" + o, "flows": [], "includes": inc,
                               "calls": calls, "other": other, "brk": brk})
                 if O["side"] and d == "in":
@@ -995,6 +1115,7 @@ class Builder:
                     e = edges.setdefault((ka, kb), {"calls": 0, "other": 0, "flows": []})
                     e["calls"] += calls
                     e["other"] += other
+                    e.setdefault("pairs", set()).add(("s", a, b))
                 continue
             inner = f"s{a}" if ina else f"s{b}"
             if inner not in nid:
@@ -1012,6 +1133,7 @@ class Builder:
             e = stubs.setdefault(("out" if ina else "in", inner, outer), {"calls": 0, "other": 0, "flows": []})
             e["calls"] += calls
             e["other"] += other
+            e.setdefault("pairs", set()).add(("s", a, b))
         v = self._assemble("f/" + path, nodes, nid, edges, stubs, self._title)
         v["hidden"] = hidden
         return v
@@ -1049,6 +1171,7 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
     B = Builder(st, C, extra)
 
     views = {"": B.concept_view(None)}
+    views.update(B.dir_views())
     for cid in C.concepts:
         views["c/" + cid] = B.concept_view(cid)
     for f in B.files:
@@ -1067,7 +1190,7 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
     if dot:
         log(f"laying out {len(views)} diagrams with {dot}")
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-            res = dict(zip(views, ex.map(lambda v: run_dot(dot, view_dot(v)), views.values())))
+            res = dict(zip(views, ex.map(lambda v: run_dot(dot, view_dot(v), v.get("engine")), views.values())))
         bad = 0
         for k, (svg, err) in res.items():
             views[k]["svg"] = svg
@@ -1141,6 +1264,40 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
                              (st.cid,)):
         occ[r[0]].append([r[1], r[2], r[3], r[4], r[5][0]])
 
+    def regions_of(path, text):
+        """The written regions of one file (content.json "regions"): line ranges with a kind, a title
+        and plain text, nested by "parent"; a range whose sha256 no longer matches is marked stale."""
+        out = []
+        raw = C.regions.get(path) or []
+        lines = (text or "").split("\n")
+        for i, g in enumerate(raw):
+            try:
+                a, b = int(g["lines"][0]), int(g["lines"][1])
+            except (KeyError, TypeError, ValueError, IndexError):
+                warn(f"region {i} of {path} has no valid lines; skipped")
+                out.append(None)
+                continue
+            if not (1 <= a <= b <= len(lines)):
+                warn(f"region {i} of {path}: lines {a}-{b} are outside the file; skipped")
+                out.append(None)
+                continue
+            r = {"a": a, "b": b, "k": g.get("kind") or "section", "t": g.get("title") or "", "p": g.get("plain") or "",
+                 "par": g.get("parent")}
+            if g.get("math"):
+                r["m"] = list(g["math"])
+            if g.get("sha256"):
+                block = "\n".join(lines[a - 1:b])
+                if g["sha256"] not in (sha256_text(block), sha256_text(block + "\n")):
+                    r["stale"] = 1
+            out.append(r)
+        for r in out:
+            if r and r["par"] is not None and not (isinstance(r["par"], int) and 0 <= r["par"] < len(out) and out[r["par"]]):
+                r["par"] = None
+        return [r if r else {"a": 0, "b": -1, "k": "skip", "t": "", "p": "", "par": None} for r in out]
+
+    for p in C.regions:
+        if p not in B.file_by_path and p not in extra:
+            warn(f"regions are given for {p}, which is not on the page")
     files_out = []
     for f in B.files:
         e = C.files.get(f["path"]) or {}
@@ -1148,6 +1305,10 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
                "lang": f["language"] or "",
                "text": f["text"], "occ": occ.get(f["id"], []), "modified": f["modified"],
                "math": list(dict.fromkeys(anchor_by_file.get(f["path"], [])))}
+        if f["path"] in C.regions:
+            rec["regions"] = regions_of(f["path"], f["text"])
+            for r in rec["regions"]:
+                labels.update(r.get("m", []))
         if e.get("plain"):
             rec["plain"] = e["plain"]
             if e.get("sha256") and e["sha256"] != f["sha256"]:
@@ -1158,6 +1319,10 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
         rec = {"path": p, "concept": C.file_concept.get(p), "layer": C.file_layer.get(p),
                "lang": os.path.splitext(p)[1][1:], "text": text,
                "occ": [], "math": anchor_by_file.get(p, []), "unindexed": 1, "plain": e.get("plain", "")}
+        if p in C.regions:
+            rec["regions"] = regions_of(p, text)
+            for r in rec["regions"]:
+                labels.update(r.get("m", []))
         if text is not None and e.get("sha256") and e["sha256"] != sha256_text(text):
             rec["stale"] = 1
         files_out.append(rec)
@@ -1172,6 +1337,33 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
     if missing:
         warn(f"{len(missing)} math labels are not in the notes, e.g. {missing[:3]}")
 
+    # statements of each function body (libclang), for the standard-form notes and the abstraction
+    stmts = defaultdict(dict)
+    nest = {}
+    try:
+        rows = st.db().execute("SELECT file_id, symbol_id, start_line, end_line, kind, parent_idx, parts FROM statements "
+                               "WHERE commit_id=? ORDER BY symbol_id, idx", (st.cid,)).fetchall()
+    except sqlite3.OperationalError:
+        rows = []  # a database indexed before statements were recorded
+    for fid, sid, a, b, kind, par, parts in rows:
+        lst = stmts[fid].setdefault(str(sid), [])
+        lst.append([a, b, kind, par, json.loads(parts or "{}")])
+    for fid, by in stmts.items():
+        for sid, lst in by.items():
+            depth = [0] * len(lst)
+            for i, s in enumerate(lst):
+                if s[3] is not None and 0 <= s[3] < i:
+                    depth[i] = depth[s[3]] + 1
+            nest[int(sid)] = max(depth) + 1 if depth else 0
+    for i, f in enumerate(B.files):
+        if stmts.get(f["id"]):
+            files_out[i]["st"] = stmts[f["id"]]
+    for sid, d in nest.items():
+        if sid in sym_out and d > 1:
+            sym_out[sid]["nest"] = d
+
+    xref, mentions = resolve_refs(C, B, sym_out, files_out, eqs, warn)
+
     m = st.meta()
     data = {
         "project": {"title": C.project.get("title") or m["project"], "plain": C.project.get("plain", ""),
@@ -1182,6 +1374,7 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
         "layers": C.layers, "layer_order": getattr(C, "layer_order", []),
         "layer_breaks": getattr(B, "breaks", []),
         "ext_use": {p: u for p, u in getattr(B, "ext_use", {}).items()},
+        "xref": xref, "mentions": mentions, "facts": dict(C.facts),
     }
     page = render_page(data)
     with open(out_path, "w", encoding="utf-8") as f:
@@ -1190,6 +1383,90 @@ def build(db_path, content_path, out_path, math_dir=None, pdf=None, commit=None,
         f"{len(getattr(B, 'breaks', []))} layer breaks, {len(files_out)} files, "
         f"{len(views)} views, {sum(1 for e in eqs.values() if e.get('img'))} of {len(eqs)} equations rendered")
     return data
+
+
+REF = re.compile(r"\[\[([^\]]+)\]\]|`([^`\n]+)`")
+
+
+def ref_resolver(C, B, sym_out, files_out, eqs):
+    """name -> page link ("#c/id", "#l/id", "#f/path", "#d/folder", "#s/id", "#eq/label") or None. A
+    name resolves to a concept or layer id, a file path, a folder, an equation label, a symbol's
+    qualified name, 'name@path', or a short symbol name that only one documented symbol has."""
+    paths = {f["path"] for f in files_out}
+    dirs = {os.path.dirname(p) for p in paths}
+    for d in list(dirs):
+        while d:
+            d = os.path.dirname(d)
+            dirs.add(d)
+    by_q, by_short = defaultdict(list), defaultdict(list)
+    for sid, s in sym_out.items():
+        by_q[s["q"]].append(sid)
+        if s.get("p") or s.get("o"):
+            by_short[s["q"].split("::")[-1]].append(sid)
+
+    def resolve(name):
+        n = name.strip()
+        if n in C.concepts:
+            return "#c/" + n
+        if n in C.layers:
+            return "#l/" + n
+        if n in paths:
+            return "#f/" + n
+        if n.rstrip("/") in dirs and (n.endswith("/") or "/" in n):
+            return "#d/" + n.rstrip("/")
+        if n in eqs and not eqs[n].get("missing"):
+            return "#eq/" + n
+        if "@" in n:
+            q, p = n.split("@", 1)
+            hit = [i for i in by_q.get(q, []) if files_out[sym_out[i]["f"]]["path"] == p]
+            return f"#s/{hit[0]}" if hit else None
+        q = n.rstrip("()")
+        hit = by_q.get(q, [])
+        defined = [i for i in hit if sym_out[i]["d"]] or hit
+        if len(defined) >= 1 and len({files_out[sym_out[i]["f"]]["path"] for i in defined}) == 1:
+            return f"#s/{defined[0]}"
+        short = by_short.get(q, [])
+        if len(short) == 1:
+            return f"#s/{short[0]}"
+        return None
+    return resolve
+
+
+def resolve_refs(C, B, sym_out, files_out, eqs, warn):
+    """Links for the references in the written text: [[name]] always, `name` when it resolves. Returns
+    {name: link} and, for each target, the places whose text mentions it ("Mentioned in")."""
+    resolve = ref_resolver(C, B, sym_out, files_out, eqs)
+    texts = [("#", C.project.get("plain", ""))]
+    for cid, c in C.concepts.items():
+        texts.append(("#c/" + cid, c["plain"] + " " + c.get("analogy", "")))
+    for fl in C.flows:
+        texts.append(("#c/" + fl["from"], fl["label"]))
+    for lid, l in C.layers.items():
+        texts.append(("#l/" + lid, l["plain"] + " " + l.get("analogy", "")))
+    for i, f in enumerate(files_out):
+        texts.append(("#f/" + f["path"], f.get("plain") or ""))
+        for g in f.get("regions") or []:
+            texts.append(("#f/" + f["path"], (g.get("t") or "") + " " + (g.get("p") or "")))
+    for sid, s in sym_out.items():
+        if s.get("p"):
+            texts.append((f"#s/{sid}", s["p"]))
+    xref, mentions, missing = {}, defaultdict(list), set()
+    for src, t in texts:
+        for m in REF.finditer(t or ""):
+            name = (m.group(1) or m.group(2)).split("|")[0]
+            if name in xref:
+                link = xref[name]
+            else:
+                link = resolve(name)
+                if link:
+                    xref[name] = link
+                elif m.group(1):
+                    missing.add(name)
+            if link and link != src and src not in mentions[link]:
+                mentions[link].append(src)
+    if missing:
+        warn(f"{len(missing)} [[references]] in content.json resolve to nothing and show as text, e.g. {sorted(missing)[:3]}")
+    return xref, dict(mentions)
 
 
 def render_page(data):
