@@ -101,6 +101,24 @@ CREATE TABLE IF NOT EXISTS relationships (
     site_col       INTEGER
 );
 
+-- The statements of each function body (libclang): kind (for, range_for, while, do, if, else,
+-- switch, case, try, catch, block, return, break, continue, decl, call, assign, throw, expr), the
+-- lines it spans, its parent statement (idx within the same function) and its parts as JSON (the
+-- source text of the loop head, condition, returned expression, declared names, callee, ...).
+CREATE TABLE IF NOT EXISTS statements (
+    id          INTEGER PRIMARY KEY,
+    commit_id   INTEGER NOT NULL REFERENCES commits(id) ON DELETE CASCADE,
+    file_id     INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    symbol_id   INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
+    idx         INTEGER NOT NULL,
+    start_line  INTEGER NOT NULL,
+    end_line    INTEGER NOT NULL,
+    kind        TEXT NOT NULL,
+    parent_idx  INTEGER,
+    parts       TEXT
+);
+CREATE INDEX IF NOT EXISTS statements_by_symbol ON statements(commit_id, symbol_id, idx);
+
 -- Project-specific facts from the plugin hook (see lantern/plugins.py).
 CREATE TABLE IF NOT EXISTS facts (
     id          INTEGER PRIMARY KEY,

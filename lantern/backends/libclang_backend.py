@@ -145,6 +145,7 @@ def split_duplicate_definitions(results):
         res["occurrences"] = [[m(o[0]), *o[1:7], m(o[7]) if o[7] else o[7]] for o in res["occurrences"]]
         res["relationships"] = [[r[0], m(r[1]) if r[1] else r[1], m(r[2]) if r[2] else r[2], *r[3:]]
                                 for r in res["relationships"]]
+        res["statements"] = [[p, m(k), v] for p, k, v in res.get("statements", [])]
     return dup
 
 
@@ -168,6 +169,8 @@ def _merge(data, res):
     data.occurrences.update(OccRec(*o) for o in res["occurrences"])
     data.relationships.update(RelRec(*r) for r in res["relationships"])
     data.paths.update(res["paths"])
+    for path, key, stmts in res.get("statements", []):
+        data.statements.setdefault((path, key), stmts)  # an inline function seen by several units: once
 
 
 def _rel(path, root):
@@ -199,7 +202,8 @@ def parse_tu(task):
     w = _Walker(ci, root, wanted)
     w.run(tu)
     return {"symbols": w.symbols, "occurrences": list(w.occs), "relationships": list(w.rels),
-            "paths": list(w.paths), "errors": errors, "seconds": time.time() - t0}
+            "paths": list(w.paths), "errors": errors, "seconds": time.time() - t0,
+            "statements": [[k[0], k[1], v] for k, v in w.stmts.items()]}
 
 
 _KIND_NAMES = {
@@ -217,6 +221,26 @@ _FUNC = {"FUNCTION_DECL", "CXX_METHOD", "CONSTRUCTOR", "DESTRUCTOR", "CONVERSION
          "FUNCTION_TEMPLATE"}
 _REFS = {"TYPE_REF", "TEMPLATE_REF", "NAMESPACE_REF", "MEMBER_REF", "VARIABLE_REF",
          "OVERLOADED_DECL_REF", "DECL_REF_EXPR", "MEMBER_REF_EXPR", "MACRO_INSTANTIATION"}
+_KEYWORD = {"FOR_STMT": "for", "CXX_FOR_RANGE_STMT": "for", "WHILE_STMT": "while", "DO_STMT": "do",
+            "IF_STMT": "if", "SWITCH_STMT": "switch", "CXX_TRY_STMT": "try", "RETURN_STMT": "return"}
+_ASSIGN_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}
+
+
+def _assign_op(text):
+    """True when a binary expression statement is an assignment (a = b), not a comparison."""
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "=" and depth == 0:
+            prev = text[i - 1] if i else ""
+            nxt = text[i + 1] if i + 1 < len(text) else ""
+            return nxt != "=" and prev not in "=!<>"
+    return False
+
+
 _TRANSPARENT = {"TRANSLATION_UNIT", "LINKAGE_SPEC", "UNEXPOSED_DECL"}
 
 
@@ -234,6 +258,7 @@ class _Walker:
         self.relcache = {}
         self.qcache = {}
         self.overridden = _overridden_fn(ci)
+        self.stmts = {}  # (path, function key) -> [[start line, end line, kind, parent index, parts]]
 
     # paths and positions -------------------------------------------------------------------
     def rel(self, f):
@@ -395,11 +420,155 @@ class _Walker:
             start=(s.line, self.col(rel, s.line, s.column)), end=(e.line, self.col(rel, e.line, e.column)),
             name_pos=(line, col), is_definition=defn, parent_key=parent,
             display_name=c.displayname or name, signature=sig, documentation=doc or None))
+        if kname in _FUNC and defn and (rel, usr) not in self.stmts:
+            try:
+                self.function_statements(c, rel, usr)
+            except Exception:  # noqa: BLE001  (a statement the walk does not understand never stops indexing)
+                self.stmts.pop((rel, usr), None)
         if kname in ("CXX_METHOD", "DESTRUCTOR") and self.overridden is not None:
             for o in self.overridden(c):
                 ousr, _ = self.target(o)
                 if ousr:
                     self.rels.add(("overrides", usr, ousr, None, None, None, None, None))
+
+    # statements, for the standard-form notes and the abstraction of function bodies -----------
+    def src(self, rel, start, end):
+        """Source text between two libclang locations of one file (byte columns), on one line."""
+        self.col(rel, 1, 1)  # loads the file
+        lines = self.lines.get(rel) or []
+        sl, sc, el, ec = start.line, start.column, end.line, end.column
+        if not (0 < sl <= len(lines)) or (el, ec) < (sl, sc):
+            return ""
+        if sl == el:
+            raw = lines[sl - 1][sc - 1: ec - 1]
+        else:
+            raw = b"\n".join([lines[sl - 1][sc - 1:]] + lines[sl: el - 1] + ([lines[el - 1][: ec - 1]] if el <= len(lines) else []))
+        return " ".join(raw.decode("utf-8", "replace").split())[:300]
+
+    def function_statements(self, fn, rel, usr):
+        body = None
+        for ch in fn.get_children():
+            if ch.kind.name == "COMPOUND_STMT":
+                body = ch
+        if body is None:
+            return
+        out = self.stmts[(rel, usr)] = []
+        self.block(body, rel, out, None, 0)
+
+    def block(self, c, rel, out, parent, depth):
+        kids = list(c.get_children()) if c.kind.name == "COMPOUND_STMT" else [c]
+        for st in kids:
+            self.stmt(st, rel, out, parent, depth)
+
+    def add_stmt(self, c, rel, out, parent, kind, parts):
+        s, e = c.extent.start, c.extent.end
+        out.append([s.line, e.line, kind, parent, parts])
+        return len(out) - 1
+
+    def stmt(self, c, rel, out, parent, depth):
+        if depth > 10 or len(out) > 4000:
+            return
+        s, e = c.extent.start, c.extent.end
+        if s.file is None or self.rel(s.file) != rel or e.line < s.line:
+            return
+        k = c.kind.name
+        ch = list(c.get_children())
+        # a statement that a macro expands to (REQUIRE(...), PetscCall(...)): one record with the text
+        # as written, nothing inside it
+        word = _KEYWORD.get(k)
+        whole = self.src(rel, s, e)
+        if (word and not whole.startswith(word)) or (k == "DECL_STMT" and any(
+                v.kind.name == "VAR_DECL" and v.spelling not in whole for v in ch)):
+            self.add_stmt(c, rel, out, parent, "macro", {"text": whole})
+            return
+        if k in ("FOR_STMT", "CXX_FOR_RANGE_STMT", "WHILE_STMT"):
+            body = ch[-1] if ch else None
+            head = self.src(rel, s, body.extent.start) if body is not None else self.src(rel, s, e)
+            i = self.add_stmt(c, rel, out, parent, {"FOR_STMT": "for", "CXX_FOR_RANGE_STMT": "range_for",
+                                                    "WHILE_STMT": "while"}[k], {"head": head})
+            if body is not None:
+                self.block(body, rel, out, i, depth + 1)
+        elif k == "DO_STMT":
+            body = ch[0] if ch else None
+            tail = self.src(rel, body.extent.end, e) if body is not None else ""
+            i = self.add_stmt(c, rel, out, parent, "do", {"head": tail})
+            if body is not None:
+                self.block(body, rel, out, i, depth + 1)
+        elif k == "IF_STMT" and len(ch) >= 2:
+            then, els = ch[-1], None
+            if len(ch) >= 3 and "else" in self.src(rel, ch[-2].extent.end, ch[-1].extent.start):
+                then, els = ch[-2], ch[-1]
+            i = self.add_stmt(c, rel, out, parent, "if", {"head": self.src(rel, s, then.extent.start)})
+            self.block(then, rel, out, i, depth + 1)
+            if els is not None:
+                j = self.add_stmt(els, rel, out, i, "else", {"elseif": els.kind.name == "IF_STMT"})
+                self.block(els, rel, out, j, depth + 1)
+        elif k == "SWITCH_STMT" and ch:
+            body = ch[-1]
+            i = self.add_stmt(c, rel, out, parent, "switch", {"head": self.src(rel, s, body.extent.start)})
+            for cs in (body.get_children() if body.kind.name == "COMPOUND_STMT" else []):
+                if cs.kind.name in ("CASE_STMT", "DEFAULT_STMT"):
+                    sub = list(cs.get_children())
+                    j = self.add_stmt(cs, rel, out, i, "case",
+                                      {"head": self.src(rel, cs.extent.start, sub[-1].extent.start) if sub else ""})
+                    if sub:
+                        self.block(sub[-1], rel, out, j, depth + 2)
+                else:
+                    self.stmt(cs, rel, out, i, depth + 1)
+        elif k == "CXX_TRY_STMT":
+            i = self.add_stmt(c, rel, out, parent, "try", {})
+            for x in ch:
+                if x.kind.name == "COMPOUND_STMT":
+                    self.block(x, rel, out, i, depth + 1)
+                elif x.kind.name == "CXX_CATCH_STMT":
+                    xs = list(x.get_children())
+                    what = next((v.type.spelling for v in xs if v.kind.name == "VAR_DECL"), "...")
+                    j = self.add_stmt(x, rel, out, i, "catch", {"what": what})
+                    if xs:
+                        self.block(xs[-1], rel, out, j, depth + 2)
+        elif k == "COMPOUND_STMT":
+            i = self.add_stmt(c, rel, out, parent, "block", {})
+            self.block(c, rel, out, i, depth + 1)
+        elif k == "RETURN_STMT":
+            t = self.src(rel, s, e)
+            self.add_stmt(c, rel, out, parent, "return", {"expr": t[6:].strip().rstrip(";").strip()})
+        elif k in ("BREAK_STMT", "CONTINUE_STMT"):
+            self.add_stmt(c, rel, out, parent, k[:-5].lower(), {})
+        elif k == "DECL_STMT":
+            vs = []
+            for v in ch:
+                if v.kind.name == "VAR_DECL":
+                    t = self.src(rel, v.extent.start, v.extent.end)
+                    init = t.split("=", 1)[1].strip() if "=" in t else ""
+                    if not init and "{" in t:
+                        init = t[t.index("{"):]
+                    vs.append([v.spelling, v.type.spelling, init[:160]])
+            if vs:
+                self.add_stmt(c, rel, out, parent, "decl", {"vars": vs})
+        elif k == "NULL_STMT":
+            return
+        else:
+            # an expression used as a statement: a call, an assignment, a throw, ...
+            t = self.src(rel, s, e)
+            x = c
+            while x.kind.name in ("UNEXPOSED_EXPR", "PAREN_EXPR", "EXPR_WITH_CLEANUPS") and list(x.get_children()):
+                x = list(x.get_children())[0]
+            parts = {"text": t}
+            kind = "expr"
+            if x.kind.name == "CXX_THROW_EXPR" or t.startswith("throw"):
+                kind = "throw"
+            elif (x.kind.name == "CALL_EXPR" and x.spelling.startswith("operator")
+                  and x.spelling[8:] in _ASSIGN_OPS) or x.kind.name == "COMPOUND_ASSIGNMENT_OPERATOR" or (
+                    x.kind.name == "BINARY_OPERATOR" and _assign_op(t)):
+                kind = "assign"
+            elif x.kind.name == "CALL_EXPR" and x.spelling.startswith("operator"):
+                kind = "expr"
+            elif x.kind.name == "CALL_EXPR" and x.spelling and x.spelling not in t:
+                kind = "macro"
+            elif x.kind.name == "CALL_EXPR":
+                kind = "call"
+                parts["callee"] = x.spelling
+            self.add_stmt(c, rel, out, parent, kind, parts)
 
     def reference(self, c, rel, scope):
         usr, ref = self.target(c.referenced)

@@ -56,6 +56,9 @@ class IndexData:
     relationships: set = field(default_factory=set)
     paths: set = field(default_factory=set)  # files the backend saw
     warnings: list = field(default_factory=list)
+    # (path, function key): [[start line, end line, kind, parent index or None, parts dict]], the
+    # statements of each function body in source order (libclang only)
+    statements: dict = field(default_factory=dict)
 
     def add_symbol(self, rec: SymbolRec):
         """Keep one record per key: a definition beats a declaration; otherwise the first seen."""

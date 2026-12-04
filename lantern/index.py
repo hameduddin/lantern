@@ -2,6 +2,7 @@
 
 import datetime
 import hashlib
+import json
 import os
 import sqlite3
 import subprocess
@@ -195,8 +196,17 @@ def load(db, commit_id, repo, cfg, plugin, files, blobs, data):
     db.executemany("INSERT INTO relationships (commit_id, kind, src_symbol_id, dst_symbol_id, "
                    "src_file_id, dst_file_id, site_file_id, site_line, site_col) "
                    "VALUES (?,?,?,?,?,?,?,?,?)", rels)
+    st = []
+    for (path, key), items in getattr(data, "statements", {}).items():
+        sid = sym_ids.get(key)
+        if sid is None or path not in file_ids:
+            continue
+        for i, (a, b, kind, parent, parts) in enumerate(items):
+            st.append((commit_id, file_ids[path], sid, i, a, b, kind, parent, json.dumps(parts, separators=(",", ":"))))
+    db.executemany("INSERT INTO statements (commit_id, file_id, symbol_id, idx, start_line, end_line, kind, "
+                   "parent_idx, parts) VALUES (?,?,?,?,?,?,?,?,?)", st)
     return {"files": len(file_ids), "modules": len(module_ids), "symbols": len(sym_ids),
-            "occurrences": len(occ), "relationships": len(rels)}
+            "occurrences": len(occ), "relationships": len(rels), "statements": len(st)}
 
 
 def _slice(lines, start, end):
