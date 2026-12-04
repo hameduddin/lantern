@@ -11,8 +11,8 @@ that skeleton, as it was for vesuvius. Read Lantern's README.md (formats, comman
 this.
 
 Order of work (owner, 2026-12-03): finish Lantern's page first; then build `lantern prepare`;
-then run these instructions end to end on a few public repositories to see what happens, before
-Sofia Flow.
+then run these instructions end to end on a few small public repositories (a few thousand to
+about 20,000 lines, well documented; small to keep the cost low), before Sofia Flow.
 
 ## 0. Assumption for this version
 
