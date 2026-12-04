@@ -104,13 +104,17 @@ def split_commas(s):
     return [x for x in out if x]
 
 
+def _code_open():
+    return "\\" + MATH["code_macro"] + "{"
+
+
 def code_items(cell):
     r"""The code items of a Code cell, in order: [{"code", "role", "identifier"}]. role: primary; related
     (inside parentheses, such as a type or an option field); part (after '=' or a product, such as the
     operands of h = fd_rel * re). identifier is None when the item names no identifier (\dots, "u")."""
     items, pos, depth, after_eq = [], 0, 0, False
     while True:
-        k = cell.find("\\code{", pos)
+        k = cell.find(_code_open(), pos)
         text = cell[pos:k if k >= 0 else len(cell)]
         for c in text:
             depth += (c == "(") - (c == ")")
@@ -121,7 +125,7 @@ def code_items(cell):
             after_eq = True
         if k < 0:
             break
-        body, pos = _group(cell, k + 5)
+        body, pos = _group(cell, k + len(_code_open()) - 1)
         if body is None:
             break
         code = unescape_tex(body).strip()
@@ -135,12 +139,12 @@ def plain_cell(cell):
     r"""A Type cell as plain text: \code{x} becomes x; math stays between dollar signs."""
     out, pos = [], 0
     while True:
-        k = cell.find("\\code{", pos)
+        k = cell.find(_code_open(), pos)
         if k < 0:
             out.append(cell[pos:])
             break
         out.append(cell[pos:k])
-        body, pos = _group(cell, k + 5)
+        body, pos = _group(cell, k + len(_code_open()) - 1)
         out.append(unescape_tex(body or ""))
     return re.sub(r"\s+", " ", unescape_tex("".join(out))).strip()
 
@@ -170,13 +174,15 @@ def _found(identifier, text, path, paths, text_of):
 
 
 def resolve_path(sec, paths):
-    r"""The indexed file a \filesec path names: exact, else the path that ends with it (src/ first)."""
+    r"""The indexed file a file-section path names: exact, else the path that ends with it; ties go to the
+    first of [math] prefer_paths that matches, then the shortest path."""
     if sec in paths:
         return sec, None
     cands = sorted(p for p in paths if p.endswith("/" + sec))
     if not cands:
         return sec, "not an indexed file"
-    cands.sort(key=lambda p: (not p.startswith("src/"), not p.startswith("include/"), p))
+    pref = list(MATH.get("prefer_paths") or [])
+    cands.sort(key=lambda p: (next((i for i, q in enumerate(pref) if p.startswith(q)), len(pref)), len(p), p))
     return cands[0], (f"ambiguous, took {cands[0]} of {len(cands)}" if len(cands) > 1 else None)
 
 
@@ -187,12 +193,13 @@ def parse_codemaps(math_dir, paths, text_of):
     rows, problems = [], []
     seq = 0
     for name in sorted(os.listdir(math_dir)):
-        if not name.endswith(".tex") or name == "macros.tex":
+        if not name.endswith(".tex") or name in MATH["skip_files"]:
             continue
         with open(os.path.join(math_dir, name), encoding="utf-8") as f:
             s = _strip_comments(f.read())
-        events = sorted([(m.start(), "sec", m) for m in re.finditer(r"\\filesec\{", s)] +
-                        [(m.start(), "map", m) for m in re.finditer(r"\\codemap\{", s)], key=lambda e: e[0])
+        fm, mm = re.escape(MATH["file_macro"]), re.escape(MATH["map_macro"])
+        events = sorted([(m.start(), "sec", m) for m in re.finditer(r"\\" + fm + r"\{", s)] +
+                        [(m.start(), "map", m) for m in re.finditer(r"\\" + mm + r"\{", s)], key=lambda e: e[0])
         sec = label = None
         for at, kind, m in events:
             if kind == "sec":
@@ -204,7 +211,7 @@ def parse_codemaps(math_dir, paths, text_of):
             if body is None:
                 problems.append((name, sec, label, "codemap", "braces do not close"))
                 continue
-            path, why = resolve_path(sec, paths) if sec else (None, "codemap before any \\filesec")
+            path, why = resolve_path(sec, paths) if sec else (None, "code map before any file section")
             if why:
                 problems.append((name, sec, label, "file", why))
             text = text_of(path) if path else None
@@ -401,9 +408,17 @@ def check_glossary(g, labels=None, names=None):
 MIN_RUN = 2  # shortest run of blank or comment-only lines that is recorded
 INCLUDE_CPP = re.compile(r"^\s*#\s*include\b")
 INCLUDE_PY = re.compile(r"^(?:import\s|from\s+\S+\s+import\b)")
-CHECK_CALL = re.compile(
-    r"^(?:[\w:<>]+\s+)?(?:ierr\s*=\s*)?(?:[A-Za-z_]\w*::)*"
-    r"(?:check|PetscCall\w*|PetscCheck\w*|PetscAssert\w*|CHKERR\w*|SETERR\w*|CHECK_\w+|[A-Z][A-Z0-9]*_CHECK\w*)\s*\(")
+# Error-check and logging calls: generic forms plus those of well-known libraries (defaults); a project adds
+# its own under [conventions] check_calls and log_calls in lantern.toml (see configure).
+CHECK_NAMES = [r"check", r"CHECK_\w+", r"[A-Z][A-Z0-9]*_CHECK\w*", r"PetscCall\w*", r"PetscCheck\w*",
+               r"PetscAssert\w*", r"CHKERR\w*", r"SETERR\w*"]
+
+
+def _check_call(names):
+    return re.compile(r"^(?:[\w:<>]+\s+)?(?:ierr\s*=\s*)?(?:[A-Za-z_]\w*::)*(?:" + "|".join(names) + r")\s*\(")
+
+
+CHECK_CALL = _check_call(CHECK_NAMES)
 CHECK_ASSIGN = re.compile(r"^(?:PetscErrorCode\s+)?ierr\s*=")
 CHECK_IF = re.compile(
     r"^if\s*\(\s*!?\s*(?:ierr|info|err|errc|rc|ret|retval|status|stat|error|herr)\s*"
@@ -413,6 +428,24 @@ LOG_CPP = re.compile(
     r"^(?:std::)?(?:fprintf\s*\(\s*(?:stderr|stdout)\b|printf\s*\(|puts\s*\(|fputs\s*\(.*\b(?:stderr|stdout)\b|"
     r"fflush\s*\(\s*(?:stderr|stdout)\s*\)|(?:cerr|cout|clog)\s*<<)|"
     r"^(?:PetscCall\w*\s*\(\s*)?Petsc(?:F|Synchronized)*Printf\w*\s*\(|^Kokkos::printf\s*\(|^warn\w*\s*\(")
+LOG_CPP_DEFAULT = LOG_CPP
+
+# The LaTeX conventions of the math notes (defaults; [math] in lantern.toml overrides): a file section
+# \filesec{path}{label}, a code map \codemap{rows}, code inside cells \code{name}; files that only define
+# macros are skipped; prefer_paths breaks ties when a section's path matches several indexed files.
+MATH = {"file_macro": "filesec", "map_macro": "codemap", "code_macro": "code", "skip_files": ["macros.tex"],
+        "prefer_paths": [], "macros_file": "macros.tex", "anchors_file": "anchors.tsv"}
+MATH_DEFAULT = dict(MATH)
+
+
+def configure(cfg):
+    """Apply a project's [conventions] and [math] (lantern.config.Config) to the readers of this module."""
+    global CHECK_CALL, LOG_CPP
+    CHECK_CALL = _check_call(CHECK_NAMES + list(cfg.check_calls))
+    LOG_CPP = re.compile(LOG_CPP_DEFAULT.pattern + "".join("|^(?:" + p + r")\s*\(" for p in cfg.log_calls))
+    MATH.clear()
+    MATH.update(MATH_DEFAULT)
+    MATH.update(cfg.math)
 LOG_PY = re.compile(
     r"^(?:print\s*\(.*\bfile\s*=\s*sys\.std(?:err|out)|sys\.std(?:err|out)\.(?:write|flush)\s*\(|"
     r"logging\.\w+\s*\(|log(?:ger)?\.(?:debug|info|warning|error|critical)\s*\()")

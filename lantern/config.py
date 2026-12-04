@@ -48,6 +48,12 @@ class Config:
     module_depth: int = 2  # fallback: module = first N directories of the path
     plugin: str = ""  # python module path or file implementing the hook
     plugin_options: dict = field(default_factory=dict)
+    # [conventions]: names Lantern cannot know in general; each extends the built-in defaults
+    libraries: dict = field(default_factory=dict)  # display name -> regex on an <include> path
+    check_calls: list = field(default_factory=list)  # regex alternatives for error-check calls (boilerplate)
+    log_calls: list = field(default_factory=list)  # regex alternatives for logging calls (boilerplate)
+    # [math]: the LaTeX conventions of the project's math notes
+    math: dict = field(default_factory=dict)  # file_macro, map_macro, code_macro, skip_files, prefer_paths
     source: str = ""  # file the config came from
 
     def extensions(self):
@@ -91,6 +97,15 @@ class Config:
         return json.dumps(d, indent=1, sort_keys=True)
 
 
+def config_near(path):
+    """The configuration for a knowledge directory or a repository: <path>/lantern.toml, else
+    <path>/docs/lantern/lantern.toml, else the defaults."""
+    for p in (os.path.join(path, "lantern.toml"), os.path.join(path, "docs", "lantern", "lantern.toml")):
+        if os.path.exists(p):
+            return load_config(path, p)
+    return Config()
+
+
 def load_config(repo, config_path=None, compdb=None):
     cfg = Config(name=os.path.basename(os.path.abspath(repo)))
     path = config_path or next((p for p in (os.path.join(repo, "lantern.toml"),
@@ -109,7 +124,7 @@ def load_config(repo, config_path=None, compdb=None):
 
 
 def apply(cfg, data):
-    known = {"project", "index", "paths", "modules", "plugin"}
+    known = {"project", "index", "paths", "modules", "plugin", "conventions", "math"}
     unknown = set(data) - known
     if unknown:
         raise SystemExit(f"lantern.toml: unknown sections {sorted(unknown)}")
@@ -134,6 +149,11 @@ def apply(cfg, data):
         cfg.module_depth = mods.get("depth", cfg.module_depth)
         mods = mods.get("group", [])
     cfg.modules = [Module(m["name"], list(m["paths"])) for m in mods]
+    conv = data.get("conventions", {})
+    cfg.libraries = dict(conv.get("libraries", {}))
+    cfg.check_calls = list(conv.get("check_calls", []))
+    cfg.log_calls = list(conv.get("log_calls", []))
+    cfg.math = dict(data.get("math", {}))
     plug = data.get("plugin", {})
     cfg.plugin = plug.get("module", "")
     cfg.plugin_options = {k: v for k, v in plug.items() if k != "module"}

@@ -201,7 +201,10 @@ def read_anchors(path):
 
 ENV = re.compile(r"\\begin\{(equation|align|gather|multline|eqnarray|flalign|alignat)(\*?)\}(.*?)\\end\{\1\2\}", re.S)
 SECTION = re.compile(r"\\(?:sub)*section\*?\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}\s*\\label\{([^}]+)\}")
-FILESEC = re.compile(r"\\filesec\{((?:[^{}]|\{[^{}]*\})*)\}\{([^}]+)\}")
+def _filesec():
+    """The file-section macro of the math notes ([math] file_macro in lantern.toml; default filesec)."""
+    from lantern import readability as R
+    return re.compile(r"\\" + re.escape(R.MATH["file_macro"]) + r"\{((?:[^{}]|\{[^{}]*\})*)\}\{([^}]+)\}")
 
 
 def _plain_title(t):
@@ -217,12 +220,13 @@ def read_tex(math_dir):
     if not math_dir or not os.path.isdir(math_dir):
         return out
     for name in sorted(os.listdir(math_dir)):
-        if not name.endswith(".tex") or name == "macros.tex":
+        from lantern import readability as R
+        if not name.endswith(".tex") or name in R.MATH["skip_files"]:
             continue
         with open(os.path.join(math_dir, name), encoding="utf-8", errors="replace") as f:
             tex = _strip_comments(f.read())
         heads = []
-        for m in list(SECTION.finditer(tex)) + list(FILESEC.finditer(tex)):
+        for m in list(SECTION.finditer(tex)) + list(_filesec().finditer(tex)):
             title = _plain_title(m.group(1))
             heads.append((m.start(), title))
             out.setdefault(m.group(2), {"kind": "section", "title": title, "tex": name})

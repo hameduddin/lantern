@@ -30,6 +30,7 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
+from lantern.config import config_near
 
 VERSION = "1"
 GEN = "lantern fill-regions"
@@ -205,6 +206,32 @@ def unit_of(ctx, i, notes_by_q):
     return (("decl",), "decl", None)
 
 
+def project_namespace(con, cid):
+    """'ns::' when one top-level namespace holds at least half of the project's named symbols (titles of
+    generated notes drop it, as every reader of the project knows it); else ''."""
+    tops = [r[0] for r in con.execute(
+        "SELECT DISTINCT qualified_name FROM symbols WHERE commit_id=? AND kind='namespace' "
+        "AND qualified_name NOT LIKE '%::%'", (cid,))]
+    total = con.execute("SELECT COUNT(*) FROM symbols WHERE commit_id=? AND kind!='namespace'", (cid,)).fetchone()[0]
+    best, n = "", 0
+    for ns in tops:
+        c = con.execute("SELECT COUNT(*) FROM symbols WHERE commit_id=? AND kind!='namespace' AND qualified_name LIKE ?",
+                        (cid, ns + "::%")).fetchone()[0]
+        if c > n:
+            best, n = ns, c
+    return best + "::" if total and n * 2 >= total else ""
+
+
+def project_header_test(paths):
+    """A test for <include> paths that name one of the project's own files (by path suffix)."""
+    suffixes = set()
+    for p in paths:
+        parts = p.split("/")
+        for i in range(len(parts)):
+            suffixes.add("/".join(parts[i:]))
+    return lambda h: h in suffixes and h not in C_HEADERS
+
+
 def runs_for(ctx, unc, cov):
     """Group uncovered lines into runs: consecutive (blank lines allowed) with the same unit, no covered line between."""
     runs = []
@@ -287,6 +314,8 @@ def standard_function_note(sym):
 
 C_HEADERS = {"math.h", "stdio.h", "stdlib.h", "string.h", "stdint.h", "stddef.h", "assert.h", "errno.h", "limits.h",
              "float.h", "time.h", "ctype.h", "signal.h", "stdarg.h", "complex.h", "inttypes.h", "unistd.h"}
+# Well-known libraries named by their include paths (defaults; a project adds its own under
+# [conventions] libraries in lantern.toml). Any other <include> is named by its first path part.
 LIBS = [(r"^(petsc|slepc)", "PETSc/SLEPc"), (r"^mpi", "MPI"), (r"^Kokkos", "Kokkos"),
         (r"^(unsupported/)?Eigen/", "Eigen"), (r"^(lapacke|lapack|cblas)", "LAPACK"), (r"^(hdf5|H5)", "HDF5"),
         (r"^catch2/|^catch\.hpp", "the Catch2 test framework"), (r"^omp\.h", "OpenMP"),
@@ -320,12 +349,13 @@ def preamble_note(ctx, a, b):
                 else:
                     project += 1
                 continue
-            lib = next((n for pat, n in LIBS if re.match(pat, h)), None)
+            if ctx.is_project_header(h):
+                project += 1
+                continue
+            lib = next((n for pat, n in ctx.libs if re.match(pat, h)), None)
             if lib:
                 if lib not in libs:
                     libs.append(lib)
-            elif h.startswith("cs/"):
-                project += 1
             elif h in C_HEADERS:
                 cstd += 1
             elif "." not in h and "/" not in h:
@@ -414,7 +444,8 @@ def describe(ctx, r, notes, first_of_type):
     if typ == "func":
         note = notes.get(sym["q"])
         title = sym["q"].replace("(anonymous)::", "")
-        title = title[4:] if title.startswith("cs::") else title
+        if ctx.ns_prefix and title.startswith(ctx.ns_prefix):
+            title = title[len(ctx.ns_prefix):]
         plain = note or standard_function_note(sym)
         if r.get("part"):
             plain = "Part of " + sym["name"] + ": " + plain
@@ -641,6 +672,11 @@ def run(knowledge, index, repo, write=True, date=None, log=print):
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     paths = [r[0] for r in con.execute("SELECT path FROM files WHERE commit_id=? AND language='cpp' ORDER BY path", (cid,))]
+    cfg = config_near(repo)
+    libs = [(pat, name) for name, pat in cfg.libraries.items()] + LIBS
+    ns_prefix = project_namespace(con, cid)
+    all_paths = [r[0] for r in con.execute("SELECT path FROM files WHERE commit_id=?", (cid,))]
+    is_project_header = project_header_test(all_paths)
     parts = K.read_dir(knowledge)
     before_total = after_total = added = nfiles = 0
     kinds = {}
@@ -661,6 +697,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print):
         unc, cov = uncovered(lines, regs)
         before_total += len(unc)
         ctx = FileCtx(con, cid, path, lines)
+        ctx.libs, ctx.ns_prefix, ctx.is_project_header = libs, ns_prefix, is_project_header
         notes = {}
         for key, e in (doc.get("symbols") or {}).items():
             if e.get("plain"):

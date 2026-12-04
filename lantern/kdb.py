@@ -15,6 +15,7 @@ from collections import defaultdict
 
 from lantern import knowledge as K
 from lantern import readability as R
+from lantern.config import config_near
 
 SCHEMA = os.path.join(os.path.dirname(__file__), "knowledge_schema.sql")
 FUNCTION_KINDS = ("function", "method", "constructor", "destructor")
@@ -58,6 +59,7 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
 
     if os.path.abspath(index_path) == os.path.abspath(out_path):
         raise SystemExit("--out must differ from --index")
+    R.configure(config_near(knowledge_dir))  # the project's [conventions] and [math], else the defaults
     tmp = out_path + ".tmp"
     if os.path.exists(tmp):
         os.remove(tmp)
@@ -190,10 +192,10 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
                 aux.update(B.read_aux(os.path.join(math_dir, n)))
         db.executemany("INSERT INTO math_aux VALUES (?,?,?,?)",
                        [(lab, a["number"], a["page"], a["dest"]) for lab, a in aux.items()])
-        anchors = B.read_anchors(os.path.join(math_dir, "anchors.tsv"))
+        anchors = B.read_anchors(os.path.join(math_dir, R.MATH["anchors_file"]))
         db.executemany("INSERT INTO math_anchors VALUES (?,?,?,?,?)",
                        [(i, a["label"], _j(a["symbols"]), a["file"], a["note"]) for i, a in enumerate(anchors)])
-        mp = os.path.join(math_dir, "macros.tex")
+        mp = os.path.join(math_dir, R.MATH["macros_file"])
         if os.path.exists(mp):
             with open(mp, encoding="utf-8") as f:
                 meta["math_macros"] = f.read()

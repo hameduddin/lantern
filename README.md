@@ -381,6 +381,25 @@ Read from `--config`, else `<repo>/lantern.toml`, else `<repo>/docs/lantern/lant
     module = "tools/lantern_plugin.py"      # file relative to the repo, or a dotted module name
     any_key = "value"                       # handed to the plugin as ctx.options
 
+    [conventions]                           # project names Lantern cannot know; each extends the defaults
+    libraries = { "Boost" = "^boost/" }     # display name -> regex on an <include> path
+    check_calls = ["MY_CHECK\\w*"]          # error-check calls folded as boilerplate (regex alternatives)
+    log_calls = ["my_log\\w*"]              # logging calls folded as boilerplate
+
+    [math]                                  # the LaTeX conventions of the math notes (defaults shown)
+    file_macro = "filesec"                  # \filesec{path}{label} starts the notes of one source file
+    map_macro = "codemap"                   # \codemap{rows} maps symbols of that file to the notes
+    code_macro = "code"                     # \code{name} marks code inside a cell
+    macros_file = "macros.tex"              # macro definitions, shown with the math
+    anchors_file = "anchors.tsv"            # label, symbols, file, note per line
+    skip_files = ["macros.tex"]             # .tex files that hold no notes
+    prefer_paths = []                       # when a file section's path matches several files, these first
+
+Nothing about a particular project is built into Lantern. Defaults cover common forms (well-known
+libraries such as MPI or PETSc, generic check and log calls); a namespace that holds at least half of
+the project's symbols is found from the index and left out of generated titles; an `<include>` that
+names one of the project's files counts as the project's own.
+
 Globs: `*` stays inside one directory, `**` crosses directories, a pattern without `/` matches
 the file name anywhere. Files come from `git ls-files` (tracked plus untracked, not ignored).
 
