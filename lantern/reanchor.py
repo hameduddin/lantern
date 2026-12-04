@@ -28,9 +28,8 @@ import subprocess
 from collections import defaultdict
 
 from lantern import knowledge as K
-from lantern.citations import (CITE_ORDER, CITE_TEXT, case_of_key, cite_check, cite_order, cite_own, cite_places,
-                               cite_status,
-                               cite_positions, cite_record, cite_suggest, cite_text_sha, index_case_rows, text_lines)
+from lantern.citations import (CITE_FILE, CITE_OWN, CITE_TEXT, case_of_key, cite_check, cite_owner, cite_places,
+                               cite_positions, cite_record, cite_status, cite_text_sha, index_case_rows, read_cited)
 
 
 def _h(s):
@@ -354,21 +353,14 @@ def check_citations(parts, repo, rep):
     rep["citations_reported"] = []
     files, is_file = {}, tracked(repo)
 
-    def lines(p):
-        if p not in files:
-            try:
-                with open(os.path.join(repo, p), "rb") as f:
-                    files[p] = text_lines(f.read())
-            except OSError:
-                files[p] = None
-        return files[p]
-
     for rel in sorted(parts):
         for target, item in _texted(parts[rel], rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
-            suggest = cite_suggest(item, inputs)
-            for i, (_, m, p, a, b, key) in enumerate(cite_positions(item, is_file)):
-                state, _, why = cite_check(lines(p), p, a, b, inputs, i, key, suggest)
+            for _, m, p, a, b, key in cite_positions(item, is_file):
+                if p not in files:
+                    files[p] = read_cited(repo, p)
+                ls, sha = files[p]
+                state, _, why = cite_check(ls, p, a, b, inputs, key, *cite_owner(item, inputs, key, p, sha))
                 if state != "ok":
                     rep["citations_reported"].append((target, m.group(1), why))
     return rep
@@ -480,46 +472,38 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
     # citation no longer in the text is dropped; a file:<path> record of an item that is not that file's own
     # note goes once all its citations of that file have their records (only when it cites that file). A
     # record that exists but no longer matches its lines is kept and logged, never re-recorded silently. A
-    # record is the citation's own only while cite-order says so (citations.cite_own); one at a range a
-    # citation was moved to is logged and left for the agent to check and delete.
+    # record is taken as its citation's own only as citations.cite_owner says; one that is not is logged and
+    # left for the agent to check and delete.
     files, nrec, is_file = {}, 0, tracked(repo)
 
     def cur(p):
         if p not in files:
-            try:
-                with open(os.path.join(repo, p), "rb") as f:
-                    raw = f.read()
-                files[p] = (text_lines(raw), hashlib.sha256(raw).hexdigest())
-            except OSError:
-                files[p] = (None, None)
+            files[p] = read_cited(repo, p)
         return files[p]
     for rel, doc in sorted(parts.items()):
         for target, item in _texted(doc, rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
-            keys, held, cited, all_ok = set(), set(), set(), True
-            suggest = cite_suggest(item, inputs)
-            order, new_order, fresh = cite_order(inputs), [], set()
-            for i, (_, _, p, a, b, key) in enumerate(cite_positions(item, is_file)):
+            keys, held, cited, bad, own_keys, fresh = set(), set(), set(), set(), set(), set()
+            for _, _, p, a, b, key in cite_positions(item, is_file):
                 keys.add(key)
                 cited.add(p)
                 ls, sha = cur(p)
-                new_order.append(None)
-                if key in inputs and not (key in fresh or cite_own(order, i, key)):
-                    all_ok = False
-                    _, _, why = cite_check(ls, p, a, b, inputs, i, key, suggest)
-                    log(f"{target}: [[{p}:{a}-{b}]]: {why}")
-                    continue
                 if key in inputs:
-                    new_order[i] = key
+                    own, suggest = (True, False) if key in fresh else cite_owner(item, inputs, key, p, sha)
+                    if not own:
+                        bad.add(p)
+                        log(f"{target}: [[{p}:{a}-{b}]]: {cite_check(ls, p, a, b, inputs, key, own, suggest)[2]}")
+                        continue
+                    own_keys.add(key)
                     state, _, why = cite_status(ls, p, a, b, inputs[key], suggest)
                     if state != "ok":
-                        all_ok = False
+                        bad.add(p)
                         log(f"{target}: [[{p}:{a}-{b}]]: its record does not match the current lines: {why}")
                     continue
                 old = inputs.get("file:" + p)
                 if old and sha and old != sha:
                     held.add(p)
-                    all_ok = False
+                    bad.add(p)
                     log(f"{target}: [[{p}:{a}-{b}]]: not recorded: {p} changed since this was written (its "
                         f"file:{p} record): check the citation, then remove the file:{p} record and run stamp")
                     continue
@@ -527,36 +511,35 @@ def stamp(knowledge_dir, repo, index, write=True, log=print):
                 if rec is None:
                     log(f"{target}: [[{p}:{a}-{b}]] is not in the repository's {p}: no record")
                     held.add(p)
-                    all_ok = False
+                    bad.add(p)
                     continue
                 item.setdefault(K.PROV, {}).setdefault("inputs", {})[key] = rec
                 inputs = item[K.PROV]["inputs"]
                 fresh.add(key)
-                new_order[i] = key
+                own_keys.add(key)
                 others = cite_places(ls, a, b)
-                all_ok = all_ok and not others
+                if others:
+                    bad.add(p)
                 log(f"{target}: recorded the text of {p}:{a}-{b}" + (
                     f"; ambiguous: the lines with their neighbours also occur at "
                     + ", ".join(f"{p}:{j}" for j in others[:5]) + ": check and reanchor will report it; cite a "
                     "range that occurs once" if others else ""))
                 nrec, changed[rel] = nrec + 1, doc
-            # which record is each citation's own, for the next check (citations.cite_own)
-            if keys and inputs.get(CITE_ORDER) != json.dumps(new_order):
-                item.setdefault(K.PROV, {}).setdefault("inputs", {})[CITE_ORDER] = json.dumps(new_order)
-                inputs = item[K.PROV]["inputs"]
-                changed[rel] = doc
-            elif not keys and CITE_ORDER in inputs:
-                del inputs[CITE_ORDER]
-                changed[rel] = doc
-            # the item's text when every citation is ok: from then on a record at a range is the citation's
-            # own as long as the text is unchanged (citations.cite_suggest)
-            if keys and all_ok and inputs.get(CITE_TEXT) != cite_text_sha(item):
-                item.setdefault(K.PROV, {}).setdefault("inputs", {})[CITE_TEXT] = cite_text_sha(item)
-                inputs = item[K.PROV]["inputs"]
-                changed[rel] = doc
-            elif not keys and CITE_TEXT in inputs:
-                del inputs[CITE_TEXT]
-                changed[rel] = doc
+            # what the next check takes as each citation's own record (citations.cite_owner): the text now, the
+            # records taken as their citations' own, and each cited file whose citations are all ok
+            new = {CITE_TEXT: cite_text_sha(item), CITE_OWN: json.dumps(sorted(own_keys))} if keys else {}
+            for p in sorted(cited - bad):
+                if cur(p)[1]:
+                    new[CITE_FILE + p] = cur(p)[1]
+            for k in [k for k in inputs if k in (CITE_TEXT, CITE_OWN, "cite-order") or k.startswith(CITE_FILE)]:
+                if k not in new:
+                    del inputs[k]
+                    changed[rel] = doc
+            for k, v in new.items():
+                if inputs.get(k) != v:
+                    item.setdefault(K.PROV, {}).setdefault("inputs", {})[k] = v
+                    inputs = item[K.PROV]["inputs"]
+                    changed[rel] = doc
             own = target[5:] if target.startswith("file:") else None
             for k in [k for k in inputs if (k.startswith("cite:") and k not in keys)
                       or (k.startswith("file:") and k[5:] != own and k[5:] in cited and k[5:] not in held)]:

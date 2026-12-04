@@ -22,8 +22,8 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
-from lantern.citations import (CIT, body_of, case_of_key, cite_check, cite_positions, cite_suggest, index_case_rows,
-                               index_resolver, lines_outside, text_lines)
+from lantern.citations import (CIT, body_of, case_of_key, cite_check, cite_owner, cite_positions, index_case_rows,
+                               index_resolver, lines_outside, read_cited)
 from lantern.build import read_anchors
 from lantern import readability as R
 from lantern.config import resolve_config
@@ -262,15 +262,10 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
     for rel in sorted(parts):
         for target, item in _texted(parts[rel], rel):
             inputs = (item.get(K.PROV) or {}).get("inputs") or {}
-            suggest = cite_suggest(item, inputs)
-            for i, (field, m, p, a, b, key) in enumerate(cite_positions(item, is_file)):
+            for field, m, p, a, b, key in cite_positions(item, is_file):
                 if p not in cur:
-                    try:
-                        with open(os.path.join(repo, p), "rb") as f:
-                            cur[p] = text_lines(f.read())
-                    except OSError:
-                        cur[p] = None
-                state, where, why = cite_check(cur[p], p, a, b, inputs, i, key, suggest)
+                    cur[p] = read_cited(repo, p)
+                state, where, why = cite_check(cur[p][0], p, a, b, inputs, key, *cite_owner(item, inputs, key, p, cur[p][1]))
                 if state != "ok":
                     err(f"{target}: {field}: [[{m.group(1)}]]: {why}")
     for f, regs in data.get("regions", {}).items():

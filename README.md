@@ -430,11 +430,13 @@ lines). A citation passes only when its lines with their neighbours occurred onc
 once now, at the cited lines. Anything else (moved, deleted or changed code, repeated text, no record) is
 reported by `reanchor` and `check` with the reason; the agent checks it, edits the citation (or, when it
 is still right, deletes its record) and runs stamp. A place is suggested only while the item's text is what
-it was when stamp last found all its citations ok (`provenance.inputs` `"cite-text"`): once the text was
-edited, a record at a range may be another citation's, so the agent is told to check against the file.
-A record counts as a citation's own only while `"cite-order"` (written by stamp: per citation in text
-order, its range when the record there was made for it) says so; a record at a range a citation was moved
-to, or whose citation now sits at another place in the text, is reported until the agent deletes it.
+it was at the last stamp and the record was taken as the citation's own then: once the text was edited, a
+record at a range may be another citation's, so the agent is told to check against the file.
+A record counts as its citation's own only when the item's text is what it was at the last stamp and stamp
+took it as its own then (`"cite-text"`, `"cite-own"`), or when the cited file is byte for byte what it was
+at the last stamp and all the item's citations of it were ok then (`"cite-file:<path>"`): the record is
+then what stamp would record now. When both the text and the file changed, a record at a range may be
+another citation's, so it is reported until the agent checks the citation and deletes the record.
 `reanchor` refreshing a note's own hash keeps every other input. A path
 counts as cited when it is a tracked file or looks like one, so `[[sec:2]]` is a label. stamp does not
 record a citation of an item that still holds an earlier `file:<path>` record that differs from the file

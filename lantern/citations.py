@@ -91,10 +91,11 @@ def _ctx_sha(lines, a, b):
 
 
 CTX_START, CTX_END, CITE_FORMAT = "\0start of file", "\0end of file", "c2"
-CITE_TEXT = "cite-text"  # provenance.inputs key: sha256 of the item's text fields when stamp last found every citation ok
-# provenance.inputs key: a JSON list with one entry per line citation of the item, in text order (cite_positions),
-# written by stamp: the citation's range key when the record at that range is the citation's own, else null
-CITE_ORDER = "cite-order"
+CITE_TEXT = "cite-text"  # provenance.inputs key: sha256 of the item's text fields at the last stamp
+CITE_OWN = "cite-own"  # provenance.inputs key: JSON list of the range keys whose records were their citations' own then
+# provenance.inputs key prefix: + path, the sha256 of that file at the last stamp, written only when every citation
+# of that file in the item had its own record and was ok then
+CITE_FILE = "cite-file:"
 
 
 def cite_text_sha(item):
@@ -105,15 +106,9 @@ def cite_text_sha(item):
     return hashlib.sha256(json.dumps([[f, item[f]] for f in TEXT_FIELDS if isinstance(item.get(f), str)]).encode()).hexdigest()
 
 
-def cite_suggest(item, inputs):
-    """True when the item's text is what it was when stamp last found all its citations ok: only then can a
-    record be taken to belong to the citation now at its range, and a suggested place be given."""
-    return bool(inputs.get(CITE_TEXT)) and inputs.get(CITE_TEXT) == cite_text_sha(item)
-
-
 def cite_positions(item, is_file=None):
     """[(field, match, path, a, b, key)] of an item's line citations in text order (TEXT_FIELDS in order, then
-    position in the field): the order CITE_ORDER records."""
+    position in the field)."""
     out = []
     for f in TEXT_FIELDS:
         if isinstance(item.get(f), str):
@@ -121,33 +116,48 @@ def cite_positions(item, is_file=None):
     return out
 
 
-def cite_order(inputs):
-    """The CITE_ORDER list of an item's inputs; [] when there is none."""
-    import json
+def read_cited(repo, path):
+    """(the file's lines (text_lines), the sha256 of its bytes), or (None, None) when it cannot be read."""
+    import hashlib
 
     try:
-        v = json.loads(inputs.get(CITE_ORDER) or "[]")
-    except (TypeError, ValueError):
-        return []
-    return v if isinstance(v, list) else []
+        with open(os.path.join(repo, path), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None, None
+    return text_lines(raw), hashlib.sha256(raw).hexdigest()
 
 
-def cite_own(order, i, key):
-    """True when the record at the range of the citation at position i (key) is that citation's own: stamp
-    recorded it for the citation at the same position with the same range. A record at a range the agent
-    moved a citation to, or at a range whose citation now sits at another place in the text, may be another
-    citation's, so it is never taken as this one's."""
-    return i < len(order) and order[i] == key
+def cite_owner(item, inputs, key, path, file_sha):
+    """(own, suggest) for the record at a citation's range (key): is it that citation's own, and may a place be
+    suggested from it. Own when the item's text is what it was at the last stamp (CITE_TEXT) and stamp took
+    the record as its citation's own then (CITE_OWN): the citations are the same ones, so the record is
+    theirs, and a place may be suggested. Own also when the cited file is byte for byte what it was at the
+    last stamp and every citation of it was ok then (CITE_FILE): the record is then exactly what stamp would
+    record now, whoever it was made for. Otherwise (the text was edited and the file changed since) a record
+    at the range may be another citation's: never taken as this one's."""
+    import json
+
+    if inputs.get(CITE_TEXT) and inputs[CITE_TEXT] == cite_text_sha(item):
+        if CITE_OWN not in inputs:  # an earlier lantern wrote cite-text only when every citation was ok
+            return True, True
+        try:
+            own = key in json.loads(inputs[CITE_OWN])
+        except (TypeError, ValueError):
+            own = False
+        if own:
+            return True, True
+    return bool(file_sha) and inputs.get(CITE_FILE + path) == file_sha, False
 
 
-def cite_check(lines, path, a, b, inputs, i, key, suggest=False):
-    """cite_status for the citation at position i, with the record taken as its own only when cite_own says so."""
+def cite_check(lines, path, a, b, inputs, key, own, suggest):
+    """cite_status, with a record that cite_owner does not take as the citation's own reported."""
     rec = inputs.get(key)
-    if rec and rec.split()[:1] == [CITE_FORMAT] and not cite_own(cite_order(inputs), i, key):
-        return "changed", None, (f"the record at {path}:{a}-{b} was not made for this citation (the citation was "
-                                 "moved there, or the item's citations were added, removed or reordered since "
-                                 "stamp), so it may be another citation's: check the citation against the current "
-                                 f"file; if it is right, delete its record {key}, otherwise fix it; then run lantern stamp")
+    if rec and not own and rec.split()[:1] == [CITE_FORMAT]:
+        return "changed", None, (f"the record at {path}:{a}-{b} cannot be taken as this citation's: the item's "
+                                 f"text and {path} both changed since stamp last checked them, so it may be another "
+                                 "citation's: check the citation against the current file; if it is right, delete "
+                                 f"its record {key}, otherwise fix it; then run lantern stamp")
     return cite_status(lines, path, a, b, rec, suggest)
 
 
@@ -182,7 +192,7 @@ def cite_status(lines, path, a, b, rec, suggest=False):
     their neighbours occurred exactly once when recorded and occur exactly once now, at the cited lines.
     "norecord": no record. Otherwise "changed": why says what, and where is a suggested place when there
     is one (the agent checks it, edits the citation, and runs lantern stamp). A place is suggested only
-    when suggest is true (cite_suggest): when the item's text changed since stamp, the record at this range
+    when suggest is true (cite_owner): when the item's text changed since stamp, the record at this range
     may be another citation's, so the agent is told to check the citation against the file instead."""
     if lines is None:
         return "changed", None, f"{path} is not in the repository"
