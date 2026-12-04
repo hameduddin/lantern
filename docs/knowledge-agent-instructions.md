@@ -124,6 +124,34 @@ card (step 9), the skeleton excerpt for its files, each file's concept and layer
 and callers and callees from the index, its document and math references, and the exact output
 format. It writes only its own files and reports what it did not check.
 
+## 5a. The input package (one command)
+
+Everything that can be produced without judgement is produced by one command:
+
+    lantern prepare <repo> --config docs/lantern/lantern.toml --out <package> [--since <package>]
+
+It reads the repository and the configuration, and writes one input package: a directory with a
+`MANIFEST.json` (what each file is, its inputs' hashes, the commit, the tool versions) and:
+
+| Part | Contents |
+| --- | --- |
+| `index.sqlite` | the index database (files, symbols, calls, includes, uses, statements) |
+| `skeleton/` | inventory, declarations per file, run paths from every entry point, dependency matrices and cycles, types crossing modules, where inputs are read, outlines of long functions |
+| `build/` | targets and their sources, generated files and their generators |
+| `docs/` | document sections, equation labels with their text, symbol tables, tags per line, the written record's ids and what each names |
+| `tests/` | test cases with names and tags, what each calls, reference files used |
+| `evidence/` | graph clusters, change coupling, test co-coverage, centrality ranking, duplicate and near-duplicate code |
+| `stats.json` | project statistics |
+| `packs/` | context packs per batch, cut to a token budget, each with its inputs' hashes |
+| `estimate.json` | items, tokens and cost per step |
+| `checks/` | the validators the later steps run (concept tests, claim checks against the index) |
+
+With `--since`, only what changed since the earlier package is recomputed, and `MANIFEST.json`
+lists the stale items and the steps to rerun. Work is sharded by module and runs in parallel, so a
+project of several hundred thousand lines is prepared in minutes, not hours. Until Lantern has the
+command, the agent writes the missing parts as scripts in `work/scripts/` behind one entry point
+with the same interface, and lists them in the report.
+
 ## 6. Steps
 
 **Step 0. Project facts.**
@@ -133,14 +161,15 @@ citation conventions (equation tags, requirement and decision ids), independence
 rules, build configuration and compile commands, languages. Writes: `00-facts.md`. Done when:
 every item has an answer with its source, or "none" with where it was looked for.
 
-**Step 1. Index.**
-Reads: `00-facts.md`. Does: write `docs/lantern/lantern.toml`, run `lantern index`, query
-coverage. Writes: `01-index.md` (files, symbols, relationships per language; files that failed to
+**Step 1. Prepare the input package.**
+Reads: `00-facts.md`. Does: write `docs/lantern/lantern.toml`, run `lantern prepare` (section 5a),
+read its MANIFEST, check index coverage. Writes: `01-index.md` (files, symbols, relationships per language; files that failed to
 parse; files excluded and why). Done when: every source file that should be indexed is in
 `files`, or listed with the reason it is not.
 
-**Step 2. Skeleton: the generated part** (scripts over the index database; no judgement yet).
-Reads: the index database, `00-facts.md`. Writes:
+**Step 2. Skeleton: the generated part** (in the package, `skeleton/`; no judgement).
+Reads: the package. Does: check it, and copy into `work/` what later steps cite. The package
+holds:
 - `02-inventory.md`: every file with language, lines, module, folder, build target, number of
   symbols, and the first sentence of its leading comment.
 - `02-declarations/<path>.md`: per file, its declarations (kind, name, signature, extent, the
@@ -169,8 +198,8 @@ every box names real symbols (checked against the index), every indexed file is 
 some box, and the program flows agree with `02-runpaths.md`.
 
 **Step 4. Evidence for grouping.**
-Reads: steps 2 and 3, the index, git history. Does: compute the signals below. Writes:
-`04-signals.md` (and data files). Done when: every signal is computed or marked unavailable with
+Reads: the package's `evidence/`, steps 2 and 3. Does: read the signals below (computed by
+`lantern prepare`) and note what each says about the skeleton. Writes: `04-signals.md`. Done when: every signal is computed or marked unavailable with
 the reason.
 
 
@@ -316,11 +345,11 @@ the code or its own title.
 - When the code moves on: re-index, `lantern reanchor`, `lantern check`, then rerun only the steps
   whose inputs changed, for the items that changed.
 
-## 9. What Lantern should provide (the agent writes the scripts until it does)
+## 9. What Lantern should provide
 
-Step 2's generated artifacts (`lantern skeleton`), step 4's signals (`lantern evidence`), and step
-6's measurable tests (`lantern check --concepts`) are the same for every project; the agent writes
-them as scripts in `work/scripts/` and lists them in the report so they can move into Lantern.
+`lantern prepare` (section 5a) is the one command for every scripted input; the concept tests of
+step 6 ship in its `checks/`. Until it exists, the agent writes the missing parts behind one entry
+point with the same interface and lists them in the report so they can move into Lantern.
 
 ## 10. What the vesuvius run taught
 
