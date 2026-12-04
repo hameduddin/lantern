@@ -199,8 +199,8 @@ some box, and the program flows agree with `02-runpaths.md`.
 
 **Step 4. Evidence for grouping.**
 Reads: the package's `evidence/`, steps 2 and 3. Does: read the signals below (computed by
-`lantern prepare`) and note what each says about the skeleton. Writes: `04-signals.md`. Done when: every signal is computed or marked unavailable with
-the reason.
+`lantern prepare`) and note what each says about the skeleton. Writes: `04-signals.md`.
+Done when: every signal is read, or marked unavailable in the package with the reason.
 
 
 - **A. Execution order.** From each entry point, walk the call graph in call-site order (line
