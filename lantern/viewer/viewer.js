@@ -398,12 +398,27 @@
   // colour what a render left behind under root
   function paint(root) {
     if (!root || !root.querySelectorAll) return;
+    // "Show everything": a cluster in its own colour, a file chip in its group's (or layer's) colour
+    Array.prototype.forEach.call(root.querySelectorAll("svg g.cluster"), function (g) {
+      var a = g.querySelector("a"), h = hueOf(a && linkKey(a));
+      if (h < 0) return;
+      Array.prototype.forEach.call(g.querySelectorAll("polygon, path"), function (s) { s.setAttribute("fill", HUES[h][0]); s.setAttribute("stroke", HUES[h][1]); });
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("svg g.node.allf"), function (g) {
+      var a = g.querySelector("a"), k = a && linkKey(a), f = k && FILES[k.slice(2)];
+      var h = !f ? -1 : colorBy() === "layer" ? (f.layer ? layerHue(f.layer) : -1) : (f.concept ? conceptHue(f.concept) : -1);
+      g.classList.add("painted");
+      if (h < 0) return;
+      Array.prototype.forEach.call(g.querySelectorAll("polygon, path"), function (s) { s.setAttribute("fill", "#ffffff"); s.setAttribute("stroke", HUES[h][1]); });
+    });
     Array.prototype.forEach.call(root.querySelectorAll("svg g.node"), function (g) {
+      if (g.classList.contains("allf")) return;
       var a = g.querySelector("a"), k = a && linkKey(a), h = hueOf(k);
       if (h < 0 || g.classList.contains("stub")) return;
+      var esc1 = g.classList.contains("esc");
       Array.prototype.forEach.call(g.querySelectorAll("polygon, path, ellipse"), function (s) {
         if (s.getAttribute("stroke-dasharray")) return;
-        s.setAttribute("fill", HUES[h][0]);
+        if (!esc1) s.setAttribute("fill", HUES[h][0]);
         s.setAttribute("stroke", HUES[h][1]);
       });
     });
@@ -1048,7 +1063,260 @@
 
   // ------------------------------------------------------------------ diagrams
   // the drawing of a view: with the off-page connectors when they are on and the view has them
-  function vsvg(view) { return vopt("outside") !== "off" && view.svgx ? view.svgx : view.svg; }
+  function vsvg(view) { return view.svg; }
+  function escOn(view) { return vopt("outside") !== "off" && !!(view && !view.all && view.xnodes && view.xnodes.length); }
+  // Off-page connectors, drawn by the page around the laid-out diagram: one small box per outside
+  // item on the side where that item lies in the diagram of the level that shows both (a wide stage
+  // leans to the left and right sides), in rows or columns that wrap so they always fit; each arrow
+  // runs from the nearest edge of its inner box. fitK(w, h) gives the screen pixels per point at
+  // which a drawing of w by h points would be shown, so the names are sized to fit at that scale.
+  var SVGNS = "http://www.w3.org/2000/svg", XLNS = "http://www.w3.org/1999/xlink", MEASURE = null;
+  function textW(s, px) {
+    if (!MEASURE) { try { MEASURE = document.createElement("canvas").getContext("2d"); } catch (e) { MEASURE = null; } }
+    if (!MEASURE || !MEASURE.measureText) return s.length * px * 0.56;
+    var fam = "system-ui, sans-serif";
+    try { fam = window.getComputedStyle(document.body).fontFamily || fam; } catch (e) { /* default */ }
+    MEASURE.font = px + "px " + fam;
+    return MEASURE.measureText(s).width;
+  }
+  // the lines of a name wrapped at maxW pixels, and the widest line
+  function wrapText(s, px, maxW) {
+    var words = String(s).split(/\s+/), lines = [], cur = "", w = 0;
+    words.forEach(function (x) {
+      var t = cur ? cur + " " + x : x;
+      if (cur && textW(t, px) > maxW) { lines.push(cur); cur = x; } else cur = t;
+    });
+    if (cur) lines.push(cur);
+    lines.forEach(function (l) { w = Math.max(w, textW(l, px)); });
+    return { n: lines.length, w: w };
+  }
+  function svgEl(tag, attrs) {
+    var e = document.createElementNS(SVGNS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { if (k === "href") e.setAttributeNS(XLNS, "xlink:href", attrs[k]); else e.setAttribute(k, attrs[k]); });
+    return e;
+  }
+  function rrect(x, y, w, h, r) {
+    return "M" + (x + r) + "," + y + "H" + (x + w - r) + "Q" + (x + w) + "," + y + " " + (x + w) + "," + (y + r) + "V" + (y + h - r) +
+      "Q" + (x + w) + "," + (y + h) + " " + (x + w - r) + "," + (y + h) + "H" + (x + r) + "Q" + x + "," + (y + h) + " " + x + "," + (y + h - r) +
+      "V" + (y + r) + "Q" + x + "," + y + " " + (x + r) + "," + y + "Z";
+  }
+  function graphShift(svg) {
+    var g0 = svg.querySelector("g.graph");
+    var tr = /translate\(\s*([-\d.]+)[\s,]+([-\d.]+)\s*\)/.exec(g0 ? g0.getAttribute("transform") || "" : "");
+    return { g: g0, x: tr ? +tr[1] : 0, y: tr ? +tr[2] : 0 };
+  }
+  // the outline box of a Graphviz shape, from the numbers of its path or polygon
+  function shapeBox(g) {
+    var s = g && g.querySelector ? g.querySelector("path, polygon") : null;
+    if (!s) return null;
+    var nums = (s.getAttribute("d") || s.getAttribute("points") || "").match(/-?\d+(\.\d+)?/g);
+    if (!nums || nums.length < 4) return null;
+    var b = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
+    for (var i = 0; i + 1 < nums.length; i += 2) {
+      var x = +nums[i], y = +nums[i + 1];
+      b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.y0 = Math.min(b.y0, y); b.y1 = Math.max(b.y1, y);
+    }
+    return b;
+  }
+  // "show everything": the summed arrows between clusters run straight from box edge to box edge, so
+  // none loops around the drawing; Graphviz's own routes for them wander through the chips
+  function allStraight(svg, view) {
+    if (!view || !view.all || !svg.querySelector) return;
+    var boxes = {};
+    function box(id) {
+      if (!(id in boxes)) { var g = svg.querySelector("g#" + id); boxes[id] = g ? shapeBox(g) : null; }
+      return boxes[id];
+    }
+    function exit(b, cx, cy, dx, dy) {  // where the ray from the box centre along (dx, dy) leaves the box
+      var t = Math.min(dx ? (dx > 0 ? b.x1 - cx : b.x0 - cx) / dx : 1e9, dy ? (dy > 0 ? b.y1 - cy : b.y0 - cy) / dy : 1e9);
+      return [cx + dx * t, cy + dy * t];
+    }
+    (view.edges || []).forEach(function (e, i) {
+      if (!e.ka) return;
+      var g = svg.querySelector("g#e" + i), p = g && g.querySelector("path");
+      var a = box(e.ka), b = box(e.kb);
+      if (!p || !a || !b) return;
+      if (e.ks && e.ks !== e.ka) { var t = a; a = b; b = t; }
+      var ax = (a.x0 + a.x1) / 2, ay = (a.y0 + a.y1) / 2, bx = (b.x0 + b.x1) / 2, by = (b.y0 + b.y1) / 2;
+      var dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1;
+      var s = exit(a, ax, ay, dx / L, dy / L), t2 = exit(b, bx, by, -dx / L, -dy / L);
+      var ux = (t2[0] - s[0]), uy = (t2[1] - s[1]), l = Math.hypot(ux, uy) || 1;
+      ux /= l; uy /= l;
+      var H = 7, W = 3, ex = t2[0] - ux * H, ey = t2[1] - uy * H;
+      p.setAttribute("d", "M" + s[0] + "," + s[1] + "L" + ex + "," + ey);
+      var heads = g.querySelectorAll("polygon");
+      var head = function (x, y, vx, vy) { return x + "," + y + " " + (x - vx * H - vy * W) + "," + (y - vy * H + vx * W) + " " + (x - vx * H + vy * W) + "," + (y - vy * H - vx * W); };
+      if (heads[0]) heads[0].setAttribute("points", head(t2[0], t2[1], ux, uy));
+      if (heads[1]) heads[1].setAttribute("points", head(s[0], s[1], -ux, -uy));
+    });
+  }
+  function escAugment(svg, view, fitK, stW, stH) {
+    if (!svg || !svg.querySelector) return;
+    Array.prototype.forEach.call(svg.querySelectorAll(".escadd"), function (x) { x.parentNode.removeChild(x); });
+    if (svg.hasAttribute("data-vb0")) svg.setAttribute("viewBox", svg.getAttribute("data-vb0"));
+    else svg.setAttribute("data-vb0", svg.getAttribute("viewBox") || "");
+    var sh = graphShift(svg), g0 = sh.g;
+    if (!escOn(view) || !g0 || !g0.getBBox) return;
+    var nb = {}, bx = null;
+    function grow(b) {
+      if (!bx) bx = { x0: b.x, y0: b.y, x1: b.x + b.width, y1: b.y + b.height };
+      else { bx.x0 = Math.min(bx.x0, b.x); bx.y0 = Math.min(bx.y0, b.y); bx.x1 = Math.max(bx.x1, b.x + b.width); bx.y1 = Math.max(bx.y1, b.y + b.height); }
+    }
+    Array.prototype.forEach.call(g0.querySelectorAll("g.node, g.edge, g.cluster"), function (g) {
+      var s = g.classList.contains("node") ? g.querySelector("polygon, path, ellipse") : g;
+      if (!s || !s.getBBox) return;
+      var b = s.getBBox();
+      if (!(b.width > 0 || b.height > 0)) return;
+      if (g.classList.contains("node")) nb[g.getAttribute("id")] = { x: b.x, y: b.y, w: b.width, h: b.height };
+      grow(b);
+    });
+    if (!bx) return;
+    var D0 = { x: bx.x0, y: bx.y0, w: bx.x1 - bx.x0, h: bx.y1 - bx.y0 };
+    var GAP = 34, RG = 12, CG = 14, PAD = 6;
+    var k = Math.max(0.75, fitK(D0.w + 2 * 170, D0.h + 2 * 60));
+    // the side of each connector: where its item lies, with the stage's spare width leaning sideways
+    var dAsp = D0.w / Math.max(1, D0.h), sAsp = (function () { var a = fitK(1000, 1), b = fitK(1, 1000); return a > 0 && b > 0 ? (a / b) : dAsp; })();
+    var lean = Math.max(0.35, Math.min(2.5, sAsp / dAsp));
+    var items = view.xnodes.map(function (n) { return { n: n, key: n.vec || [0, 0] }; });
+    // the side of each connector: where its item lies ("dir", the stage's spare width leaning sideways),
+    // or only above and below ("tb"), or only left and right ("lr"); the one that shows the drawing
+    // largest wins, the true directions when it is close
+    function sideOf(n, mode) {
+      var v = n.vec && (n.vec[0] || n.vec[1]) ? n.vec : null, dflt = n.esc === "in" ? 0 : 1;
+      if (mode === "tb") return v && v[1] ? (v[1] < 0 ? "t" : "b") : (dflt ? "b" : "t");
+      if (mode === "lr") return v && v[0] ? (v[0] < 0 ? "l" : "r") : (dflt ? "r" : "l");
+      if (v) return Math.abs(v[0]) * lean >= Math.abs(v[1]) ? (v[0] < 0 ? "l" : "r") : (v[1] < 0 ? "t" : "b");
+      return lean > 1.4 ? (dflt ? "r" : "l") : (dflt ? "b" : "t");
+    }
+    function size(it) {
+      var px = 12, wr = it.wr || (it.wr = wrapText(it.n.label, px, 150));
+      it.w = (wr.w + 2 * 10 + 10) / k;
+      it.h = (wr.n * px * 1.25 + 2 * 10 + 12) / k;
+    }
+    var sides;
+    function group() {
+      sides = { t: [], b: [], l: [], r: [] };
+      items.forEach(function (it) { sides[it.side].push(it); });
+      sides.t.sort(function (a, b) { return a.key[0] - b.key[0]; });
+      sides.b.sort(function (a, b) { return a.key[0] - b.key[0]; });
+      sides.l.sort(function (a, b) { return a.key[1] - b.key[1]; });
+      sides.r.sort(function (a, b) { return a.key[1] - b.key[1]; });
+    }
+    // rows (top, bottom) or columns (left, right) that wrap at the length of the drawing's side
+    function pack(list, along, across, len) {
+      var rows = [], cur = [], used = 0;
+      list.forEach(function (it) {
+        var l = it[along] + (cur.length ? (along === "w" ? CG : RG) : 0);
+        if (cur.length && used + l > len) { rows.push(cur); cur = []; used = 0; l = it[along]; }
+        cur.push(it); used += l;
+      });
+      if (cur.length) rows.push(cur);
+      return rows;
+    }
+    var out;
+    function place(side) {
+      var horiz = side === "t" || side === "b";
+      // a row may be as long as the drawing's side, or the stage's at this scale when that is longer
+      var rows = pack(sides[side], horiz ? "w" : "h", horiz ? "h" : "w", horiz ? Math.max(D0.w * 1.05, 260, (stW || 0) / k * 0.94) : Math.max(D0.h * 1.05, 160, (stH || 0) / k * 0.94));
+      var off = GAP;
+      rows.forEach(function (row) {
+        var len = row.reduce(function (s, it, i) { return s + (horiz ? it.w : it.h) + (i ? (horiz ? CG : RG) : 0); }, 0);
+        var thick = Math.max.apply(null, row.map(function (it) { return horiz ? it.h : it.w; }));
+        var p = horiz ? D0.x + D0.w / 2 - len / 2 : D0.y + D0.h / 2 - len / 2;
+        row.forEach(function (it) {
+          if (horiz) { it.x = p; it.y = side === "t" ? D0.y - off - thick + (thick - it.h) : D0.y + D0.h + off; p += it.w + CG; }
+          else { it.y = p; it.x = side === "l" ? D0.x - off - thick + (thick - it.w) : D0.x + D0.w + off; p += it.h + RG; }
+          out.x0 = Math.min(out.x0, it.x); out.y0 = Math.min(out.y0, it.y); out.x1 = Math.max(out.x1, it.x + it.w); out.y1 = Math.max(out.y1, it.y + it.h);
+          nb[it.n.id] = { x: it.x, y: it.y, w: it.w, h: it.h, side: side };
+        });
+        off += thick + (horiz ? RG : CG);
+      });
+    }
+    // the names must fit at the scale the whole drawing, connectors included, is shown at
+    var k00 = k;
+    function run(mode) {
+      k = k00;
+      items.forEach(function (it) { it.side = sideOf(it.n, mode); });
+      group();
+      var k2 = k;
+      for (var pass = 0; pass < 4; pass++) {
+        items.forEach(size);
+        out = { x0: D0.x, y0: D0.y, x1: D0.x + D0.w, y1: D0.y + D0.h };
+        ["t", "b", "l", "r"].forEach(place);
+        k2 = fitK(out.x1 - out.x0 + 2 * PAD, out.y1 - out.y0 + 2 * PAD);
+        if (Math.max(0.75, k2) >= k * 0.97) break;
+        k = Math.max(0.75, k2);
+      }
+      return k2;
+    }
+    var bestMode = "dir", bestK = run("dir") * 1.15;
+    ["tb", "lr"].forEach(function (m) { var kk = run(m); if (kk > bestK) { bestK = kk; bestMode = m; } });
+    run(bestMode);
+    var first = g0.querySelector("g.node");
+    // whether the segment p-q passes through box r (shrunk a little)
+    function cuts(p, q, r) {
+      var x0 = r.x + 2, y0 = r.y + 2, x1 = r.x + r.w - 2, y1 = r.y + r.h - 2, t0 = 0, t1 = 1, dx = q[0] - p[0], dy = q[1] - p[1];
+      var P = [-dx, dx, -dy, dy], Q = [p[0] - x0, x1 - p[0], p[1] - y0, y1 - p[1]];
+      for (var j = 0; j < 4; j++) {
+        if (P[j] === 0) { if (Q[j] < 0) return false; continue; }
+        var t = Q[j] / P[j];
+        if (P[j] < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+      }
+      return t1 - t0 > 0.02;
+    }
+    // the arrows: from the edge of the inner box that faces the connector, a short curve to the connector
+    (view.xedges || []).forEach(function (e, i) {
+      var cin = nb[e.from] && nb[e.from].side ? e.from : e.to, inner = cin === e.from ? e.to : e.from;
+      var c = nb[cin], b = nb[inner];
+      if (!c || !b) return;
+      var s = c.side, cl = function (v, a, z) { return Math.max(a, Math.min(z, v)); };
+      var N = { t: [0, -1], b: [0, 1], l: [-1, 0], r: [1, 0] };
+      // the connector's end: its side facing the drawing
+      var ix = b.x + b.w / 2, iy = b.y + b.h / 2;
+      var q = s === "t" ? [cl(ix, c.x + 10, c.x + c.w - 10), c.y + c.h] : s === "b" ? [cl(ix, c.x + 10, c.x + c.w - 10), c.y] :
+        s === "l" ? [c.x + c.w, cl(iy, c.y + 6, c.y + c.h - 6)] : [c.x, cl(iy, c.y + 6, c.y + c.h - 6)];
+      // the inner box's end: the edge that reaches the connector with the fewest boxes in the way, then the shortest
+      var best = null;
+      ["t", "b", "l", "r"].forEach(function (es) {
+        var p = es === "t" ? [cl(q[0], b.x + 10, b.x + b.w - 10), b.y] : es === "b" ? [cl(q[0], b.x + 10, b.x + b.w - 10), b.y + b.h] :
+          es === "l" ? [b.x, cl(q[1], b.y + 8, b.y + b.h - 8)] : [b.x + b.w, cl(q[1], b.y + 8, b.y + b.h - 8)];
+        var n1 = N[es], away = (q[0] - p[0]) * n1[0] + (q[1] - p[1]) * n1[1];
+        if (away < 0) return; // this edge faces away from the connector
+        var hits = 0;
+        Object.keys(nb).forEach(function (id) { if (id !== inner && id !== cin && !nb[id].side && cuts(p, q, nb[id])) hits++; });
+        var len = Math.sqrt((q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]));
+        var cost = hits * 1e6 + len;
+        if (!best || cost < best.cost) best = { cost: cost, p: p, n: n1 };
+      });
+      if (!best) best = { p: [ix, iy], n: [-N[s][0], -N[s][1]] };
+      var p = best.p, nq = [-N[s][0], -N[s][1]];
+      var dist = Math.sqrt((q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]));
+      var m = Math.min(60, dist * 0.4);
+      var a = e.to === inner ? q : p, z = e.to === inner ? p : q;
+      // the tangent at each end leaves along that end's side
+      var na = e.to === inner ? nq : best.n, nz = e.to === inner ? best.n : nq;
+      var c1 = [a[0] + na[0] * m, a[1] + na[1] * m], c2 = [z[0] + nz[0] * m, z[1] + nz[1] * m];
+      var L = 7, ux = z[0] - c2[0], uy = z[1] - c2[1], ul = Math.sqrt(ux * ux + uy * uy) || 1;
+      ux /= ul; uy /= ul;
+      var zz = [z[0] - ux * L, z[1] - uy * L];
+      var col = e.flow ? "#2f5d9e" : "#97a1b1";
+      var g = svgEl("g", { id: "x" + i, "class": "edge escedge escadd" });
+      g.appendChild(svgEl("path", { d: "M" + a[0].toFixed(1) + "," + a[1].toFixed(1) + "C" + c1[0].toFixed(1) + "," + c1[1].toFixed(1) + " " +
+        (c2[0] - ux * L).toFixed(1) + "," + (c2[1] - uy * L).toFixed(1) + " " + zz[0].toFixed(1) + "," + zz[1].toFixed(1),
+        fill: "none", stroke: col, "stroke-width": e.flow ? "1.3" : "1", "stroke-dasharray": e.flow ? "" : "4,3" }));
+      g.appendChild(svgEl("polygon", { points: [z, [zz[0] - uy * 3.2, zz[1] + ux * 3.2], [zz[0] + uy * 3.2, zz[1] - ux * 3.2]].map(function (pt) { return pt[0].toFixed(1) + "," + pt[1].toFixed(1); }).join(" "),
+        fill: col, stroke: col }));
+      if (first) g0.insertBefore(g, first); else g0.appendChild(g);
+    });
+    items.forEach(function (it) {
+      var g = svgEl("g", { id: it.n.id, "class": "node esc escadd" + (it.n.more ? " more" : "") });
+      var shape = svgEl("path", { d: rrect(it.x, it.y, it.w, it.h, 5), fill: "#ffffff", stroke: "#9aa5b5", "stroke-width": "1" });
+      if (it.n.href) { var a = svgEl("a", { href: it.n.href }); a.appendChild(shape); g.appendChild(a); } else g.appendChild(shape);
+      g0.appendChild(g);
+    });
+    var vb = [out.x0 - PAD + sh.x, out.y0 - PAD + sh.y, out.x1 - out.x0 + 2 * PAD, out.y1 - out.y0 + 2 * PAD];
+    svg.setAttribute("viewBox", vb.map(function (x) { return x.toFixed(2); }).join(" "));
+  }
   function edgeById(view, id) {
     id = String(id || "");
     if (id.charAt(0) === "x") return (view.xedges || [])[+id.slice(1)];
@@ -1075,7 +1343,7 @@
           '</span><span class="small">' + esc(n.tip || "") + "</span></a>";
       }).join("") + "</div>";
     }
-    return h + (vsvg(view) === view.svg ? endsLine(view) : "");
+    return h + (escOn(view) ? "" : endsLine(view));
   }
   // every link of a level as text (in the right pane): what the arrows say, and the links that leave the level
   function linkList(view) {
@@ -1771,11 +2039,13 @@
     if (!view || !d || !d.getBoundingClientRect) return;
     var z = d.querySelector(".zoomer"), svg = z.querySelector("svg"), lab = z.querySelector(".labels");
     if (!svg || !lab || !svg.getAttribute) return;
+    var fm = fitMargins(d.clientWidth || 0, d.clientHeight || 0);
+    var aw = Math.max((d.clientWidth || 0) - 2 * fm.x, 200), ah = Math.max((d.clientHeight || 0) - 2 * fm.y, 160);
+    allStraight(svg, view);
+    escAugment(svg, view, function (w, h) { return Math.max(0.3, Math.min(1.15, aw / (w * 4 / 3), ah / (h * 4 / 3))) * 4 / 3; }, aw, ah);
     var vb = String(svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
     var W = vb[2] * 4 / 3, H = vb[3] * 4 / 3; // Graphviz points to CSS pixels
     if (!(W > 0 && H > 0)) return;
-    var fm = fitMargins(d.clientWidth || 0, d.clientHeight || 0);
-    var aw = Math.max((d.clientWidth || 0) - 2 * fm.x, 200), ah = Math.max((d.clientHeight || 0) - 2 * fm.y, 160);
     // fit the pane, width and height; scroll only after the reader zooms in
     var b = Math.max(view.all ? 0.05 : 0.3, Math.min(1.15, aw / W, ah / H));
     DG = { d: d, z: z, svg: svg, lab: lab, W: W, H: H, base: b, nodes: [], view: view, fitS: 1 };
@@ -1791,7 +2061,7 @@
     // ones go first, so a box never carries two
     lab.innerHTML = "";
     var byId = {};
-    (view.nodes || []).concat(vopt("outside") !== "off" && view.svgx ? view.xnodes || [] : []).forEach(function (n) { byId[n.id] = n; });
+    (view.nodes || []).concat(escOn(view) ? view.xnodes : []).forEach(function (n) { byId[n.id] = n; });
     // box positions in CSS pixels at scale 1, from the SVG geometry itself (not from the screen, which
     // may not have settled yet): viewBox points to pixels, plus the graph's own translation
     var g0 = svg.querySelector("g.graph");
@@ -1859,7 +2129,7 @@
       return el.scrollHeight <= el.clientHeight + 0.5 && el.scrollWidth <= el.clientWidth + 0.5;
     }
     // one type size for the whole diagram: the largest at which every box holds its name
-    var best = DG.nodes.map(function (n) {
+    var best = DG.nodes.filter(function (n) { return !n.data.esc; }).map(function (n) {
       for (var i = 0; i < FITS.length; i++) { if (FITS[i][1] && !n.data.sub) continue; if (tryFit(n, i)) return i; }
       return FITS.length;
     });
@@ -2191,10 +2461,29 @@
   function edgeHot(g, on) {
     if (!DG || !g) return;
     g.classList.toggle("hot", on);
-    var i = +(String(g.getAttribute("id") || "").replace(/^e/, ""));
-    var e = DG.view.edges[i];
+    var e = edgeById(DG.view, g.getAttribute("id"));
     if (!e) return;
     DG.nodes.forEach(function (n) { if (n.data.id === e.from || n.data.id === e.to) n.g.classList.toggle("ends", on); });
+  }
+  // "Show everything": the pointer on a cluster shows its arrows to the clusters beside it
+  var CLHOT = null;
+  function clusterHot(g, on) {
+    if (!DG || !DG.svg) return;
+    if (CLHOT && (!on || CLHOT !== g)) {
+      CLHOT.classList.remove("hot");
+      Array.prototype.forEach.call(DG.svg.querySelectorAll("g.edge.show, g.edge.hot"), function (eg) { eg.classList.remove("show", "hot"); });
+      DG.d.classList.remove("tracing");
+      CLHOT = null;
+    }
+    if (!on || !g || CLHOT === g) return;
+    CLHOT = g;
+    g.classList.add("hot");
+    var id = g.getAttribute("id"), any = false;
+    Array.prototype.forEach.call(DG.svg.querySelectorAll("g.edge"), function (eg) {
+      var e = edgeById(DG.view, eg.getAttribute("id"));
+      if (e && (e.ka === id || e.kb === id)) { eg.classList.add("show", "hot"); any = true; }
+    });
+    DG.d.classList.toggle("tracing", any);
   }
   // the files a tile uses and the files that use it, within this level
   function tileDeps(id) {
@@ -2312,6 +2601,11 @@
     if (!st || !st.getBoundingClientRect) return;
     var svg = st.querySelector("svg"), lab = st.querySelector(".cvlabels");
     if (!svg || !lab || !svg.getAttribute) return;
+    CV = { st: st };
+    var a0 = cvAvail(), m0 = fitMargins(a0.w, a0.h);
+    allStraight(svg, view);
+    escAugment(svg, view, function (w, h) { return Math.max(0.05, Math.min((a0.w - 2 * m0.x) / w, (a0.h - 2 * m0.y) / h, CV_KCAP)); }, a0.w - 2 * m0.x, a0.h - 2 * m0.y);
+    CV = null;
     var vb = String(svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
     if (!(vb[2] > 0 && vb[3] > 0)) return;
     svg.removeAttribute("width");
@@ -2324,7 +2618,7 @@
     CV = { st: st, svg: svg, lab: lab, view: view, g: { x: vb[0], y: vb[1], w: vb[2], h: vb[3] }, vb: null, k: 1, kfit: 1,
       nodes: [], size: CV_SIZES[0], atFit: true, busy: false, anim: false, sel: null, drag: null, moved: false, settle: null };
     var byId = {};
-    (view.nodes || []).concat(vopt("outside") !== "off" && view.svgx ? view.xnodes || [] : []).forEach(function (n) { byId[n.id] = n; });
+    (view.nodes || []).concat(escOn(view) ? view.xnodes : []).forEach(function (n) { byId[n.id] = n; });
     Array.prototype.forEach.call(svg.querySelectorAll("g.node"), function (g) {
       var shape = g.querySelector("polygon, path, ellipse"), data = byId[g.getAttribute("id")];
       if (!shape || !data || data.nolabel || !shape.getBBox) return;
@@ -2358,9 +2652,18 @@
       if (CV.moved) { e.preventDefault(); e.stopPropagation(); CV.moved = false; return; }
       var g = e.target.closest ? e.target.closest("g.node") : null;
       var n = g && CV.nodes.filter(function (x) { return x.g === g; })[0];
+      if (e.metaKey || e.ctrlKey) return; // the page's click handler looks it up
+      if (n && n.data.esc) { e.preventDefault(); if (n.href) { tipHide(); go(n.href); } return; }
       if (n && n.href && n.href.charAt(0) === "#") { e.preventDefault(); cvDive(n); }
     });
     cvFitNow();
+    // the stage can change size without a window resize (the head above it reflows): follow it
+    try {
+      if (typeof ResizeObserver !== "undefined") {
+        var ro = new ResizeObserver(function () { if (CV && CV.st === st && !CV.anim && (st.clientWidth !== CV.sw || st.clientHeight !== CV.sh)) cvResize(); });
+        ro.observe(st);
+      }
+    } catch (e) { /* no observer */ }
     // a web font that arrives late changes the text metrics: fit the names again then
     try {
       if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () {
@@ -2410,6 +2713,7 @@
   }
   function cvSet(vb) {
     var W = CV.st.clientWidth || 1, H = CV.st.clientHeight || 1;
+    CV.sw = W; CV.sh = H;
     CV.vb = { x: vb.x, y: vb.y, w: vb.w, h: vb.w * H / W };
     CV.k = W / vb.w;
     CV.svg.setAttribute("viewBox", [CV.vb.x, CV.vb.y, CV.vb.w, CV.vb.h].map(function (x) { return x.toFixed(3); }).join(" "));
@@ -2568,7 +2872,7 @@
     if (CV.settle) clearTimeout(CV.settle);
     if (f > 1) {
       var n = cvNodeAt(px, py);
-      if (n && n.href && n.href.charAt(0) === "#" && n.href !== location.hash && cvFill(n) >= CV_FILL) { cvDive(n); return; }
+      if (n && !n.data.esc && n.href && n.href.charAt(0) === "#" && n.href !== location.hash && cvFill(n) >= CV_FILL) { cvDive(n); return; }
     } else if (hasUp && CV.k <= CV.kfit / CV_UP) { cvLeave(); return; }
     // smaller than the whole level and not leaving: spring back
     CV.settle = setTimeout(function () {
@@ -3349,13 +3653,17 @@
         }
         return;
       }
+      var gc = t.closest(".diagram g.cluster");
+      if (gc && DG && DG.view && DG.view.all && !t.closest(".diagram g.node")) { clusterHot(gc, true); return; }
       var gn = t.closest(".diagram g.node");
       if (gn && DG) {
         var n = DG.nodes.filter(function (x) { return x.g === gn; })[0];
         nodeHot(gn, true);
         linkedClear();
         markPanel([hrefOf(gn)], eqsOfHref(hrefOf(gn)), null);
-        if (n && !n.fit) tipShow('<div class="tt">' + esc(n.data.label) + "</div>" + (n.data.sub ? "<div>" + esc(n.data.sub) + "</div>" : ""), gn.getBoundingClientRect());
+        if (n && n.data.esc) tipShow('<div class="tt">' + esc(n.data.label) + '</div><div>' + esc(flat(n.data.tip || "")) + "</div>" +
+          '<div class="muted">' + (n.data.href ? "Click to go there; " + MOD + "-click to look it up here." : "") + "</div>", gn.getBoundingClientRect());
+        else if (n && !n.fit) tipShow('<div class="tt">' + esc(n.data.label) + "</div>" + (n.data.sub ? "<div>" + esc(n.data.sub) + "</div>" : ""), gn.getBoundingClientRect());
         return;
       }
       var tile = t.closest(".tile");
@@ -3374,6 +3682,7 @@
       if (left("#panel a[href], #panel li[data-ef], #panel .eq[data-eq]")) linkedClear();
       if (left(".diagram g.edge")) { edgeHot(t.closest("g.edge"), false); tipHide(); linkedClear(); }
       else if (left(".diagram g.node")) { nodeHot(t.closest("g.node"), false); tipHide(); linkedClear(); }
+      else if (left(".diagram g.cluster")) clusterHot(null, false);
       else if (left(".tile")) { tileHot(t.closest(".tile"), false); tipHide(); linkedClear(); }
       if (left(".codewrap")) noteHot(null);
     });
@@ -3428,6 +3737,15 @@
       if (!t.closest("#crmenu,[data-crumbs]")) closeCrumbMenu();
       var lb = t.closest("[data-lkb]");
       if (lb) { e.preventDefault(); lkButton(lb); return; }
+      // a box or connector of a diagram: a click goes there, Cmd or Ctrl and click looks it up here
+      var dgn = t.closest(".diagram g.node");
+      if (dgn && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        var dk = hrefKey(hrefOf(dgn));
+        if (dk && lkValid(dk)) lkOpen(dk, false);
+        return;
+      }
       var lt = lkTarget(t);
       if (lt) {
         e.preventDefault();

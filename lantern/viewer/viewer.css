@@ -140,7 +140,7 @@ p.where { line-height: 1.8; }
 .diagram { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: var(--sp3); overflow: auto; }
 #view.dmode { display: flex; flex-direction: column; }
 #view.dmode > * { flex: none; }
-#view.dmode > .diagram { flex: 1 1 0; min-height: 280px; display: flex; align-items: center; align-items: safe center; }
+#view.dmode > .diagram { flex: 1 1 0; min-height: max(280px, 60vh); display: flex; align-items: center; align-items: safe center; }
 #view.dmode > .diagram.zoomed { display: block; }
 .zoomer { position: relative; margin: 0 auto; }
 .diagram svg { display: block; overflow: visible; }
@@ -540,3 +540,17 @@ body.vo-names-outline a.mx.mb { border: 1px solid color-mix(in srgb, var(--hb) 5
 .diagram svg g.cluster a:hover path, .diagram svg g.cluster a:hover polygon { stroke-width: 2.4; }
 .diagram svg g.cluster text { font-weight: 600; }
 .diagram:not(.htmltext) svg text { font-family: var(--font-ui, system-ui, sans-serif); }
+
+/* show everything: thin arrows between clusters; the finer ones only while the pointer is on a cluster */
+.diagram svg g.edge.later { display: none; }
+.diagram svg g.edge.later.show { display: inline; }
+.diagram svg g.cluster.hot > polygon, .diagram svg g.cluster.hot path { stroke-width: 2.2; }
+.diagram svg g.edge.allx.hot path:not(.ehit) { stroke-width: 1.6; }
+.diagram svg g.cluster text { pointer-events: none; }
+/* off-page connectors */
+.diagram svg g.node.esc { cursor: pointer; }
+.diagram svg g.node.esc.more { cursor: default; }
+.diagram svg g.edge.escedge.hot path:not(.ehit) { stroke-width: 1.8; }
+
+/* show everything: the resting cluster arrows stay faint until a cluster is under the pointer */
+g.edge.allx:not(.hot) path, g.edge.allx:not(.hot) polygon { opacity: 0.45; }

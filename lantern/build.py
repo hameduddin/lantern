@@ -593,6 +593,44 @@ def run_dot_view(dot, view):
     return (svg, err) if svg else run_dot(dot, src)
 
 
+def svg_boxes(svg):
+    """The box of every node of a Graphviz SVG, by node id: (x, y, w, h) in the drawing's own units."""
+    out = {}
+    for m in re.finditer(r'<g id="([^"]+)" class="node[^"]*">(.*?)</g>', svg or "", re.S):
+        nums = [float(x) for x in re.findall(r'(?:points|d)="([^"]+)"', m.group(2)) for x in re.findall(r"-?\d+(?:\.\d+)?", x)]
+        xs, ys = nums[0::2], nums[1::2]
+        if xs and ys:
+            out[m.group(1)] = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+    return out
+
+
+def escape_sides(views, C):
+    """Where each off-page connector's item lies, seen from this level, in the diagram of the level
+    where both show (the lowest common ancestor): the vector from the centre of the box holding this
+    level to the centre of the item's box, in points. The page puts the connector on that side."""
+    boxes = {}
+    for key, v in views.items():
+        here = v.get("here")
+        if here is None or not v.get("xnodes"):
+            continue
+        for n in v["xnodes"]:
+            outer = n.get("outer")
+            if not outer or outer.startswith("file:") or outer not in C.concepts:
+                continue
+            op = C.path(outer)
+            i = 0
+            while i < min(len(op), len(here)) and op[i] == here[i]:
+                i += 1
+            if i >= len(here):
+                continue
+            pk = "c/" + here[i - 1] if i else ""
+            if pk not in boxes:
+                boxes[pk] = svg_boxes((views.get(pk) or {}).get("svg"))
+            a, b = boxes[pk].get("n_" + _safe(here[i])), boxes[pk].get("n_" + _safe(outer))
+            if a and b:
+                n["vec"] = [round(b[0] + b[2] / 2 - a[0] - a[2] / 2, 1), round(b[1] + b[3] / 2 - a[1] - a[3] / 2, 1)]
+
+
 def view_dot(view):
     """Graphviz source for one view. Nodes link to '#...' routes, so the SVG is clickable."""
     out = [f"digraph G {{ graph [rankdir={view.get('rankdir', 'LR')}, splines=spline, nodesep=0.3, ranksep=0.5, "
@@ -922,6 +960,7 @@ class Builder:
         for fl in C.flows:
             add(C.path(fl["from"]), C.path(fl["to"]), 0, 0, fl["label"])
         v = self._assemble("c/" + cid if cid else "", nodes, nid, edges, stubs, self._title)
+        v["here"] = here
         # helper tools, tests and files not described yet stand in a column at the side: their
         # links are listed, not drawn across the pipeline
         side = {nid[i] for i in items if not i.startswith("file:") and self.is_side(i)}
@@ -946,7 +985,7 @@ class Builder:
             nodes.append({"id": nid, "label": os.path.basename(p), "href": "#f/" + p, "tip": p, "nolabel": True})
             lines.append(f'{ind}{q(nid)} [label={q(os.path.basename(p))}, URL={q("#f/" + p)}, id={q(nid)}, tooltip={q(p)}, '
                          'shape=box, style="rounded,filled", fillcolor="#ffffff", color="#9aa5b5", fontsize=10, '
-                         'margin="0.14,0.05", height=0.3, target="_self"];')
+                         'margin="0.14,0.05", height=0.3, target="_self", class="allf"];')
             return nid
 
         def grid(ind, ends, cols):
@@ -1000,39 +1039,54 @@ class Builder:
             name = lambda x: C.concepts[x]["title"]
             ends = [concept(r, 1) for r in C.roots]
             grid("  ", [e for e in ends if e], KCOLS)
-        # arrows between stages only (the children of the roots), or, for layers, only the layer breaks:
-        # everything finer would be a tangle at this scale
+        # arrows between sibling clusters, the code links summed: one thin line per pair (both ways in
+        # one line), drawn at rest only between the top-level clusters; the page shows the others when
+        # the pointer is on one of their clusters
         if by == "layer":
             rank = {lid: i for i, lid in enumerate(C.layer_order)}
             side = lambda x: (C.layers.get(x) or {}).get("side")
-            up = lambda x: x
+            chain_of = lambda x: [x]
         else:
-            stage = {}
-            for r in C.roots:
-                for k in (C.concepts[r]["children"] or [r]):
-                    stack = [k]
-                    while stack:
-                        x = stack.pop()
-                        stage[x] = k
-                        stack.extend(C.concepts[x]["children"])
-            up = lambda x: stage.get(x, x)
-        agg = defaultdict(lambda: [0, 0])
+            chain_of = lambda x: C.path(x)
+        agg = defaultdict(lambda: [0, 0, 0, 0])  # (a, b) sorted -> calls a to b, other a to b, calls b to a, other b to a
+        depth = {}
         for (fa, fb), (calls, other) in self.flinks.items():
             a, b = owner.get(self.file_by_id[fa]["path"]), owner.get(self.file_by_id[fb]["path"])
-            a, b = (up(a), up(b)) if a and b else (None, None)
-            if by == "layer" and a and b and (side(a) or side(b) or rank[a] <= rank[b]):
+            if not a or not b or a == b:
                 continue
-            if a and b and a != b:
-                agg[(a, b)][0] += calls
-                agg[(a, b)][1] += other
+            pa, pb = chain_of(a), chain_of(b)
+            i = 0
+            while i < min(len(pa), len(pb)) and pa[i] == pb[i]:
+                i += 1
+            if i >= len(pa) or i >= len(pb):
+                continue  # one holds the other: not an arrow between clusters
+            x, y = pa[i], pb[i]
+            k = (x, y) if x < y else (y, x)
+            d = agg[k]
+            o = 0 if k[0] == x else 2
+            d[o] += calls
+            d[o + 1] += other
+            depth[k] = i
         edges = []
-        for (a, b), (calls, other) in sorted(agg.items()):
-            n = calls + other
-            tip = f"{name(a)} to {name(b)}: " + _count_text(calls, other)
-            edges.append({"from": anchors[a], "to": anchors[b], "count": n, "calls": calls, "other": other, "flow": False, "tip": tip})
-            lines.append(f'  {q(anchors[a])} -> {q(anchors[b])} [ltail={q("cluster_" + _safe(a))}, lhead={q("cluster_" + _safe(b))}, '
-                         f'id="e{len(edges) - 1}", tooltip={q(tip)}, color={q("#c0392b" if by == "layer" else "#8a94a6a0")}, arrowsize=0.6, '
-                         f'penwidth={min(3.0, 0.6 + 0.4 * n ** 0.35):.2f}, constraint=false];')
+        for (a, b), (c1, o1, c2, o2) in sorted(agg.items()):
+            n = c1 + o1 + c2 + o2
+            brk = by == "layer" and not side(a) and not side(b) and ((c1 + o1 and rank[a] > rank[b]) or (c2 + o2 and rank[b] > rank[a]))
+            parts = []
+            if c1 + o1:
+                parts.append(f"{name(a)} to {name(b)}: " + _count_text(c1, o1))
+            if c2 + o2:
+                parts.append(f"{name(b)} to {name(a)}: " + _count_text(c2, o2))
+            tip = "; ".join(parts)
+            rest = (depth[(a, b)] == 0 and brk) if by == "layer" else depth[(a, b)] <= 1  # stages count as top level
+            ka, kb = "k_" + _safe(a), "k_" + _safe(b)
+            fwd, back = bool(c1 + o1), bool(c2 + o2)
+            src, dst = (a, b) if fwd else (b, a)
+            edges.append({"from": anchors[src], "to": anchors[dst], "count": n, "calls": c1 + c2, "other": o1 + o2, "flow": False,
+                          "tip": tip, "ka": ka, "kb": kb, "ks": "k_" + _safe(src), "rest": rest, "both": fwd and back, "brk": brk})
+            lines.append(f'  {q(anchors[src])} -> {q(anchors[dst])} [ltail={q("cluster_" + _safe(src))}, lhead={q("cluster_" + _safe(dst))}, '
+                         f'id="e{len(edges) - 1}", class={q("allx" + ("" if rest else " later") + (" brk" if brk else ""))}, tooltip={q(tip)}, '
+                         f'color={q("#c0392b" if brk else "#7d8796")}, arrowsize=0.5, penwidth=0.8, constraint=false'
+                         + (', dir=both' if fwd and back else '') + '];')
         src = ('digraph G { graph [compound=true, rankdir=TB, nodesep=0.15, ranksep=0.25, bgcolor="transparent", '
                'fontname="Helvetica", pad=0.3]; node [fontname="Helvetica"]; edge [fontname="Helvetica"];\n'
                + "\n".join(lines) + "\n}\n")
@@ -1112,7 +1166,7 @@ class Builder:
             x[0] += e["calls"]
             x[1] += e["other"]
             x[2] += [f for f in e["flows"] if f not in x[2]]
-        xnodes, xedges = [], []
+        xnodes, xedges, byid = [], [], {}
         for d in ("in", "out"):
             ranked = sorted(per[d].items(), key=lambda kv: (-(len(kv[1]["flows"]) * 1000 + kv[1]["calls"] + kv[1]["other"]), title_of(kv[0])))
             keep, rest = ranked[:self.ESC_CAP], ranked[self.ESC_CAP:]
@@ -1120,11 +1174,17 @@ class Builder:
                 keep = ranked[:self.ESC_CAP - 1]
                 rest = ranked[self.ESC_CAP - 1:]
             for outer, s in keep:
-                xid = f"x_{d}_{_safe(outer)}"
+                # one connector per outside item: an item this level both uses and is used by has one box
+                xid = f"x_{_safe(outer)}"
                 word = "Used by" if d == "in" else "Uses"
-                xnodes.append({"id": xid, "label": title_of(outer), "href": _href(outer), "esc": d, "bold": False, "wrap": 22,
-                               "tip": f"{word} {title_of(outer)}: " + ("; ".join(s["flows"]) + "; " if s["flows"] else "")
-                               + _count_text(s["calls"], s["other"])})
+                tip = f"{word} {title_of(outer)}: " + ("; ".join(s["flows"]) + "; " if s["flows"] else "") + _count_text(s["calls"], s["other"])
+                if xid in byid:
+                    byid[xid]["esc"] = "both"
+                    byid[xid]["tip"] += ". " + tip
+                else:
+                    byid[xid] = {"id": xid, "label": title_of(outer), "href": _href(outer), "esc": d, "bold": False, "wrap": 22,
+                                 "outer": outer, "tip": tip}
+                    xnodes.append(byid[xid])
                 # described flows each get an arrow; plain code links only one, from the inner box
                 # with the most of them, so the edge of the diagram does not fill with lines
                 inn = sorted(s["inner"].items())
@@ -1579,19 +1639,13 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
             res = dict(zip(views, ex.map(lambda v: run_dot_view(dot, v), views.values())))
         bad = 0
-        drawn = lambda k: k in ("", "L") or (k.startswith("c/") and C.concepts.get(k[2:], {}).get("children"))
-        withx = {k: dict(v, with_esc=True) for k, v in views.items() if v.get("xnodes") and v.get("nodes") and drawn(k)}
-        with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-            resx = dict(zip(withx, ex.map(lambda v: run_dot_view(dot, v), withx.values())))
-        for k, (svg, err) in resx.items():
-            if svg:
-                views[k]["svgx"] = svg
         for k, (svg, err) in res.items():
             views[k]["svg"] = svg
             if err:
                 bad += 1
                 if bad <= 3:
                     warn(f"dot failed on view {k or '(top)'}: {err.strip()[:200]}")
+        escape_sides(views, C)
     else:
         warn("Graphviz 'dot' not found: the page lists nodes and links instead of drawing diagrams "
              "(brew install graphviz)")
