@@ -134,6 +134,23 @@ notes' sympy references.
    Python access to single C++ functions needs bindings (nanobind) for a chosen API; the Catch2
    route works without them.
 
+### Micro tests: "try this function" (owner clarification)
+
+The owner means quick probes of one function, not regression suites. Deterministic recipe:
+- From the index: the signature (parameter and return types), its header, and real call sites.
+- Arguments: copied from a real call site when one exists (e.g. a test's `Mapping::malik(4, 60)`),
+  otherwise from a per-project recipe table that says how to build each type once (double -> 0.5,
+  cplx -> 0.3+0.1i, Eigen vector -> seeded random of size n, Mapping -> identity or malik(4, 60),
+  Problem -> cases::channel_os(40, 5000), PETSc-needing calls -> wrapped in the PETSc init guard).
+- A template writes a tiny .cpp: includes, builds the arguments, calls the function, prints the
+  result (and time), with optional checks (finite, no throw, a family invariant). It compiles
+  against the built library in a scratch directory and runs; the snippet is shown and editable.
+- Faster later: clang-repl (in Homebrew LLVM) with the library loaded as a shared object gives a
+  C++ prompt per function with no compile cycle; Python bindings (nanobind) for a chosen API give
+  the same in Python.
+- In the viewer: "Try it" on a function opens the generated snippet in the sheet; run through the
+  local helper; the output is logged as an event so the assistant sees it too.
+
 ## Appendix: the prompts used for vesuvius (first drafts of the skills)
 
 These were run as one-off agents on 2026-12-03. Paths refer to that session's scratch folders.
