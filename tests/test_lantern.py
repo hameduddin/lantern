@@ -251,10 +251,11 @@ class SampleIndex(unittest.TestCase):
         link = [l for l in sysv["links"] if l.get("from") == "app" and l.get("to") == "geometry"]
         self.assertEqual(link[0]["flows"], ["a list of shapes"])
         self.assertGreater(link[0]["calls"], 0)
-        # inside geometry, the calls from main appear as a stub on the edge, never floating
+        # inside geometry, the calls from main are listed under the diagram ("Used by"), not drawn
         stubs = [l for l in data["views"]["c/geometry"]["links"] if l.get("stub") == "in"]
         self.assertTrue(any(l["outer"] == "app" for l in stubs))
-        self.assertTrue(any(n.get("style") == "stub" and n["href"] == "#c/app" for n in data["views"]["c/geometry"]["nodes"]))
+        self.assertTrue(any(s["href"] == "#c/app" for s in data["views"]["c/geometry"]["ends"]["usedby"]))
+        self.assertFalse(any(n.get("style") == "stub" for n in data["views"]["c/geometry"]["nodes"]))
         # explanations, stale flags, unindexed members as text
         files = {f["path"]: f for f in data["files"]}
         self.assertEqual(files["src/main.cpp"].get("stale"), 1)
@@ -304,7 +305,7 @@ class SampleIndex(unittest.TestCase):
         data, html, _, log = self.build_page("full.html", dot=DOT, texbin=TEXBIN)
         svg = data["views"]["c/geometry"]["svg"]
         self.assertTrue(svg.startswith("<svg"))
-        self.assertIn('href="#c/app"', svg)  # the stub is a link
+        self.assertNotIn('href="#c/app"', svg)  # links that leave the level are listed, not drawn
         self.assertIn('href="#c/geometry.area"', svg)
         self.assertTrue(data["math"]["geometry.shape:area"]["img"].startswith("data:image/svg+xml;base64,"))
         broken = data["math"]["geometry.shape:broken"]

@@ -56,7 +56,7 @@ class Content:
                 continue
             self.concepts[c["id"]] = {
                 "id": c["id"], "title": c.get("title") or c["id"], "plain": c.get("plain", ""),
-                "analogy": c.get("analogy", ""), "parent": c.get("parent"), "order": c.get("order", 0),
+                "analogy": c.get("analogy") or "", "parent": c.get("parent"), "order": c.get("order", 0),
                 "members": list(c.get("members") or []), "math": list(c.get("math") or []), "children": []}
         for c in self.concepts.values():
             if c["parent"] is not None and c["parent"] not in self.concepts:
@@ -82,11 +82,11 @@ class Content:
                 self.file_concept[m] = c["id"]
         unplaced = sorted(p for p in paths if p not in self.file_concept)
         if unplaced:
-            warn(f"{len(unplaced)} indexed files are in no concept; they go to 'Not placed yet'")
+            warn(f"{len(unplaced)} indexed files are in no concept; they go to 'Other files'")
             host = "system" if "system" in self.concepts else (self.roots[0] if len(self.roots) == 1 else None)
             self.concepts[UNPLACED] = {
-                "id": UNPLACED, "title": "Not placed yet", "analogy": "", "parent": host, "order": 10 ** 6,
-                "plain": "Indexed files that the knowledge files do not place in any concept yet.",
+                "id": UNPLACED, "title": "Other files", "analogy": "", "parent": host, "order": 10 ** 6,
+                "plain": "Files that no stage describes yet: they are part of the code but not of the explanation.",
                 "members": unplaced, "math": [], "children": []}
             if host is None:
                 self.roots.append(UNPLACED)
@@ -130,7 +130,7 @@ class Content:
             ext = {str(k): [str(p) for p in v] for k, v in (l.get("external") or {}).items()}
             self.layers[l["id"]] = {
                 "id": l["id"], "title": l.get("title") or l["id"], "plain": l.get("plain", ""),
-                "analogy": l.get("analogy", ""), "order": l.get("order", i), "side": bool(l.get("side")),
+                "analogy": l.get("analogy") or "", "order": l.get("order", i), "side": bool(l.get("side")),
                 "members": [], "external": ext}
             for m in l.get("members") or []:
                 if m in self.file_layer:
@@ -142,10 +142,10 @@ class Content:
             return
         left = sorted(p for p in paths if p not in self.file_layer)
         if left:
-            warn(f"{len(left)} indexed files are in no layer; they go to 'Not in a layer yet'")
+            warn(f"{len(left)} indexed files are in no layer; they go to 'Other files'")
             self.layers[UNLAYERED] = {
-                "id": UNLAYERED, "title": "Not in a layer yet", "plain": "Indexed files that the knowledge files do "
-                "not place in any layer yet.", "analogy": "", "order": 10 ** 6, "side": True,
+                "id": UNLAYERED, "title": "Other files", "plain": "Files that no layer describes yet: they are "
+                "part of the code but not of the explanation.", "analogy": "", "order": 10 ** 6, "side": True,
                 "members": left, "external": {}}
             for p in left:
                 self.file_layer[p] = UNLAYERED
@@ -416,9 +416,9 @@ def wrap(text, width=24):
     return lines or [""]
 
 
-def run_dot(dot, src, engine=None):
+def run_dot(dot, src, engine=None, extra=()):
     try:
-        r = subprocess.run([dot, "-Tsvg"] + (["-K" + engine] if engine else []), input=src.encode("utf-8"),
+        r = subprocess.run([dot, "-Tsvg"] + (["-K" + engine] if engine else []) + list(extra), input=src.encode("utf-8"),
                            capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as e:
         return None, str(e)
@@ -430,6 +430,31 @@ def run_dot(dot, src, engine=None):
     svg = re.sub(r"<title>[^<]*</title>", "", svg)  # node ids
     svg = re.sub(r'\sxlink:title="[^"]*"', "", svg)  # the page shows its own cards instead of tooltips
     return re.sub(r">\s+<", "><", svg), None
+
+
+def run_dot_view(dot, view):
+    """Lay out a view. The faint code links (hidden until the reader asks for them) must not
+    spread the layout: the drawing is laid out without them, then they are routed over the fixed
+    positions (neato -n2)."""
+    src = view_dot(view)
+    lines = src.split("\n")
+    is_cl = [("->" in l and 'class="codelink"' in l) for l in lines]
+    neato = os.path.join(os.path.dirname(dot), "neato")
+    if view.get("engine") or not any(is_cl) or not os.path.exists(neato):
+        return run_dot(dot, src, view.get("engine"))
+    main = "\n".join(l for l, c in zip(lines, is_cl) if not c)
+    try:
+        r = subprocess.run([dot, "-Tdot"], input=main.encode("utf-8"), capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return run_dot(dot, src)
+    if r.returncode != 0:
+        return run_dot(dot, src)
+    laid = r.stdout.decode("utf-8").rstrip()
+    if not laid.endswith("}"):
+        return run_dot(dot, src)
+    merged = laid[:-1] + "\n".join(l for l, c in zip(lines, is_cl) if c) + "\n}\n"
+    svg, err = run_dot(neato, merged, None, ["-n2"])
+    return (svg, err) if svg else run_dot(dot, src)
 
 
 def view_dot(view):
@@ -487,7 +512,7 @@ def view_dot(view):
         out.append(" { rank=same; " + "; ".join(q(i) for i in ids) + "; }")
     # parts outside a described pipeline (helper tools, tests, files not placed yet) stand in a compact
     # column beside the pipeline, starting at its first stage, instead of wherever their links pull them
-    flow_ids = {x for e in view["edges"] if e.get("flow") for x in (e["from"], e["to"])}
+    flow_ids = {x for e in view["edges"] if e.get("flow") and not e.get("codelink") for x in (e["from"], e["to"])}
     if flow_ids:
         side = [n["id"] for n in view["nodes"] if n.get("style") != "stub" and n["id"] not in flow_ids]
         heads = [n["id"] for n in view["nodes"] if n.get("style") != "stub" and n["id"] in flow_ids
@@ -510,12 +535,12 @@ def view_dot(view):
             attrs["class"] = "brk"
             if e.get("constraint") is False:
                 attrs["constraint"] = "false"
-        elif e.get("flow"):
+        elif e.get("flow") and not e.get("codelink"):
             attrs.update(color="#2f5d9e", fontcolor="#2f5d9e", penwidth="1.6")
         elif e.get("codelink"):
             # code links between parts that also have described flows: drawn faint, without moving
             # the layout, and hidden until the reader asks for them
-            attrs.update(style="dashed", color="#b4bccb", constraint="false", penwidth="0.8", arrowsize="0.5")
+            attrs.update(style="dashed", color="#b4bccb", constraint="false", weight="0", penwidth="0.8", arrowsize="0.5")
             attrs["class"] = "codelink"
             attrs.pop("label", None)
         else:
@@ -738,7 +763,26 @@ class Builder:
                 add(self.fpath(pa), self.fpath(pb), calls, other, pair=("f", fa, fb))
         for fl in C.flows:
             add(C.path(fl["from"]), C.path(fl["to"]), 0, 0, fl["label"])
-        return self._assemble("c/" + cid if cid else "", nodes, nid, edges, stubs, self._title)
+        v = self._assemble("c/" + cid if cid else "", nodes, nid, edges, stubs, self._title)
+        # helper tools, tests and files not described yet stand in a column at the side: their
+        # links are listed, not drawn across the pipeline
+        side = {nid[i] for i in items if not i.startswith("file:") and self.is_side(i)}
+        if side and len(side) < len(items):
+            for e in v["edges"]:
+                if e["from"] in side or e["to"] in side:
+                    e["codelink"] = True
+            v["codelinks"] = sum(1 for e in v["edges"] if e.get("codelink"))
+        return v
+
+    def is_side(self, cid):
+        """A concept beside the pipeline: the files not placed yet, or one whose files mostly (three
+        in four) sit in side layers (tests, tools)."""
+        if cid == UNPLACED:
+            return True
+        files = self.files_under(cid)
+        L = self.C.layers
+        side = sum(1 for p in files if L.get(self.C.file_layer.get(p), {}).get("side"))
+        return bool(files) and bool(L) and side * 4 >= len(files) * 3
 
     def _title(self, x):
         if x.startswith("file:"):
@@ -758,33 +802,22 @@ class Builder:
                               "tip": f"{title_of(a)} to {title_of(b)}: " + (flows + "; " if flows else "") + cnt,
                               "calls": e["calls"], "other": e["other"], "top": self.top_links(e.get("pairs"))})
             links.append({"from": a, "to": b, "flows": e["flows"], "calls": e["calls"], "other": e["other"]})
-        stub_nodes = {}
+        # links that leave this level are not drawn: the page lists them in one line under the
+        # diagram ("Used by: ...", "Uses: ..."), strongest first
+        ext = {}
         for (d, inner, outer), e in sorted(stubs.items()):
-            sid = f"stub_{d}_{_safe(outer)}"
-            s = stub_nodes.setdefault(sid, {"id": sid, "dir": d, "target": outer, "calls": 0, "other": 0, "flows": []})
+            s = ext.setdefault((d, outer), {"target": outer, "href": _href(outer), "title": title_of(outer),
+                                            "calls": 0, "other": 0, "flows": []})
             s["calls"] += e["calls"]
             s["other"] += e["other"]
             s["flows"] += [f for f in e["flows"] if f not in s["flows"]]
-            n = e["calls"] + e["other"]
-            flows = "; ".join(e["flows"])
-            label = (flows + (f" ({n})" if n else "")) if flows else (str(n) if n > 1 else "")
-            ends = (nid[inner], sid) if d == "out" else (sid, nid[inner])
-            out_edges.append({"from": ends[0], "to": ends[1], "label": label, "flow": bool(flows), "count": n,
-                              "tip": (flows + "; " if flows else "") + _count_text(e["calls"], e["other"]),
-                              "calls": e["calls"], "other": e["other"], "top": self.top_links(e.get("pairs"))})
             links.append({"stub": d, "inner": inner, "outer": outer, "flows": e["flows"],
                           "calls": e["calls"], "other": e["other"]})
-        for s in stub_nodes.values():
-            t = title_of(s["target"])
-            n = s["calls"] + s["other"]
-            if s["dir"] == "out":
-                verb = "calls into" if s["calls"] else ("uses" if n else "feeds")
-            else:
-                verb = "called from" if s["calls"] else ("used by" if n else "fed by")
-            nodes.append({"id": s["id"], "label": f"{verb} {t}" + (f" ({n})" if n else ""), "wrap": 22, "bold": False,
-                          "style": "stub", "href": _href(s["target"]), "rank": "sink" if s["dir"] == "out" else "source",
-                          "tip": f"{verb} {t}: " + "; ".join(s["flows"] + [_count_text(s["calls"], s["other"])])
-                          + ". Click to go there."})
+        ends = {"usedby": [], "uses": []}
+        for (d, _), s in ext.items():
+            ends["uses" if d == "out" else "usedby"].append(s)
+        for k in ends:
+            ends[k].sort(key=lambda s: (-(s["calls"] + s["other"]), s["title"]))
         if any(e["flow"] for e in out_edges):
             inner_ids = set(nid.values())
             for e in out_edges:
@@ -792,7 +825,7 @@ class Builder:
                     e["codelink"] = True
         flows = any(e["flow"] for e in out_edges)
         return {"key": key, "nodes": nodes, "edges": out_edges, "links": links, "rankdir": "TB" if flows else "LR",
-                "codelinks": sum(1 for e in out_edges if e.get("codelink"))}
+                "codelinks": sum(1 for e in out_edges if e.get("codelink")), "ends": ends}
 
     # ---- where it lives: the folders
 
@@ -1217,7 +1250,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     if dot:
         log(f"laying out {len(views)} diagrams with {dot}")
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-            res = dict(zip(views, ex.map(lambda v: run_dot(dot, view_dot(v), v.get("engine")), views.values())))
+            res = dict(zip(views, ex.map(lambda v: run_dot_view(dot, v), views.values())))
         bad = 0
         for k, (svg, err) in res.items():
             views[k]["svg"] = svg
@@ -1239,7 +1272,9 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         labels.add(a["label"])
         anchor_by_file[a["file"]].append(a["label"])
         for s in a["symbols"]:
-            anchor_by_sym[s].append(a["label"])
+            # a symbol name is not unique (every program has a main): an anchor that names its file
+            # applies only to the symbol of that name in that file
+            anchor_by_sym[(a["file"] if a["file"] not in ("", "-") else None, s)].append(a["label"])
     for e in C.symbols.values():
         labels.update(e.get("math") or [])
     for f in B.files:
@@ -1273,7 +1308,8 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
             rec["p"] = e["plain"]
             if e.get("sha256") and e["sha256"] not in entry_hashes[id(e)]:
                 rec["stale"] = 1
-        math = list(dict.fromkeys((e.get("math") or []) + anchor_by_sym.get(s["qualified_name"], [])))
+        math = list(dict.fromkeys((e.get("math") or []) + anchor_by_sym.get((path, s["qualified_name"]), [])
+                                  + anchor_by_sym.get((None, s["qualified_name"]), [])))
         if math:
             rec["m"] = math
         if B.callers.get(s["id"]):
@@ -1456,11 +1492,11 @@ def resolve_refs(C, B, sym_out, files_out, eqs, warn):
     resolve = ref_resolver(C, B, sym_out, files_out, eqs)
     texts = [("#", C.project.get("plain", ""))]
     for cid, c in C.concepts.items():
-        texts.append(("#c/" + cid, c["plain"] + " " + c.get("analogy", "")))
+        texts.append(("#c/" + cid, (c["plain"] or "") + " " + (c.get("analogy") or "")))
     for fl in C.flows:
         texts.append(("#c/" + fl["from"], fl["label"]))
     for lid, l in C.layers.items():
-        texts.append(("#l/" + lid, l["plain"] + " " + l.get("analogy", "")))
+        texts.append(("#l/" + lid, (l["plain"] or "") + " " + (l.get("analogy") or "")))
     for i, f in enumerate(files_out):
         texts.append(("#f/" + f["path"], f.get("plain") or ""))
         for g in f.get("regions") or []:
