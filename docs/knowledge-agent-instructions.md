@@ -1,219 +1,228 @@
 # Building a project's knowledge database: instructions for the knowledge agent
 
-Draft 3, 2026-12-03 (checked against how the vesuvius knowledge was actually built; section 10 lists what that run taught). Written with Sofia Flow as the first user after vesuvius, but generic: the
-agent applies them to the project it works in, filling in the project facts of section 1 from the
-project's own documents. Read all of this before starting, then Lantern's README.md (file formats,
-commands) and docs/knowledge-pipeline.md (pipeline and the rules learned so far).
+Draft 4, 2026-12-03. Generic; written with Sofia Flow as the next project after vesuvius. The agent
+works autonomously: nothing here waits for a person to review or confirm. Every judgement the agent
+makes is backed by evidence and checked by tests it runs itself (sections 5 and 6), and the report
+says what each test gave. Read Lantern's README.md (formats, commands, schema) with this.
 
-## 1. Before starting: the project facts
+## 1. What is built, from what
 
-Find these in the project's own instructions and documents, and write them at the top of your
-report. Every later step refers to them.
+```
+project repository (code, build files, docs, math notes, tests, history)
+   -> lantern index     -> index database        facts extracted by tools, no judgement
+   -> the agent         -> knowledge files       judgement, backed by evidence from the index
+   -> lantern build-db  -> knowledge database    index + knowledge + checks, queryable
+   -> lantern build     -> the page
+```
 
-- The commit you describe, and why that one (for a project in active development: its latest
-  reviewed or accepted state, not a work in progress).
-- The project's rules for agents: branches, records, logs, locks, review processes, files other
-  sessions own. Your work must not touch any of them (section 2).
-- The authoritative documents, in order of authority (specification, plan, mathematical notes,
-  design or skeleton documents, conventions), and the code's citation conventions (equation tags,
-  requirement ids, decision ids).
-- Independence rules: any agent or partition that must not see certain material (for example an
-  oracle that writes expected values without reading the implementation), and any rule about
-  material from other projects.
-- Naming and notation rules (symbols, variable names, words to avoid), and the project's glossary.
-- The build configuration that matters, and where its compile commands are.
-- The languages, and which files of each are code worth indexing.
+The index database is the agent's ground truth about the code: which files and symbols exist,
+where each starts and ends, what calls, includes and uses what. The knowledge files add what tools
+cannot know: what the parts mean, how they group into ideas, why they are as they are. Knowledge
+never contradicts the index; when it seems to, the index is right or the index is broken, and
+either way it goes in the report.
 
-## 2. Isolation
+## 2. Inputs to consider
 
-- Work in your own clone, on your own branch, started at the commit of section 1. Commit only
-  there. Never commit to, merge, push or rebase the project's other branches; never write into
-  other sessions' clones or build directories.
-- Write nothing into the project's records (logs, decision records, review files, plans, task
-  files) and take no ids from their sequences. Run none of the project's tools that change state,
-  take locks or start long builds. Read-only tools are fine.
-- Do not configure or build the project. Index with an existing compile commands file (a copy);
-  if it is stale for your commit, say so in the report.
-- Knowledge files live in `docs/lantern/` on your branch until the owner decides where they go.
-- **Independence.** Knowledge notes describe the implementation, so the knowledge files, the
-  databases and the page are implementation material. If the project has an agent or partition
-  that must not see the implementation, none of this may be placed where it reads, and notes on
-  that partition's own files describe what they check, against what, and why, without restating
-  its expected values or tolerances as numbers. Use nothing from another project as input
-  (its knowledge, databases, pages or results); other projects' files are format examples only.
+Gather all of these before writing anything. Each is evidence for some part of the knowledge.
 
-## 3. Sources and authority
+| Input | Where | What it tells you | Used for |
+| --- | --- | --- | --- |
+| Index database | `lantern index` output | files, symbols with extents and signatures, calls, includes, uses, statements | everything: coverage, graphs, regions, checks |
+| Entry points | `main` functions, scripts with a main block, the project's run commands | where execution starts | the order of stages (5.1, signal A) |
+| Example runs | case or input files, examples, test inputs, run scripts | which paths real runs take, which options matter | stages, flows, parameters |
+| Build system | CMakeLists, targets, libraries, presets, compile commands | which files are compiled together, as which library or program | groups (signal C), layers |
+| Code text | headers and sources, header comments, docstrings | declared intent, contracts, equation tags | notes, regions |
+| Namespaces and names | the index (qualified names) | the authors' own grouping | groups (signal C) |
+| Folder structure | the file tree | the authors' physical grouping | groups (signal C), the Files view |
+| Specification, plan, design docs, README | the project's documents | intended structure, vocabulary, the authors' own diagrams | stages and names (signal D) |
+| Mathematical notes | LaTeX sources, label tables, tag tables | what each part computes, in which order | stages of numerical code, math links, region order |
+| Tests and verification | test files, tags, references | what each part must do; which parts are tested together | groups (signal E), notes, facts |
+| Version history | `git log --name-only` | files that change together | groups (signal F) |
+| Written record | decisions, reviews, logs | why things are as they are | notes (cited by id), findings |
+| Project rules | the project's agent instructions | what the agent may touch, independence rules, naming | section 3 |
+| Glossary, parameter lists | the project's documents | vocabulary, inputs with units and ranges | glossary, facts |
 
-Read, in the order of section 1: the specification and plan, the mathematical notes (always the
-LaTeX source, never text extracted from a PDF), design and skeleton documents, the code with its
-header comments and tags, the tests and verification material, the tools. The project's written
-record (decisions, reviews, reports, logs) explains why code is as it is: cite it by id where it
-explains a choice; do not restate it.
+## 3. The index database
 
-When documents, comments and code disagree, the note says what the code does, and the
-disagreement goes into the report as a finding with file and line. Never resolve it silently.
+Build it first: `lantern index <repo> --db <name>.index.sqlite` with `docs/lantern/lantern.toml`
+(languages, a copy of the build's compile commands, excludes for vendored code, build trees and
+data files, the paths of each language to index). Check its coverage before anything else: every
+source file that should be indexed is in `files`, and files that failed to parse are listed and
+fixed in the configuration or reported.
 
-## 4. Language
+Tables (read with SQLite; schema in Lantern's README):
+- `files`: path, language, text, sha256, line count, module.
+- `symbols`: key, qualified name, kind (function, method, class, struct, field, variable, macro,
+  namespace, ...), file, start and end line, signature, documentation comment, code hash.
+- `relationships`: `calls`, `includes`, `uses` between symbols and files, with the site
+  (file, line). The call graph, the include graph and the use graph come from here.
+- `occurrences`: every reference to a symbol, with the enclosing symbol.
+- `statements`: statements per function with kind, extent and parent (for regions and
+  standard-form line notes).
+- `modules`, `commits`, `facts` (from the project plugin).
 
-- The project's naming and notation rules, from its own documents.
-- Plain, precise language for a reader who knows the science but not this code. Proper technical
-  terms (input parameters, time step, eigenvalue, execution space); never baby talk; a term is
-  explained once, in the glossary, not in every note.
-- No em dashes. No quotes around names of parts of the code; write the name, or a `[[link]]`.
-- A note says something the code does not: never repeat the code text, never repeat the title in
-  the body, never pad.
+What it is used for:
+- Coverage: the list of files and symbols that must have knowledge; `lantern check` compares the
+  knowledge with it.
+- Evidence for concepts and layers (section 5): call order from entry points, graphs for
+  clustering, coupling between candidate groups.
+- Flows: which calls cross between two concepts, and the types in those calls' signatures (what
+  data passes).
+- Regions: symbol extents and statements give the boundaries; regions never cut a statement.
+- Checks: every name a note mentions exists; every claim about who calls what matches
+  `relationships`.
+- Keys: knowledge refers to symbols by their key or qualified name (`name@path` when the same
+  name is defined in several files), never by line number alone.
 
-## 5. Steps
+When the code moves on, re-index, then `lantern reanchor` and `lantern check`; regenerate only
+what is stale.
 
-Two checkpoints break the run (section 5a): the owner looks at the concepts and layers before any
-notes are written, and a pilot of a few files goes through notes, regions and verification before
-the work is scaled up.
+## 4. Isolation and independence
 
-In this order. Commit at the end of each step (messages end with the attribution line the project
-uses) and run `lantern check` after each.
+- Own clone and branch at the project's latest accepted commit; commit only there; never merge,
+  push, or write into other branches, clones, build directories or the project's records; run
+  none of the project's tools that change state or take locks; do not build the project.
+- Knowledge describes the implementation. If the project has an agent or partition that must not
+  see the implementation, keep all knowledge material away from what it reads, and describe that
+  partition's files without restating its expected values. Use nothing from other projects as
+  input.
 
-**0. Configure, index, estimate.** Write `docs/lantern/lantern.toml` (languages, the compile
-commands copy, excludes for vendored code, build trees, generated files and data files, Python
-paths, modules from the project's own block or component structure). Index. Report files,
-symbols and relationships per language and every file that failed to parse. Estimate the cost of
-steps 1 to 8 (items, model, tokens) before going on.
+## 5. Concepts: stages, groups and flows
 
-**1. Project, concepts, flows** (strongest model). The project in a few sentences: what it
-computes, for whom, inputs, outputs. A concept tree named for roles and ideas, which may cut
-across folders: one root for the program with inputs and outputs beside it, stages, then
-sub-concepts. If the project has its own overview or skeleton diagrams, start from them so the
-page and the project's documents tell the same story, and check them against the code. Every
-indexed file in exactly one leaf concept; tests, verification and tools in their own concepts,
-joined by flows to what they check or generate. Flows name the data that passes.
+There is no method that is right by construction: concepts are a judgement about what the code is
+for. What can be made reliable is the process: derive candidates from several independent signals,
+choose the structure they support, and accept it only when it passes measurable tests.
 
-**2. Layers** (strongest model). From the project's stated dependency rules and any tool that
-enforces them, checked against the index's relationships. List every layer break the index shows,
-with files; never shape the layers to hide one. External libraries as an external layer; tests,
-verification and tools as side layers. Respect the size budget: about 9 parts per level, grouped
-into tiers when there are more.
+### 5.1 Signals (compute them; most are queries on the index database)
 
-**Checkpoint A (owner).** Stop after steps 1 and 2: send the owner the concept tree, the flows and
-the layers (screenshots of the overview, one stage and the Architecture view, plus the list of
-layer breaks). Notes written before the concepts are right are wasted; on vesuvius the concepts
-were renamed twice after the owner looked.
+- **A. Execution order.** From each entry point, walk the call graph in call-site order (line
+  order within each function, depth first, a few levels deep), and also follow one or two example
+  runs through it. The sequence of large subtrees a run passes through is the candidate list of
+  stages, in order (read settings, set up, compute, analyse, write). Where several entry points
+  exist, the stages are the union, and the programs are the inputs and outputs around them.
+- **B. Data flow.** For each call that crosses between candidate parts, the types of its arguments
+  and result (from signatures). The types that pass between stages name the flows (matrices,
+  fields, eigenpairs, statistics).
+- **C. The authors' grouping.** Build targets and libraries, namespaces, folders. Each is a
+  partition of the files; where they agree, they are strong evidence for a group.
+- **D. The documents.** The specification's and design documents' structure, their diagrams, the
+  chapters of the mathematical notes. These give names and the intended structure.
+- **E. Tests.** Which files the same test files exercise (from calls of the tests into the code).
+- **F. Change coupling.** Pairs of files that change together often in history.
+- **G. Graph clusters.** Community detection (for example Leiden or Louvain) on the file graph
+  weighted by calls, includes and uses, with change coupling added: cohesive sets of files.
 
-**3. Folders.** Every folder with tracked files: title, one-sentence summary, a short description
-(what lives there, relation to neighbouring folders, which concepts it serves, what a newcomer
-must know, such as frozen or vendored files).
+### 5.2 Procedure
 
-**Pilot (before step 4 at scale).** Take 3 to 5 files of different kinds (a numerical kernel, a
-driver or program, a header of declarations, a test, a script) through steps 4, 5 and 8, build
-the page, take screenshots, and judge them against section 4. Fix the instructions you give the
-subagents (not just the notes) until the pilot is clean, then scale. Show the pilot to the owner
-with Checkpoint A if it is ready.
+1. Compute the signals and save them (`docs/lantern/evidence/`, generated, not versioned; the
+   scripts are versioned).
+2. Stages from A, named with D's vocabulary. Groups inside each stage from G, cross-checked with C
+   and E. Groups are named for the role they play, not for the folder.
+3. Every file in exactly one leaf concept. Tests, verification and tools in their own stages,
+   joined by flows to what they exercise or generate. Inputs and outputs of the program at the top
+   level beside it.
+4. Flows from B, labelled with the data that passes, one per pair of concepts with substantial
+   traffic.
+5. Write the titles and descriptions only after the structure passes 5.3.
 
-**4. File and symbol notes** (parallel batches by component). Every indexed file, 3 to 6
-sentences. Every public declaration, every program entry point, every script function used
-outside its file, 1 to 3 sentences. Use header comments and the mathematical notes; link
-equations by their labels, namespaced by document when there are several. Key symbols by qualified
-name; when the same name is defined in several files (several programs' `main`, overloads in
-different files, test helpers), key them `name@path` so one note never overwrites another. Test
-cases are named by their test-case string and tags, not by the framework's generated function
-names; check the index shows them so before writing test notes.
+### 5.3 Acceptance tests (all automatic; iterate until they pass, report the numbers)
 
-**5. Code regions** (parallel batches). The abstraction ladder of docs/knowledge-pipeline.md:
-function, sections that partition the body, groups only in sections over about 8 lines,
-standard-form single lines; no level with a single child; flag functions over 250 lines.
-Numerical kernels: sections follow the operation order of the mathematical notes, each citing its
-equation. Then `lantern fill-regions` so every line is covered, and a real note for each region
-it could not fill from a symbol note (file preambles: what is pulled in and why). Run it a second
-time: it must change nothing. Comments are never regions of their own; they extend the region
-they describe.
+1. **Coverage.** Every indexed file in one leaf; nothing in "not placed".
+2. **Size.** 2 to 9 children per concept; no concept with a single child; depth at most 4.
+3. **Order.** Stages are ordered consistently with signal A: a stage's code is reached in a run
+   before the next stage's (allowed exceptions are listed with reasons).
+4. **Cohesion.** Each group has more internal than external weight in the graph of G; the
+   partition's modularity is reported, and no group is below a stated floor.
+5. **Flow evidence.** Every flow corresponds to real calls or data passing in the index; every
+   pair of sibling concepts with heavy traffic has a flow.
+6. **Agreement with the authors.** Each stage and group is compared with signals C and D; where
+   it departs from them, the reason is written in the report.
+7. **Blind round trip.** A fresh agent that has seen none of your work gets only the concept
+   titles and descriptions and the file notes, and assigns each file to a concept. Agreement with
+   your assignment must be at least 90 percent; every disagreement means a description is unclear
+   or a file is misplaced; fix and repeat.
+8. **Independent proposal.** A second agent derives a tree from the same evidence without seeing
+   yours. Compare the two (adjusted Rand index over the file assignment, and matching of stage
+   lists). Differences are resolved by the evidence and the decisions are recorded.
 
-**Cross-checks** (deterministic, after step 5). If the mathematical notes map symbols to code
-names (tables of symbol, code name and type), check that every code name occurs in the file its
-section names; report each miss as a finding (on vesuvius this found a table filed under the wrong
-file). Check that every equation tag in the code resolves with the project's own tag tool (run
-read-only). Findings go to the report; the project's documents are not yours to fix.
+## 6. Layers
 
-**6. Glossary.** From the project's glossary, parameter lists and the terms the notes use; one
-sentence each, aliases, links to equations.
+From the include and call graphs of the index: collapse strongly connected components, assign
+levels by longest path from the bottom, then merge levels into layers that match the project's
+stated dependency rules (and any tool that enforces them). External libraries as an external layer
+mapped by include prefixes; tests, verification and tools as side layers. Tests: every file in one
+layer; every upward dependency (layer break) listed with its sites, never hidden by reshaping the
+layers; layer count within the size budget; the blind round trip of 5.3 applied to layers too.
 
-**7. Facts** (deterministic, a plugin on your branch). Whatever the project records in
-machine-readable form: input parameters with type, units, default and range on the code that
-reads them; equation tags per line from the project's own tag tools (run read-only); the work item
-or record that created each file; frozen status. Facts only, no prose.
+## 7. Notes and regions
 
-**8. Verification of every written note** (agents that did not write the notes). Check each claim
-against the code: what is computed, inputs and outputs, conventions and signs, error behaviour,
-libraries called, equation links. Classify correct, fixed, or not verifiable from the code
-(rewrite to what the code shows); mark each note `verified: {by, skill, result}`; remove levels
-that restate their parent. Every note, not a sample: on vesuvius this pass rewrote 35 percent.
+1. **Pilot first.** Take 3 to 5 files of different kinds (a numerical kernel, a program, a header
+   of declarations, a test, a script) through steps 2 to 5, build the page, take screenshots, and
+   judge them against section 8. Fix the instructions given to subagents until the pilot is clean;
+   then scale.
+2. **Folders.** Every folder: title, one-sentence summary, a short description.
+3. **File and symbol notes.** Every indexed file (3 to 6 sentences); every public declaration,
+   program entry point and script function used outside its file (1 to 3 sentences). Use the
+   documentation comments in `symbols`, the math notes, and the call graph (what it is called by,
+   what it calls). Test cases are named by their test-case string and tags.
+4. **Regions.** The abstraction ladder (function, sections that partition the body, groups only in
+   sections over about 8 lines, standard-form single lines from `statements`); no single-child
+   level; flag functions over 250 lines; numerical kernels follow the operation order of the math
+   notes and cite equations. Then `lantern fill-regions` (a second run must change nothing) and a
+   written note for each region it could not fill. Comments extend the region they describe.
+5. **Glossary** from the project's glossary, parameter lists and the notes' terms.
+6. **Facts** through a plugin on the agent's branch: input parameters with type, units, default and
+   range on the code that reads them; equation tags per line from the project's tag tools (read-only);
+   frozen and generated status.
+7. **Cross-checks.** If the math notes map symbols to code names, every code name occurs in the
+   file its section names; every equation tag resolves; every name a note mentions exists in the
+   index. Misses are findings.
+8. **Verification of every written note** by agents that did not write it: each claim against the
+   code and the index (what is computed, inputs and outputs, conventions and signs, error behaviour,
+   libraries, callers and callees). Classify correct, fixed, not verifiable (rewrite to what the
+   code shows); mark `verified`; remove levels that restate their parent.
+9. **Build and look.** `lantern build-db`, `lantern build`, screenshots of every view and level;
+   then a small-model agent crawls the page for sloppy spots. Fix knowledge problems; report page
+   problems.
 
-**9. Build and look** (then a crawl). `lantern build-db`, `lantern build`, screenshots of the overview, two
-stages, a group, a numerical kernel with its margin notes, a function, the Architecture view and
-the Files view. Judge them; fix the knowledge where the page shows a knowledge problem; report page
-problems without fixing the page. Then have a small-model agent crawl the page (every level, hover,
-open, back, search) and list sloppy spots: wrong or empty notes, names that do not link, text
-that repeats the code, missing descriptions. Fix the knowledge ones.
+Coverage targets at the end (checked by `lantern check` against the index): every file in one
+concept, one layer, one folder; every file and public symbol with a written note; every line in a
+region; no region whose note is only generated, except copies of a written symbol note.
 
-## 5a. Rules that apply throughout
+## 8. Language
 
-- Coverage targets, all checked by `lantern check` at the end: every indexed file in one leaf
-  concept, one layer and one folder; every file and every public symbol with a written note; every
-  line in a region; no region whose note is only generated, except those copying a written symbol
-  note. Nothing in "not placed yet".
-- No analogies, no cute titles, no headings in the second person. Titles are what the part does,
-  in the project's terms.
-- If the project's code changes while you work (for example tags added to comments), do not
-  regenerate: `lantern reanchor`, then regenerate only what reanchor could not place.
-- Subagents follow the project's commit attribution rule, and their own model is named in the
-  provenance, not in place of the project's rule.
-- Every subagent report states what it did not check. Read its diff before you merge it.
+The project's naming and notation rules. Plain, precise technical language for a reader who knows
+the science but not this code; never baby talk, analogies or cute titles; titles say what the part
+does. No em dashes. No quotes around names; write the name or a `[[link]]`. A note never repeats
+the code or its own title.
 
-## 6. Models and batches
+## 9. Models, batches, provenance, freshness
 
-- Strongest model: concepts, flows, layers, the final review.
-- Mid model: folders, notes, regions, glossary, verification; parallel subagents of 10 to 20 files
-  grouped by component, each given sections 2 to 4 and its file list, each writing only its files.
-- Small model: mechanical extraction only (lists, tables, counts), never notes.
-- Check a sample of every batch yourself before merging it.
+- Strongest model: signals interpretation, concepts, layers, the round-trip and second-proposal
+  comparisons. Mid model: notes, regions, glossary, verification, in parallel batches of 10 to 20
+  files by group, each subagent writing only its files. Small model: extraction and the crawl.
+- Estimate the cost per step before running it; read every subagent's diff and what it says it
+  did not check.
+- Provenance on every item (model, skill and version, date, input hashes); the commit described and
+  the compile commands used in `project.json`.
 
-## 7. Provenance and freshness
+## 10. Report
 
-- Every item carries provenance as in Lantern's README (model, skill name and version, date,
-  input hashes, reviewed null).
-- `docs/lantern/project.json` records the commit described and the compile commands used.
-- Updating: move the branch onto the project's next accepted commit (it holds only docs/lantern),
-  `lantern reanchor`, `lantern check`, regenerate only stale items, verify those.
+`docs/lantern/REPORT.md` on the branch: the project facts found (commit, rules, authoritative
+documents, independence rules, build configuration); index coverage and parse failures; the
+signals and the acceptance test results of 5.3 and 6 with numbers; coverage; verification counts
+and examples; findings (documents vs code, layer breaks, unclear files), each with file and line;
+page problems; cost per step; what Lantern lacks for this project; what to change here.
 
-## 8. Report what Lantern lacks for this project (do not build it)
+## 11. What the vesuvius run taught
 
-For example: output too large for one file, several mathematical documents, the written record
-as link targets, partitions in the page and in any context builder, languages not indexed.
-
-## 9. Report
-
-Under 400 words, with tables in `docs/lantern/REPORT.md` on your branch: the project facts of
-section 1; commit and compile commands; files and symbols indexed, parse failures; coverage (files,
-symbols, lines in regions, written vs automatic regions); verification counts with examples of
-fixes; findings (documents vs code, layer breaks, files without a clear concept), each with file
-and line; page problems; cost per step; and what to change in these instructions.
-
-## 10. What the vesuvius run taught (why the rules above exist)
-
-- Concepts were first written as the folder tree renamed; the owner asked for a real abstraction
-  with inputs, the program and outputs at level 0. Hence the checkpoint and the role names.
-- Wording was first "bird-brained" (what you give it, cute titles, analogies); a rewording pass
-  replaced it. Hence section 4 and the no-analogy rule.
-- The first pass left 21 files unplaced, 51 long functions without regions and 15,750 lines
-  uncovered; coverage was completed later by fill-regions and written notes. Hence explicit
-  coverage targets from the start.
-- Generated notes repeated the code ("Includes: <complex>") and comments had regions of their
-  own. Hence the fill-regions rules and the no-repetition rule.
-- Notes were written in parallel and sample-checked only; a full verification pass then rewrote
-  390 of 1,112 (35 percent): wrong guards, wrong pole location, wrong coefficient counts. Hence
-  verification of every note by agents that did not write it.
-- Same-named functions in different files overwrote each other's notes until keys used
-  `name@path`; Catch2 tests showed as generated function names until the index read the
-  test-case string.
-- The code changed under the knowledge (equation tags inserted): 1,843 regions moved and were
-  re-attached by reanchor without regeneration.
-- A cross-check of the notes' symbol tables found 36 code names not in their section's file, which
-  led to a documentation fix in the project (made by the project's own process, not by the
-  knowledge agent).
+- Concepts first written as the folder tree renamed; they became a real abstraction only with
+  inputs, program and outputs at the top and role names. Hence signals A and B and the tests.
+- Wording first "what you give it", analogies and cute titles; replaced by plain technical terms.
+- The first pass left 21 files unplaced and 15,750 lines uncovered. Hence coverage targets.
+- Generated notes repeated the code; comments had regions of their own. Hence the region rules.
+- Sample-checked notes: a full verification pass then rewrote 35 percent. Hence verify every note.
+- Same-named functions overwrote each other's notes until keys used `name@path`; tests showed
+  generated function names until the index read the test-case string.
+- When the code moved (tags inserted), 1,843 regions were re-attached by reanchor, not rewritten.
+- A cross-check of the notes' symbol tables found 36 names filed under the wrong file.
