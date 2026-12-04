@@ -15,6 +15,10 @@ plan and docs/knowledge-agent-instructions.md the instructions for the agent tha
   committing, read the diff for project-specific names.
 - Defaults may name widely used libraries and tools (MPI, PETSc, Catch2, ...) because they help every
   project that uses them; they are always extendable from lantern.toml.
+- **Scripts give evidence, the agent verifies.** Every decision a Lantern script makes for the knowledge
+  agent (what counts as documented, mass commits, hubs, test-only groups, unresolved names, skipped
+  comments) is stated as a rule and comes with the file:line or ids it rests on, so the agent can check
+  it by reading or grepping. Never a bare yes/no or count that the agent cannot trace.
 - The page reads only the knowledge database. Knowledge (concepts, notes, regions) lives in the
   described project's repository, never in Lantern.
 - No em dashes. Plain, precise language in UI text and docs; no analogies.
