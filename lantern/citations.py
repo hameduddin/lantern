@@ -1,0 +1,207 @@
+"""One resolver for the citations of docs/knowledge-agent-instructions.md section 9, used by lantern check,
+build-db and build (the page's links) and lantern checks.
+
+A citation is the text inside [[...]] (without |shown text):
+  name           a qualified name defined in one file; a partly qualified name (Class::method) that is the
+                 end of exactly one qualified name; a concept, layer, file, folder or equation label; a test
+                 case's name
+  name@path      a symbol (qualified or plain name) or a test case of that file
+  path:a-b       lines of an indexed file
+  calls:name, called-by:name, eq:label, doc:path#anchor, record:id, commit:hash
+A plain name that only one symbol has resolves with short=True: the page links it, the checks ask for the
+qualified name.
+"""
+
+import os
+import re
+from collections import namedtuple
+
+CIT = re.compile(r"\[\[([^\[\]]+?)\]\]")
+LINES = re.compile(r"^(.+):(\d+)(?:-(\d+))?$")
+Ref = namedtuple("Ref", "kind target ok why short")
+
+
+def _ref(kind, target=None, ok=True, why="", short=False):
+    return Ref(kind, target, ok, why, short)
+
+
+def body_of(text):
+    """The citation without its |shown text."""
+    return text.split("|")[0].strip()
+
+
+class Resolver:
+    def __init__(self, symbols, files, labels=(), concepts=(), layers=(), cases=(), docs=None, records=None,
+                 commits=None, documented=None):
+        """symbols: [(id, qualified name, name, path, defined)]; files: {path: line count or None};
+        cases: [(name, path)]; docs: {document path: set of anchors}, or None when unknown (then doc
+        citations are not checked), likewise records (a set) and commits (a function hash -> bool);
+        documented: the symbol ids a plain name may resolve to (None: all)."""
+        self.sym = {}
+        self.by_q, self.by_name, self.tails = {}, {}, {}
+        for sid, q, name, path, defined in symbols:
+            self.sym[sid] = (q, name, path, bool(defined))
+            self.by_q.setdefault(q, []).append(sid)
+            if documented is None or sid in documented:
+                self.by_name.setdefault(name, []).append(sid)
+            for m in re.finditer(r"::|\.", q or ""):
+                self.tails.setdefault(q[m.end():], set()).add(q)
+        self.files = dict(files)
+        self.dirs = set()
+        for p in self.files:
+            parts = p.split("/")[:-1]
+            for k in range(1, len(parts) + 1):
+                self.dirs.add("/".join(parts[:k]))
+        self.labels = set(labels)
+        self.concepts, self.layers = set(concepts), set(layers)
+        self.cases = {}
+        for name, path in cases:
+            self.cases.setdefault(name, set()).add(path)
+        self.docs, self.records, self.commits = docs, records, commits
+
+    def path_of(self, sid):
+        return self.sym[sid][2]
+
+    def qualified(self, sid):
+        return self.sym[sid][0]
+
+    def _one_file(self, sids):
+        """The definitions among sids if they all sit in one file, else None."""
+        defined = [s for s in sids if self.sym[s][3]] or list(sids)
+        return defined if len({self.sym[s][2] for s in defined}) == 1 else None
+
+    def symbols(self, name):
+        """Symbol ids a name names: qualified, name@path, or the end of exactly one qualified name."""
+        if "@" in name:
+            n, p = name.rsplit("@", 1)
+            return sorted({s for s in self.by_q.get(n, []) + self.by_name.get(n, []) + [
+                s for q in self.tails.get(n, ()) for s in self.by_q[q]] if self.sym[s][2] == p})
+        if name in self.by_q:
+            return self.by_q[name]
+        tails = self.tails.get(name, ())
+        if ("::" in name or "." in name) and len(tails) == 1:
+            return self.by_q[next(iter(tails))]
+        return []
+
+    def resolve(self, text):
+        b = body_of(text)
+        for pre in ("calls:", "called-by:"):
+            if b.startswith(pre):
+                n = b[len(pre):].strip()
+                sids = self.symbols(n) or self.by_name.get(n, [])
+                return _ref(pre[:-1], sids, bool(sids), "" if sids else "name not in the index")
+        if b.startswith("eq:"):
+            return _ref("eq", b[3:], b[3:] in self.labels, "label not in the notes")
+        if b.startswith("doc:"):
+            d, _, a = b[4:].partition("#")
+            if self.docs is None:
+                return _ref("doc", (d, a), True, "not checked: documents unknown")
+            ok = d in self.docs and (not a or a in self.docs[d])
+            return _ref("doc", (d, a), ok, "" if ok else "no such document section")
+        if b.startswith("record:"):
+            if self.records is None:
+                return _ref("record", b[7:], True, "not checked: records unknown")
+            return _ref("record", b[7:], b[7:] in self.records, "no such record")
+        if b.startswith("commit:"):
+            h = b[7:]
+            if self.commits is None:
+                return _ref("commit", h, True, "not checked: history unknown")
+            ok = len(h) >= 7 and bool(self.commits(h))
+            return _ref("commit", h, ok, "" if ok else "no such commit")
+        m = LINES.match(b)
+        if m and m.group(1) in self.files:
+            p, a, z = m.group(1), int(m.group(2)), int(m.group(3) or m.group(2))
+            n = self.files[p]
+            ok = 1 <= a <= z and (n is None or z <= n)
+            return _ref("lines", (p, a, z), ok, "" if ok else f"lines {a}-{z} outside 1-{n}")
+        if b in self.concepts:
+            return _ref("concept", b)
+        if b in self.layers:
+            return _ref("layer", b)
+        if b in self.files:
+            return _ref("file", b)
+        if b.rstrip("/") in self.dirs and (b.endswith("/") or "/" in b):
+            return _ref("folder", b.rstrip("/"))
+        if b in self.labels:
+            return _ref("label", b)
+        if "@" in b:
+            n, p = b.rsplit("@", 1)
+            if p in self.cases.get(n, ()):
+                return _ref("case", (n, p))
+            sids = self.symbols(b)
+            return _ref("symbol", sids, bool(sids), "" if sids else "no such symbol in that file")
+        q = b[:-2] if b.endswith("()") else b
+        sids = self.symbols(q)
+        if sids:
+            one = self._one_file(sids)
+            return _ref("symbol", one or sids, bool(one), "" if one else "defined in several files: use name@path")
+        if q in self.cases:
+            ps = sorted(self.cases[q])
+            return _ref("case", (q, ps[0]), len(ps) == 1, "" if len(ps) == 1 else "a test case of several files: use name@path")
+        if b in self.dirs:
+            return _ref("folder", b)
+        short = self.by_name.get(q, [])
+        one = self._one_file(short) if short else None
+        if one and len({self.sym[s][0] for s in one}) == 1:
+            return _ref("symbol", one, True, "a plain name: write the qualified name", short=True)
+        if short:
+            return _ref("symbol", short, False, "a plain name of several symbols: write the qualified name")
+        return _ref("symbol", [], False, "resolves to nothing")
+
+
+def repo_sources(repo, cfg):
+    """(docs, records, commits) of a repository for the doc:, record: and commit: citations, read the way
+    lantern prepare reads them; (None, None, None) without the repository."""
+    if not repo or not os.path.isdir(repo):
+        return None, None, None
+    from lantern.prepare import documents
+    from lantern.prepare.util import git, read_text, settings, tracked_files
+
+    s = settings(cfg)
+    tracked = tracked_files(repo, cfg)
+    docs = {}
+    paths = documents.document_paths(tracked, s)
+    for p in paths:
+        text = read_text(repo, p)
+        if text is not None:
+            docs[p] = {sc["anchor"] for sc in documents.sections(p, text)}
+    records = set(documents.find_records(paths, s).values())
+    cache = {}
+
+    def commits(h):
+        if h not in cache:
+            out = git(repo, "rev-parse", "--verify", "--quiet", h + "^{commit}")
+            cache[h] = bool(out and out.strip())
+        return cache[h]
+    return docs, records, commits
+
+
+def index_cases(ix, cfg):
+    """[(name, path)] of the test cases in an index (lantern.prepare.util.IndexView), read the way lantern
+    prepare writes tests/cases.jsonl."""
+    from lantern.prepare.testcases import cases_cpp, cases_python
+    from lantern.prepare.util import is_test_path, settings
+
+    s = settings(cfg)
+    out = []
+    for f in ix.files.values():
+        if not is_test_path(f["path"], s):
+            continue
+        cs = cases_python(ix, f) if f["language"] == "python" else cases_cpp(f, s["test_macros"])
+        out += [(c["name"], c["path"]) for c in cs]
+    return sorted(out)
+
+
+def index_resolver(index_path, cfg, repo=None, labels=(), content=None):
+    """A Resolver over an index database and a repository (lantern check)."""
+    from lantern.prepare.util import IndexView
+
+    ix = IndexView(index_path)
+    syms = [(sid, s["qualified_name"], s["name"], ix.sym_path(sid), s["is_defined"]) for sid, s in ix.symbols.items()]
+    files = {f["path"]: f["line_count"] for f in ix.files.values()}
+    docs, records, commits = repo_sources(repo, cfg)
+    content = content or {}
+    r = Resolver(syms, files, labels, [c.get("id") for c in content.get("concepts") or []],
+                 [x.get("id") for x in content.get("layers") or []], index_cases(ix, cfg), docs, records, commits)
+    r.ix = ix
+    return r

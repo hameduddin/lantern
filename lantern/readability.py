@@ -15,7 +15,6 @@ import os
 import re
 from collections import defaultdict
 
-from lantern.reanchor import comment_only
 
 GLOSSARY_FILE = "glossary.json"
 FOLDERS_FILE = "folders.json"
@@ -441,6 +440,9 @@ MATH_DEFAULT = dict(MATH)
 def configure(cfg):
     """Apply a project's [conventions] and [math] (lantern.config.Config) to the readers of this module."""
     global CHECK_CALL, LOG_CPP
+    from lantern import comments
+
+    comments.configure(getattr(cfg, "comments", None), getattr(cfg, "comment_labels", None))
     CHECK_CALL = _check_call(CHECK_NAMES + list(cfg.check_calls))
     LOG_CPP = re.compile(LOG_CPP_DEFAULT.pattern + "".join("|^(?:" + p + r")\s*\(" for p in cfg.log_calls))
     MATH.clear()
@@ -455,27 +457,9 @@ RANK0_IF = re.compile(rf"^if\s*\(\s*(?:{RANKY}\s*==\s*0|!\s*{RANKY}|is_root|mast
 
 def _code_lines(path, lines):
     """Per line: True for a blank line, 'c' for a comment-only line (block comments included), else False."""
-    py = path.endswith(".py")
-    out, inblock = [], False
-    for ln in lines:
-        s = ln.strip()
-        if inblock:
-            out.append("c")
-            if "*/" in s:
-                inblock = False
-                if s.split("*/", 1)[1].strip():
-                    out[-1] = False
-            continue
-        if not s:
-            out.append(True)
-        elif comment_only(ln, path):
-            out.append("c")
-        elif not py and s.startswith("/*"):
-            out.append("c")
-            inblock = "*/" not in s
-        else:
-            out.append(False)
-    return out
+    from lantern.comments import scan
+
+    return [True if k == "blank" else "c" if k == "comment" else False for k in scan(lines, path)]
 
 
 def _join(lines, a, b):

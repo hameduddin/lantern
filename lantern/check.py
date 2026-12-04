@@ -22,6 +22,7 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
+from lantern.citations import CIT, body_of, index_resolver
 from lantern.build import read_anchors
 from lantern import readability as R
 from lantern.config import resolve_config
@@ -37,8 +38,21 @@ def _h(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
 
+def _tex_labels(math_dir):
+    """Labels of the LaTeX notes in math_dir (equation and section labels)."""
+    out = set()
+    if not math_dir or not os.path.isdir(math_dir):
+        return out
+    for n in sorted(os.listdir(math_dir)):
+        if n.endswith(".tex"):
+            with open(os.path.join(math_dir, n), encoding="utf-8", errors="replace") as f:
+                out |= set(re.findall(r"\\label\{([^}]+)\}", f.read()))
+    return out
+
+
 def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
-    R.configure(resolve_config(config, repo=repo, knowledge=knowledge_dir))  # [conventions] and [math]
+    cfg = resolve_config(config, repo=repo, knowledge=knowledge_dir)
+    R.configure(cfg)  # [conventions], [math] and the comment types
     data = K.load(knowledge_dir)
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
@@ -47,7 +61,8 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
                           "JOIN files f ON f.id=s.file_id WHERE s.commit_id=?", (cid,)).fetchall()
     names = {r[0] for r in symrows}
     anchors = read_anchors(os.path.join(math_dir, R.MATH["anchors_file"])) if math_dir else []
-    labels = {a["label"] for a in anchors}
+    labels = {a["label"] for a in anchors} | _tex_labels(math_dir)
+    cites = index_resolver(index, cfg, repo, labels, data)
     errors, gaps = [], []
     err = errors.append
     texts = {}
@@ -158,6 +173,13 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
     for key, v in data.get("symbols", {}).items():
         q, _, at = key.partition("@")
         path = at or v.get("file")
+        if q not in names and q in cites.cases:  # a test case's note, keyed by its name
+            cpath = at or (sorted(cites.cases[q])[0] if len(cites.cases[q]) == 1 else None)
+            if cpath not in cites.cases[q]:
+                err(f"test case note {key}: name@path needed, the name is a case of several files")
+            elif not v.get("plain"):
+                err("test case note incomplete: " + key)
+            continue
         if q not in names:
             err("symbol note matches no indexed symbol: " + key)
             continue
@@ -175,13 +197,15 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
         if v.get("sha256") and v["sha256"] not in hs:
             err(f"symbol note {key}: sha256 does not match the symbol's lines")
         math_ok("symbol " + key, v.get("math"))
-    refs = names | set(indexed) | set(concepts) | set(layers) | labels | set(data.get("symbols", {}))
     nreg = 0
 
     def check_refs(where, txt):
-        for ref in re.findall(r"\[\[([^\]]+)\]\]", txt or ""):
-            if ref.split("|")[0] not in refs:
-                err(f"{where}: unresolved [[{ref}]]")
+        for m in CIT.finditer(txt or ""):
+            ref = cites.resolve(m.group(1))
+            if not ref.ok and body_of(m.group(1)) in data.get("symbols", {}):
+                continue  # names a symbol note: the note's own check reports it when it matches nothing
+            if not ref.ok or ref.short:
+                err(f"{where}: unresolved [[{m.group(1)}]]: {ref.why}")
 
     for group in (concepts.values(), data.get("files", {}).values(), data.get("symbols", {}).values(),
                   data.get("layers", [])):

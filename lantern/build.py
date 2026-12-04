@@ -742,6 +742,27 @@ def catch2_name(name, lines, line):
     return lits[0].strip() + (" " + tags if tags else "")
 
 
+def _test_cases(st):
+    """{symbol id: "case name [tags]"} of the symbols test macros generate (gtest's *_Test classes and their
+    members, Catch2's internal functions), read as lantern prepare reads test cases (lantern/prepare/testcases.py)
+    with the test settings build-db stored; the page shows them as test cases."""
+    from lantern import kdb
+    from lantern.prepare.testcases import generated_symbols
+    from lantern.prepare.util import DEFAULTS
+
+    given = json.loads(kdb.meta(st.db()).get("test_settings") or "{}")
+    s = {k: given.get(k, DEFAULTS[k]) for k in ("tests", "test_macros")}
+    files = st.q("SELECT id, path, language, text FROM files WHERE commit_id=?", st.cid)
+    syms = st.q("SELECT id, file_id, start_line, name_line, parent_id FROM symbols "
+                "WHERE commit_id=? AND start_line IS NOT NULL", st.cid)
+    label = {}
+    for sid, c in generated_symbols(files, syms, s).items():
+        parts = set(c["name"].split("."))
+        tags = "".join(f"[{t}]" for t in c["tags"] if t not in parts)
+        label[sid] = c["name"] + (" " + tags if tags else "")
+    return label
+
+
 def q(s):
     return '"' + str(s).replace(BS, BS + BS).replace('"', BS + '"').replace("\n", BS + "n") + '"'
 
@@ -1345,6 +1366,7 @@ class Builder:
             self.by_qname[s["qualified_name"]].append(s)
         self.owner = store.owners()
         self.outline = store.outline
+        self.case_label = {}  # symbols test macros generate -> test case name (page_data fills it)
         rels = store.db().execute(
             "SELECT kind, src_symbol_id, dst_symbol_id, site_file_id, site_line FROM relationships "
             f"WHERE commit_id=? AND kind IN ({','.join('?' * len(LINK_KINDS))})", (cid, *LINK_KINDS)).fetchall()
@@ -2125,9 +2147,11 @@ class Builder:
             plain = (self.sym_content(s) or {}).get("plain", "")
             parts = s["qualified_name"].split("::")
             label = "::".join(parts[-2:]) if s["kind"] in ("method", "constructor", "destructor") else parts[-1]
-            label = catch2_name(s["name"], (f["text"] or "").split("\n"), s["start_line"]) or label
+            label = self.case_label.get(s["id"]) or catch2_name(s["name"], (f["text"] or "").split("\n"),
+                                                               s["start_line"]) or label
             nodes.append({"id": nid[item], "label": label, "wrap": 34,
-                          "sub": f"{s['kind'].replace('_', ' ')}, line {s['start_line']}", "href": f"#s/{s['id']}",
+                          "sub": f"{'test' if s['id'] in self.case_label else s['kind'].replace('_', ' ')}, "
+                                 f"line {s['start_line']}", "href": f"#s/{s['id']}",
                           "tip": short(plain) or s["qualified_name"], "fill": "#f3faf3", "border": "#5d9b62"})
         edges, stubs = {}, {}
         for (a, b), (calls, other) in self.slinks.items():
@@ -2221,6 +2245,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
             if extra[p] is None:
                 warn(f"{p} is a concept or layer member but is neither indexed nor readable under {root}")
     B = Builder(st, C, extra)
+    B.case_label = _test_cases(st)
 
     views = {"": B.concept_view(None)}
     folders = {}
@@ -2308,7 +2333,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
                "e": s["end_line"], "nl": s["name_line"], "d": s["is_defined"], "o": 1 if s["id"] in B.outline else 0}
         if s["signature"]:
             rec["sig"] = s["signature"]
-        tc = catch2_name(s["name"], lines_of[s["file_id"]], s["start_line"])
+        tc = B.case_label.get(s["id"]) or catch2_name(s["name"], lines_of[s["file_id"]], s["start_line"])
         if tc:
             rec["q"], rec["tc"] = tc, 1
         if e.get("plain"):
@@ -2547,47 +2572,41 @@ def attach_readability(rd, C, sym_out, files_out, resolve):
 REF = re.compile(r"\[\[([^\]]+)\]\]|`([^`\n]+)`")
 
 
+def citation_resolver(C, sym_out, files_out, eqs, cases=(), docs=None, records=None, commits=None):
+    """The shared resolver of lantern/citations.py over the page data (symbol ids are the page's)."""
+    from lantern.citations import Resolver
+
+    syms = [(sid, s["q"], s["q"].replace(".", "::").split("::")[-1], files_out[s["f"]]["path"], s["d"])
+            for sid, s in sym_out.items()]
+    documented = {sid for sid, s in sym_out.items() if s.get("p") or s.get("o")}
+    labels = {k for k, v in eqs.items() if not v.get("missing")}
+    return Resolver(syms, {f["path"]: None for f in files_out}, labels, C.concepts, C.layers, cases, docs, records,
+                    commits, documented=documented)
+
+
+def page_link(ref):
+    """The page link of a resolved citation ("#c/id", "#l/id", "#f/path", "#d/folder", "#s/id", "#eq/label"),
+    or None when it resolves to nothing the page shows (documents, records, commits)."""
+    if not ref.ok:
+        return None
+    k, t = ref.kind, ref.target
+    if k in ("symbol", "calls", "called-by"):
+        return f"#s/{t[0]}" if t and (k == "symbol" or len(t) == 1) else None
+    if k in ("file", "lines", "case"):
+        return "#f/" + (t if k == "file" else t[0] if k == "lines" else t[1])
+    prefix = {"concept": "#c/", "layer": "#l/", "folder": "#d/", "label": "#eq/", "eq": "#eq/"}.get(k)
+    return prefix + t if prefix else None
+
+
 def ref_resolver(C, B, sym_out, files_out, eqs):
-    """name -> page link ("#c/id", "#l/id", "#f/path", "#d/folder", "#s/id", "#eq/label") or None. A
-    name resolves to a concept or layer id, a file path, a folder, an equation label, a symbol's
-    qualified name, 'name@path', or a short symbol name that only one documented symbol has."""
-    paths = {f["path"] for f in files_out}
-    dirs = {os.path.dirname(p) for p in paths}
-    for d in list(dirs):
-        while d:
-            d = os.path.dirname(d)
-            dirs.add(d)
-    by_q, by_short = defaultdict(list), defaultdict(list)
-    for sid, s in sym_out.items():
-        by_q[s["q"]].append(sid)
-        if s.get("p") or s.get("o"):
-            by_short[s["q"].split("::")[-1]].append(sid)
+    """name -> page link or None, by the shared citation resolver (lantern/citations.py): a concept or layer
+    id, a file path, a folder, an equation label, a qualified name, 'name@path', a partly qualified name
+    that ends exactly one qualified name, or a short name that only one documented symbol has."""
+    res = citation_resolver(C, sym_out, files_out, eqs)
 
     def resolve(name):
-        n = name.strip()
-        if n in C.concepts:
-            return "#c/" + n
-        if n in C.layers:
-            return "#l/" + n
-        if n in paths:
-            return "#f/" + n
-        if n.rstrip("/") in dirs and (n.endswith("/") or "/" in n):
-            return "#d/" + n.rstrip("/")
-        if n in eqs and not eqs[n].get("missing"):
-            return "#eq/" + n
-        if "@" in n:
-            q, p = n.split("@", 1)
-            hit = [i for i in by_q.get(q, []) if files_out[sym_out[i]["f"]]["path"] == p]
-            return f"#s/{hit[0]}" if hit else None
-        q = n.rstrip("()")
-        hit = by_q.get(q, [])
-        defined = [i for i in hit if sym_out[i]["d"]] or hit
-        if len(defined) >= 1 and len({files_out[sym_out[i]["f"]]["path"] for i in defined}) == 1:
-            return f"#s/{defined[0]}"
-        short = by_short.get(q, [])
-        if len(short) == 1:
-            return f"#s/{short[0]}"
-        return None
+        return page_link(res.resolve(name))
+    resolve.ok = lambda name: res.resolve(name).ok  # resolves, with or without a place on the page
     return resolve
 
 
@@ -2628,7 +2647,7 @@ def resolve_refs(C, B, sym_out, files_out, eqs, warn):
                 link = resolve(name)
                 if link:
                     xref[name] = link
-                elif m.group(1):
+                elif m.group(1) and not resolve.ok(name):
                     missing.add(name)
             if link and link != src and src not in mentions[link]:
                 mentions[link].append(src)

@@ -6,6 +6,7 @@ import datetime
 import os
 import re
 
+from lantern import comments
 from lantern.globs import match_any
 from lantern.prepare.util import git, read_text, sha256_bytes, write_json, write_jsonl
 
@@ -475,7 +476,6 @@ def anchors_table(repo, path):
     return out
 
 
-COMMENT_RE = re.compile(r"(//|#|/\*|^\s*\*|--|%)(.*)$")
 
 
 def code_tags(ix, labels):
@@ -484,11 +484,13 @@ def code_tags(ix, labels):
         return []
     out = []
     for f in sorted(ix.files.values(), key=lambda f: f["path"]):
-        for no, ln in enumerate(f["text"].split("\n"), 1):
-            m = COMMENT_RE.search(ln)
-            if not m:
+        lines = f["text"].split("\n")
+        kinds = comments.scan(lines, f["path"])
+        for no, ln in enumerate(lines, 1):
+            text = ln if kinds[no - 1] == "comment" else comments.comment_text(ln, f["path"])
+            if not text:
                 continue
-            for t in re.findall(r"[\w.:\-/]+", m.group(2)):
+            for t in re.findall(r"[\w.:\-/]+", text):
                 t = t.rstrip(".:")
                 if t in labels:
                     out.append({"path": f["path"], "line": no, "label": t, "label_kind": labels[t]})

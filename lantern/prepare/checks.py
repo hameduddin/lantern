@@ -19,8 +19,9 @@ import os
 import random
 import re
 
+from lantern import comments
 from lantern.prepare.packs import HEADER_EXTS, Context, concept_tree
-from lantern.prepare.util import FUNCTION_KINDS, dumps, folder_of, is_function, write_json
+from lantern.prepare.util import FUNCTION_KINDS, IndexView, dumps, folder_of, is_function, write_json
 
 THRESHOLDS = {
     "finding_cap": 0.02,  # section 6.2: findings at most 2 percent of the items a gate checks
@@ -83,7 +84,7 @@ def _gate(name, items, misses, findings, numbers=None):
     """A gate's result: misses split into open and recorded; pass when none open and recorded within the cap."""
     rec = [m for m in misses if m["id"] in findings]
     open_ = [m for m in misses if m["id"] not in findings]
-    allowed = math.floor(THRESHOLDS["finding_cap"] * items)
+    allowed = max(1, math.floor(THRESHOLDS["finding_cap"] * items))
     return {"gate": name, "pass": not open_ and len(rec) <= allowed, "items": items, "misses": open_,
             "recorded": [dict(m, reason=findings[m["id"]]) for m in rec], "findings_allowed": allowed,
             "numbers": numbers or {}}
@@ -239,21 +240,28 @@ def concepts(package, knowledge, added_edges=None, findings=None):
         deg[b] = deg.get(b, 0.0) + w
     total = sum(deg.values())
     hubs = _hubs(ctx)
-    rows, misses = [], []
+    rows, misses, apart = [], [], []
     for c in t.leaves:
         if len(t.files[c]) <= T["cohesion"]["exempt_files_max"]:
             continue
+        why = _cohesion_exempt(ctx, t, c)
         fs = t.files[c] - hubs
         vol = sum(deg.get(p, 0.0) for p in fs)
         cut = sum(w for (a, b), w in g.items() if (a in fs) != (b in fs))
         den = min(vol, total - vol)
         phi = cut / den if den > 0 else 0.0
-        rows.append({"concept": c, "files": len(t.files[c]), "cut": cut, "volume": vol, "conductance": phi})
+        row = {"concept": c, "files": len(t.files[c]), "cut": cut, "volume": vol, "conductance": phi}
+        if why:  # measured, reported, not gated
+            apart.append(dict(row, exempt=why))
+            continue
+        rows.append(row)
         if phi >= T["cohesion"]["conductance_max"]:
             misses.append({"id": f"cohesion:{c}", "what": f"conductance {phi:.3f}", "concept": c})
     rows.sort(key=lambda r: (-r["conductance"], r["concept"]))
+    apart.sort(key=lambda r: (-r["conductance"], r["concept"]))
     gates.append(_gate("3 cohesion", len(rows), misses, fnd, {"groups_checked": len(rows),
-                                                               "hubs_removed": len(hubs), "conductance": rows}))
+                                                               "hubs_removed": len(hubs), "conductance": rows,
+                                                               "exempt_test_and_side": apart}))
     gates.append(_flow_gate(ctx, t, added_edges, fnd))
     gates.append(_descriptions(ctx, t, fnd))
     return _result("concepts", gates, inputs={"knowledge": os.path.abspath(knowledge), "added_edges": added_edges,
@@ -370,6 +378,20 @@ def _descriptions(ctx, t, fnd):
 
 # ---------------------------------------------------------------- step 6 gate 5: blind round trip
 
+def _cohesion_exempt(ctx, t, c):
+    """Why a group is exempt from gate 3, or None: a group of test files only, or a side group (the group or a
+    concept above it has side: true, or most of its files sit in side layers). Such groups are tied to the code
+    they exercise by design, so their conductance is reported apart."""
+    fs = t.files[c]
+    if fs and all((ctx.inv.get(p) or {}).get("class") == "test" for p in fs):
+        return "test files only"
+    if any(t.cons[x].get("side") for x in t.chain(c)):
+        return "side concept"
+    if fs and sum(1 for p in fs if (ctx.layer.get(p) or {}).get("side")) * 2 > len(fs):
+        return "side layers"
+    return None
+
+
 def roundtrip_sample(package, knowledge, seed, out):
     """Writes <out>/goldfish.json (the groups and the anonymous files) and <out>/key.json (the answers)."""
     ctx = _ctx(package, knowledge)
@@ -392,11 +414,14 @@ def roundtrip_sample(package, knowledge, seed, out):
     hide = sorted(set(ctx.inv) | {d for p in ctx.inv for d in _parents(p)}, key=lambda x: (-len(x), x))
     mods = sorted({(i.get("module") or "") for i in ctx.inv.values()} - {"", "(none)"}, key=lambda x: (-len(x), x))
 
+    hide_re = [re.compile(re.escape(x), re.I) for x in hide]
+    hide_re += [re.compile(re.escape(re.sub(r"[/.]", "_", x)), re.I) for x in hide if re.search(r"[/.]", x)]
+
     def scrub(s):
         if not s:
             return s
-        for x in hide:
-            s = s.replace(x, "<path>")
+        for x in hide_re:  # paths as written and with / and . turned into _ (as in include guards)
+            s = x.sub("<path>", s)
         for m in mods:
             if len(m) > 3:
                 s = re.sub(r"(?<![\w])" + re.escape(m) + r"(?![\w])", "<module>", s)
@@ -404,8 +429,9 @@ def roundtrip_sample(package, knowledge, seed, out):
     files, key = [], {}
     for i, p in enumerate(sample, 1):
         fid = f"F{i:03d}"
+        guard = comments.include_guard((ctx.ix.file_by_path.get(p) or {}).get("text"), p)
         decl = [{"kind": d["kind"], "name": d["name"], "signature": d.get("signature"), "doc": scrub(d.get("doc"))}
-                for d in sorted(ctx.decls.get(p, []), key=lambda d: (d["line"], d["name"]))]
+                for d in sorted(ctx.decls.get(p, []), key=lambda d: (d["line"], d["name"])) if d["name"] != guard]
         files.append({"id": fid, "language": ctx.inv[p].get("language"),
                       "leading_comment": scrub(ctx.inv[p].get("leading_comment")), "declarations": decl})
         g = assign[p][0]
@@ -461,72 +487,54 @@ def _texts(content):
 
 
 class Names:
-    """Resolution of the citation kinds of section 9 against the package."""
+    """The shared citation resolver (lantern/citations.py) over the package, with lookups the checks need."""
 
     def __init__(self, ctx):
+        from lantern.citations import Resolver
+
         ix = self.ix = ctx.ix
         self.ctx = ctx
-        self.by_q, self.by_name = {}, {}
-        for sid, s in ix.symbols.items():
-            self.by_q.setdefault(s["qualified_name"], []).append(sid)
-            self.by_name.setdefault(s["name"], []).append(sid)
         self.labels = set(ctx.labels) | {r.get("label") for v in ctx.symtab.values() for r in v}
-        self.sections = set(ctx.sections)
-        self.docs = {d for d, _ in ctx.sections}
-        self.records, self.commits = set(), []
+        docs = {}
+        for d, a in ctx.sections:
+            docs.setdefault(d, set()).add(a)
+        records, commits = set(), []
         rp = os.path.join(ctx.pkg, "docs", "records.json")
         if os.path.exists(rp):
             with open(rp, encoding="utf-8") as f:
-                self.records = {str(r.get("id")) for r in json.load(f)}
+                records = {str(r.get("id")) for r in json.load(f)}
         cp = os.path.join(ctx.pkg, "history", "commits.jsonl")
         if os.path.exists(cp):
             with open(cp, encoding="utf-8") as f:
-                self.commits = sorted(json.loads(x)["hash"] for x in f if x.strip())
-        self.others = set(concept_tree(ctx.content)[0]) | {lay.get("id") for lay in (ctx.content or {}).get("layers") or []} \
-            | {d for p in ctx.inv for d in _parents(p)}
+                commits = sorted(json.loads(x)["hash"] for x in f if x.strip())
+        cons = concept_tree(ctx.content)[0]
+        layers = [lay.get("id") for lay in (ctx.content or {}).get("layers") or []]
+        self.res = Resolver([(sid, s["qualified_name"], s["name"], ix.sym_path(sid), s["is_defined"])
+                             for sid, s in ix.symbols.items()], {p: r["lines"] for p, r in ctx.inv.items()},
+                            self.labels, cons, layers, [(c["name"], c["path"]) for c in ctx.case_rows], docs, records,
+                            lambda h: any(c.startswith(h) for c in commits))
+        self.by_q, self.by_name = self.res.by_q, self.res.by_name
+        self.functions = {}  # path -> function symbol ids
+        self.by_q_path = {}
+        for sid, s in ix.symbols.items():
+            p = ix.sym_path(sid)
+            self.by_q_path.setdefault((s["qualified_name"], p), []).append(sid)
+            if is_function(s):
+                self.functions.setdefault(p, []).append(sid)
 
     def symbols(self, name):
-        """Symbol ids a citation names: the qualified name, or name@path (qualified or plain name in that file)."""
-        if "@" in name:
-            n, p = name.rsplit("@", 1)
-            return sorted({s for s in self.by_q.get(n, []) + self.by_name.get(n, []) if self.ix.sym_path(s) == p})
-        return self.by_q.get(name) or []
+        return self.res.symbols(name)
 
-    def defined_files(self, sids):
-        d = {self.ix.sym_path(s) for s in sids if self.ix.symbols[s]["is_defined"]}
-        return d or {self.ix.sym_path(s) for s in sids}
+    def identifier(self, tok):
+        """True when a word shaped like code names an indexed symbol: a qualified name, a name, or (with ::)
+        the end of exactly one qualified name."""
+        return tok in self.by_q or ("." not in tok and tok in self.by_name) or (
+            "::" in tok and len(self.res.tails.get(tok, ())) == 1)
 
     def resolve(self, body):
-        """(kind, ok, why) for the text inside [[...]] (without |shown)."""
-        for pre, kind in (("calls:", "calls"), ("called-by:", "called-by")):
-            if body.startswith(pre):
-                n = body[len(pre):].strip()
-                ok = bool(self.symbols(n) or self.by_name.get(n))
-                return kind, ok, "" if ok else "name not in the index"
-        if body.startswith("eq:"):
-            return "eq", body[3:] in self.labels, "label not in the notes"
-        if body.startswith("doc:"):
-            d, _, a = body[4:].partition("#")
-            return "doc", (d, a) in self.sections if a else d in self.docs, "no such document section"
-        if body.startswith("record:"):
-            return "record", body[7:] in self.records, "no such record"
-        if body.startswith("commit:"):
-            h = body[7:]
-            return "commit", len(h) >= 7 and any(c.startswith(h) for c in self.commits), "no such commit"
-        m = LINES_RE.match(body)
-        if m and m.group(1) in self.ctx.inv:
-            a, b = int(m.group(2)), int(m.group(3) or m.group(2))
-            n = self.ctx.inv[m.group(1)]["lines"]
-            return "lines", 1 <= a <= b <= n, f"lines {a}-{b} outside 1-{n}"
-        sids = self.symbols(body)
-        if sids:
-            ok = len(self.defined_files(sids)) == 1
-            return "symbol", ok, "" if ok else "defined in several files: use name@path"
-        if body in self.ctx.inv or body in self.labels or body in self.others:
-            return "other", True, ""
-        if self.by_name.get(body):
-            return "symbol", False, "a plain name: use the qualified name"
-        return "symbol", False, "resolves to nothing"
+        """(kind, ok, why) for the text inside [[...]]; a plain name is not accepted."""
+        r = self.res.resolve(body)
+        return r.kind, r.ok and not r.short, r.why
 
 
 def _subject_functions(names, kind, item, target):
@@ -534,14 +542,13 @@ def _subject_functions(names, kind, item, target):
     a file note's functions."""
     ix = names.ix
     if kind == "symbol":
-        key = target.split(":", 1)[1]
-        n, _, p = key.partition("@")
+        n, _, p = target.split(":", 1)[1].partition("@")
         path = p or item.get("file")
-        return [s for s in names.by_q.get(n, []) if path is None or ix.sym_path(s) == path]
+        return names.by_q_path.get((n, path), []) if path else names.by_q.get(n, [])
     if kind not in ("region", "file"):
         return []
     path = target[5:] if kind == "file" else item.get("_path")
-    fns = [s for s, x in ix.symbols.items() if is_function(x) and ix.sym_path(s) == path]
+    fns = names.functions.get(path, [])
     if kind == "file":
         return fns
     a, b = item["lines"][0], item["lines"][-1]
@@ -591,7 +598,7 @@ def crosscheck(package, knowledge, sections=None, added_edges=None, findings=Non
         for m in re.finditer(r"(?<![\w.:/-])(" + NAME + r")(?![\w:])", plain):
             tok = m.group(1).rstrip(".")
             shaped = "::" in tok or "_" in tok.strip("_") or re.search(r"[a-z][A-Z]", tok) or "." in tok
-            if shaped and (tok in names.by_q or ("." not in tok and tok in names.by_name)):
+            if shaped and names.identifier(tok):
                 idents.append({"id": f"identifier:{target}:{tok}", "item": target, "name": tok})
     seen = set()
     idents = [x for x in idents if not (x["id"] in seen or seen.add(x["id"]))]
@@ -705,9 +712,21 @@ def public_symbols(ctx):
         elif any(f.rsplit(".", 1)[-1].lower() in HEADER_EXTS for f in (decl_files.get(sid) or set()) | {path}):
             if kind in FUNCTION_KINDS or kind in TYPE_NOTE_KINDS \
                     or (kind == "variable" and (parent is None or parent["kind"] == "namespace")) \
-                    or (kind in ("field", "enumerator") and s["documentation"]):
+                    or (kind in ("field", "enumerator") and s["documentation"] and _doc_form(ix, sid, path)):
                 out.add((name, path, kind))
     return sorted(out)
+
+
+def _doc_form(ix, sid, path):
+    """A field or enumerator documented in a doc comment form of its file type (///, /** */), not a plain
+    comment (the index takes plain comments too)."""
+    f = ix.file_by_path.get(path)
+    if f is None:
+        return False
+    if "_lines" not in f:
+        f["_lines"] = (f.get("text") or "").split("\n")
+    s = ix.symbols[sid]
+    return comments.doc_form(f["_lines"], s["name_line"] or s["start_line"] or 0, path)
 
 
 def coverage(package, knowledge, only=None, findings=None):
@@ -752,6 +771,9 @@ def _written_notes(ctx, verified=None):
     from lantern.knowledge import items
 
     ix = ctx.ix
+    by_q_path = {}
+    for s, sym in ix.symbols.items():
+        by_q_path.setdefault((sym["qualified_name"], ix.sym_path(s)), []).append(s)
     rows = []
     for kind, target, x in items(ctx.content):
         if kind not in ("file", "symbol", "region") or not isinstance(x, dict) or not (x.get("plain") or "").strip():
@@ -762,7 +784,7 @@ def _written_notes(ctx, verified=None):
         elif kind == "symbol":
             n, _, p = target[7:].partition("@")
             path = p or x.get("file")
-            sids = [s for s in ix.symbols if ix.symbols[s]["qualified_name"] == n and ix.sym_path(s) == path]
+            sids = by_q_path.get((n, path), [])
             lines = [ix.symbols[sids[0]]["start_line"], ix.symbols[sids[0]]["end_line"]] if sids else None
         else:
             path = target[7:].split("#")[0] if target.startswith("region:") else None
@@ -820,10 +842,16 @@ def audit_score(verdicts, claims=None):
 # ---------------------------------------------------------------- step 15 questions
 
 def _enclosing(ix, path, line):
+    """The innermost defined function around a line of a file, or None."""
+    if not hasattr(ix, "_functions_of"):
+        ix._functions_of = {}
+        for sid, s in ix.symbols.items():
+            if is_function(s) and s["is_defined"]:
+                ix._functions_of.setdefault(ix.sym_path(sid), []).append(sid)
     best = None
-    for sid, s in ix.symbols.items():
-        if is_function(s) and s["is_defined"] and ix.sym_path(sid) == path \
-                and (s["start_line"] or 0) <= line <= (s["end_line"] or 0):
+    for sid in ix._functions_of.get(path, []):
+        s = ix.symbols[sid]
+        if (s["start_line"] or 0) <= line <= (s["end_line"] or 0):
             if best is None or s["end_line"] - s["start_line"] < ix.symbols[best]["end_line"] - ix.symbols[best]["start_line"]:
                 best = sid
     return best
@@ -846,14 +874,14 @@ def questions(package, seed, inputs=None, count=None):
             if t.get("label_kind") == "equation":
                 sid = _enclosing(ix, path, t["line"])
                 if sid is not None:
-                    by_label.setdefault(t["label"], set()).add(ix.symbols[sid]["qualified_name"])
+                    by_label.setdefault(t["label"], set()).add(ctx.shown(ix.symbols[sid], path))
     pools["equation"] = [(f"Which function carries out equation {lab} of the mathematical notes?", sorted(a))
                          for lab, a in sorted(by_label.items())]
     if inputs:
         by_key = {}
         for r in _read_any(inputs):
             sid = _enclosing(ix, r["path"], int(r["line"]))
-            by_key.setdefault(r["key"], set()).add(ix.symbols[sid]["qualified_name"] if sid is not None else r["path"])
+            by_key.setdefault(r["key"], set()).add(ctx.shown(ix.symbols[sid], r["path"]) if sid is not None else r["path"])
         pools["input"] = [(f"Which function reads the input key {k}?", sorted(a)) for k, a in sorted(by_key.items())]
     tested = {}
     for c in _cases(ctx):
@@ -875,7 +903,8 @@ def questions(package, seed, inputs=None, count=None):
     for path, tab in ctx.callers.items():
         if (ctx.inv.get(path) or {}).get("class") == "code":
             for name, refs in tab.items():
-                callers.setdefault(name, set()).update(r[0] for r in refs)
+                if (name, path) not in ctx.case_names:  # a test macro's generated symbol is no function to ask about
+                    callers.setdefault(name, set()).update(r[0] for r in refs)
     pools["caller"] = [(f"Name a function that calls {n}.", sorted(a)) for n, a in sorted(callers.items())]
     rng = random.Random(seed)
     for k in QUESTION_KINDS:
@@ -897,15 +926,35 @@ def _norm(s):
     return str(s).strip().strip(" " + BT).split("@")[0].replace("()", "")
 
 
-def questions_score(questions_file, answers):
+def _accepted(got, accepted, tails):
+    """An answer is right when it is an accepted answer, or a partly qualified name (with :: or .) that is the end
+    of exactly one qualified name of the index and of an accepted answer."""
+    acc = {_norm(x) for x in accepted}
+    g = _norm(got)
+    if g in acc:
+        return True
+    if "::" not in g and "." not in g:
+        return False
+    qs = tails.get(g) if tails is not None else {x for x in acc if x.endswith("::" + g) or x.endswith("." + g)}
+    return bool(qs) and len(qs) == 1 and next(iter(qs)) in acc
+
+
+def questions_score(questions_file, answers, package=None):
     with open(questions_file, encoding="utf-8") as f:
         qs = json.load(f)
     qs = qs.get("questions", qs) if isinstance(qs, dict) else qs
     a = _read_any(answers)
+    tails = None
+    if package:
+        tails = {}
+        for s in IndexView(os.path.join(package, "index.sqlite")).symbols.values():
+            q = s["qualified_name"] or ""
+            for m in re.finditer(r"::|\.", q):
+                tails.setdefault(q[m.end():], set()).add(q)
     miss = []
     for q in qs:
         got = a.get(q["id"])
-        if got is None or _norm(got) not in {_norm(x) for x in q["answers"]}:
+        if got is None or not _accepted(got, q["answers"], tails):
             miss.append({"id": q["id"], "question": q["question"], "answer": got, "accepted": q["answers"]})
     score = 1 - len(miss) / len(qs) if qs else 0.0
     return _result("questions-score", numbers={"questions": len(qs), "correct": len(qs) - len(miss), "score": score},
@@ -968,7 +1017,7 @@ def main(package, name, a):
         "audit-sample": lambda: audit_sample(pk, a.knowledge, a.seed, a.verified),
         "audit-score": lambda: audit_score(a.verdicts, a.claims),
         "questions": lambda: questions(pk, a.seed, a.inputs),
-        "questions-score": lambda: questions_score(a.questions, a.answers),
+        "questions-score": lambda: questions_score(a.questions, a.answers, package),
     }
     r = run[name]()
     if warn:

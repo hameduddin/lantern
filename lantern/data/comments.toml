@@ -1,0 +1,524 @@
+# Comment types of lantern/comments.py: one entry per file type, keyed by extension and exact file name.
+# Built from the reference /Users/ismail/Developer/comment_tags_reference.md (comment delimiters, documentation
+# forms, directives and the label vocabulary by extension and file name).
+#
+# Fields of a type (all optional):
+#   extensions      file extensions without the dot; matched exactly first, then in lower case; a compound
+#                   extension (blade.php) wins over its last part
+#   names           exact file names
+#   languages       indexer languages (lantern.toml [index]) that pick this type for an extension several
+#                   types claim
+#   interpreters    #! interpreters that pick this type (extensionless scripts, shared extensions)
+#   line            line comment markers, anywhere on a line
+#   line_start      markers that open a comment only as the first text of a line
+#   line_col1       markers that open a comment only in column 1
+#   block           [open, close] pairs
+#   block_own_line  [open, close] pairs that stand on lines of their own
+#   nest            block comments nest
+#   doc_line, doc_block, docstring   documentation forms
+#   directives      comment text prefixes that are instructions to a tool, not prose
+#   preprocessor    lines starting with # are C preprocessor lines
+# An extension several types claim is decided by the indexer's language, then the #! line; otherwise the file
+# gets no comment handling. lantern.toml adds or overrides types ([conventions.comments.<type>]) and labels
+# ([conventions] comment_labels).
+
+# directives of every type
+directives = ["SPDX-License-Identifier", "SPDX-FileCopyrightText", "prettier-ignore", "-*-", "vim:", "@formatter:"]
+
+[labels]  # searchable labels at the start of a comment, with their usual meaning
+TODO = "pending work"
+FIXME = "known problem or implementation that needs correction"
+BUG = "identified defect"
+BUGFIX = "identified defect"
+HACK = "expedient solution or workaround for a limitation"
+WORKAROUND = "expedient solution or workaround for a limitation"
+KLUDGE = "expedient solution or workaround for a limitation"
+XXX = "code that warrants attention or follow-up"
+NOTE = "context for maintainers"
+NB = "information that deserves particular attention"
+IMPORTANT = "information that deserves particular attention"
+CAUTION = "information that deserves particular attention"
+WARNING = "information that deserves particular attention"
+ALERT = "information that deserves particular attention"
+"!!!" = "information that deserves particular attention"
+REVIEW = "something to examine or confirm"
+CHECK = "something to examine or confirm"
+VERIFY = "something to examine or confirm"
+INSPECT = "something to examine or confirm"
+QUESTION = "unresolved question or confusing behaviour"
+"???" = "unresolved question or confusing behaviour"
+WTF = "unresolved question or confusing behaviour"
+IDEA = "possible improvement or feature request"
+RFE = "possible improvement or feature request"
+ENHANCEMENT = "possible improvement or feature request"
+FEATURE = "possible improvement or feature request"
+NYI = "unimplemented, undecided or provisional work"
+TBD = "unimplemented, undecided or provisional work"
+STUB = "unimplemented, undecided or provisional work"
+PLACEHOLDER = "unimplemented, undecided or provisional work"
+REFACTOR = "maintenance or structural improvement"
+CLEANUP = "maintenance or structural improvement"
+TECHDEBT = "maintenance or structural improvement"
+SMELL = "maintenance or structural improvement"
+NEEDSWORK = "maintenance or structural improvement"
+TEMP = "temporary code, removal work or debugging instrumentation"
+REMOVE = "temporary code, removal work or debugging instrumentation"
+DEBUG = "temporary code, removal work or debugging instrumentation"
+OPTIMIZE = "performance issue or optimisation opportunity"
+PERF = "performance issue or optimisation opportunity"
+PERFORMANCE = "performance issue or optimisation opportunity"
+SECURITY = "security concern"
+PRIVACY = "privacy concern"
+SAFETY = "safety concern"
+COMPAT = "platform, version or interoperability concern"
+PORT = "platform, version or interoperability concern"
+PORTABILITY = "platform, version or interoperability concern"
+DEPRECATED = "older interface or code path, or a transition away from it"
+LEGACY = "older interface or code path, or a transition away from it"
+MIGRATION = "older interface or code path, or a transition away from it"
+TEST = "missing tests, coverage or verification"
+TESTME = "missing tests, coverage or verification"
+COVERAGE = "missing tests, coverage or verification"
+DOC = "documentation to add or revise"
+DOCME = "documentation to add or revise"
+DOCS = "documentation to add or revise"
+REQ = "requirement or work item the code implements"
+REQUIREMENT = "requirement or work item the code implements"
+STORY = "requirement or work item the code implements"
+WONTFIX = "recorded decision to leave a known issue as it stands"
+NOFIX = "recorded decision to leave a known issue as it stands"
+NOBUG = "recorded decision to leave a known issue as it stands"
+TRANSLATORS = "translation guidance"
+I18N = "internationalisation"
+L10N = "localisation"
+A11Y = "accessibility"
+RATIONALE = "reason behind a decision"
+WHY = "reason behind a decision"
+INVARIANT = "a condition the code relies on"
+ASSUMPTION = "a condition the code relies on"
+
+# ---- programming and query files
+
+[types.c-family]
+extensions = ["c", "h", "cc", "cpp", "cxx", "c++", "C", "hh", "hpp", "hxx", "h++", "ipp", "tpp", "inl", "ixx", "cppm",
+              "cu", "cuh", "inc"]
+languages = ["c", "cpp"]
+line = ["//"]
+block = [["/*", "*/"]]
+doc_line = ["///", "//!"]
+doc_block = [["/**", "*/"], ["/*!", "*/"]]
+directives = ["NOLINT", "NOLINTNEXTLINE", "NOLINTBEGIN", "NOLINTEND", "clang-format", "fall through", "falls through",
+              "fallthrough", "IWYU pragma", "cppcheck-suppress", "LCOV_EXCL"]
+preprocessor = true
+
+[types.objective-c]
+extensions = ["m", "mm"]
+languages = ["objc", "objcpp"]
+line = ["//"]
+block = [["/*", "*/"]]
+doc_line = ["///", "//!"]
+doc_block = [["/**", "*/"], ["/*!", "*/"]]
+preprocessor = true
+
+[types.java]
+extensions = ["java"]
+line = ["//"]
+block = [["/*", "*/"]]
+doc_line = ["///"]
+doc_block = [["/**", "*/"]]
+
+[types.csharp]
+extensions = ["cs", "csx"]
+line = ["//"]
+block = [["/*", "*/"]]
+doc_line = ["///"]
+doc_block = [["/**", "*/"]]
+preprocessor = true
+
+[types.javascript]
+extensions = ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"]
+interpreters = ["node", "deno", "bun"]
+line = ["//"]
+block = [["/*", "*/"]]
+doc_block = [["/**", "*/"]]
+directives = ["@ts-ignore", "@ts-expect-error", "@ts-check", "@ts-nocheck", "<reference", "eslint-disable",
+              "eslint-enable", "global ", "# sourceMappingURL", "istanbul ignore", "c8 ignore"]
+
+[types.jvm-other]
+extensions = ["dart", "groovy", "gvy"]
+names = ["Jenkinsfile"]
+line = ["//"]
+block = [["/*", "*/"]]
+doc_line = ["///"]
+doc_block = [["/**", "*/"]]
+
+[types.go]
+extensions = ["go"]
+line = ["//"]
+block = [["/*", "*/"]]
+directives = ["go:", "line ", "Code generated", "+build", "nolint"]
+
+[types.nesting-c-like]  # Rust, Kotlin, Scala, Swift
+extensions = ["rs", "kt", "kts", "scala", "sc", "swift"]
+line = ["//"]
+block = [["/*", "*/"]]
+nest = true
+doc_line = ["///", "//!"]
+doc_block = [["/**", "*/"], ["/*!", "*/"]]
+
+[types.d]
+extensions = ["d", "di"]
+line = ["//"]
+block = [["/*", "*/"], ["/+", "+/"]]
+doc_line = ["///"]
+doc_block = [["/**", "*/"], ["/++", "+/"]]
+
+[types.php]
+extensions = ["php", "phtml", "php3", "php4", "php5"]
+interpreters = ["php"]
+line = ["//", "#"]
+block = [["/*", "*/"]]
+doc_block = [["/**", "*/"]]
+
+[types.zig]
+extensions = ["zig"]
+line = ["//"]
+doc_line = ["///", "//!"]
+
+[types.python]
+extensions = ["py", "pyw", "pyi"]
+languages = ["python"]
+interpreters = ["python", "python2", "python3"]
+line = ["#"]
+docstring = ['"""', "'''"]
+directives = ["noqa", "ruff:", "flake8:", "type:", "pylint:", "pyright:", "mypy:", "fmt:", "isort:", "pragma:",
+              "coding:", "coding=", "-*- coding"]
+
+[types.shell]
+extensions = ["sh", "bash", "zsh", "ksh", "fish", "bashrc", "bash_profile", "profile", "zshrc"]
+interpreters = ["sh", "bash", "zsh", "ksh", "dash", "ash", "fish"]
+line = ["#"]
+directives = ["shellcheck"]
+
+[types.hash-scripts]  # awk, R, Elixir, GraphQL
+extensions = ["awk", "r", "R", "ex", "exs", "graphql", "graphqls", "gql"]
+interpreters = ["awk", "gawk", "Rscript", "elixir"]
+line = ["#"]
+
+[types.perl]
+extensions = ["pl", "pm", "t"]
+interpreters = ["perl"]
+line = ["#"]
+block_own_line = [["=pod", "=cut"], ["=head1", "=cut"]]
+
+[types.nim]
+extensions = ["nim", "nims", "nimble"]
+line = ["#"]
+block = [["#[", "]#"]]
+nest = true
+doc_line = ["##"]
+doc_block = [["##[", "]##"]]
+
+[types.julia]
+extensions = ["jl"]
+interpreters = ["julia"]
+line = ["#"]
+block = [["#=", "=#"]]
+nest = true
+
+[types.ruby]
+extensions = ["rb", "rake", "gemspec"]
+names = ["Gemfile", "Rakefile"]
+interpreters = ["ruby"]
+line = ["#"]
+block_own_line = [["=begin", "=end"]]
+
+[types.raku]
+extensions = ["raku", "rakumod", "rakutest", "p6", "pm6"]
+interpreters = ["raku"]
+line = ["#"]
+
+[types.powershell]
+extensions = ["ps1", "psm1", "psd1"]
+interpreters = ["pwsh", "powershell"]
+line = ["#"]
+block = [["<#", "#>"]]
+
+[types.tcl]
+extensions = ["tcl", "tk"]
+interpreters = ["tclsh", "wish"]
+line_start = ["#"]
+
+[types.vim]
+extensions = ["vim", "vimrc"]
+names = ["vimrc", "gvimrc"]
+line_start = ['"']
+
+[types.lua]
+extensions = ["lua"]
+interpreters = ["lua", "luajit"]
+line = ["--"]
+block = [["--[[", "]]"], ["--[=[", "]=]"], ["--[==[", "]==]"]]
+
+[types.haskell]
+extensions = ["hs", "lhs", "elm", "agda"]
+line = ["--"]
+block = [["{-", "-}"]]
+nest = true
+doc_line = ["-- |", "-- ^"]
+doc_block = [["{-|", "-}"], ["{-^", "-}"]]
+
+[types.lean]
+extensions = ["lean"]
+line = ["--"]
+block = [["/-", "-/"]]
+nest = true
+doc_block = [["/--", "-/"], ["/-!", "-/"]]
+
+[types.ada-eiffel]
+extensions = ["adb", "ads", "e"]
+line = ["--"]
+
+[types.vhdl]
+extensions = ["vhd", "vhdl"]
+line = ["--"]
+block = [["/*", "*/"]]
+
+[types.ml]
+extensions = ["ml", "mli", "sml", "sig"]
+block = [["(*", "*)"]]
+nest = true
+doc_block = [["(**", "*)"]]
+
+[types.wolfram]
+extensions = ["wl", "wls", "m"]
+block = [["(*", "*)"]]
+nest = true
+
+[types.rocq]
+extensions = ["v"]
+block = [["(*", "*)"]]
+nest = true
+
+[types.fsharp]
+extensions = ["fs", "fsi", "fsx"]
+line = ["//"]
+block = [["(*", "*)"]]
+nest = true
+doc_line = ["///"]
+
+[types.applescript]
+extensions = ["applescript"]
+interpreters = ["osascript"]
+line = ["--", "#"]
+block = [["(*", "*)"]]
+
+[types.pascal]
+extensions = ["pas", "pp", "dpr", "dpk", "lpr"]
+line = ["//"]
+block = [["{", "}"], ["(*", "*)"]]
+directives = ["$"]
+
+[types.lisp]
+extensions = ["lisp", "lsp", "cl", "scm", "ss", "sld", "sls", "rkt", "rktl", "el"]
+interpreters = ["racket", "guile", "sbcl"]
+line = [";"]
+block = [["#|", "|#"]]
+nest = true
+
+[types.clojure]
+extensions = ["clj", "cljs", "cljc", "edn"]
+line = [";"]
+
+[types.erlang]
+extensions = ["erl", "hrl", "escript"]
+interpreters = ["escript"]
+line = ["%"]
+
+[types.prolog]
+extensions = ["pl", "pro"]
+interpreters = ["swipl"]
+line = ["%"]
+block = [["/*", "*/"]]
+
+[types.matlab]
+extensions = ["m"]
+interpreters = ["octave"]
+line = ["%"]
+block_own_line = [["%{", "%}"], ["#{", "#}"]]
+
+[types.fortran]
+extensions = ["f90", "f95", "f03", "f08"]
+line = ["!"]
+
+[types.fortran-fixed]
+extensions = ["f", "for", "f77", "ftn"]
+line = ["!"]
+line_col1 = ["C", "c", "*"]
+
+[types.basic]
+extensions = ["vb", "bas", "cls", "frm"]
+line = ["'"]
+line_start = ["Rem ", "REM ", "rem "]
+doc_line = ["'''"]
+
+[types.cobol]
+extensions = ["cob", "cbl", "cpy"]
+line = ["*>"]
+
+[types.smalltalk]
+extensions = ["st"]
+block = [['"', '"']]
+
+[types.apl]
+extensions = ["apl", "aplf", "aplo", "apln", "dyalog"]
+line = ["⍝"]
+
+[types.forth]
+extensions = ["fth", "forth", "4th", "fs"]
+line_start = ["\\ "]
+block = [["( ", ")"]]
+
+[types.assembly]
+extensions = ["asm", "s", "S", "inc"]
+languages = ["asm"]
+line = [";"]
+
+[types.sql]
+extensions = ["sql", "psql"]
+line = ["--"]
+block = [["/*", "*/"]]
+directives = ["!", "+"]
+
+[types.batch]
+extensions = ["bat", "cmd"]
+line_start = ["REM ", "rem ", "@REM ", "@rem ", "::"]
+
+[types.c-like-hardware]  # Solidity, Verilog, SystemVerilog, shaders
+extensions = ["sol", "v", "vh", "sv", "svh", "wgsl", "glsl", "vert", "frag", "comp", "hlsl", "hlsli", "fx"]
+languages = ["verilog"]
+line = ["//"]
+block = [["/*", "*/"]]
+
+[types.proto]
+extensions = ["proto"]
+line = ["//"]
+block = [["/*", "*/"]]
+
+# ---- markup, documents, stylesheets
+
+[types.markup]
+extensions = ["html", "htm", "shtml", "xml", "xhtml", "svg", "mml", "xsl", "xslt", "xaml", "rss", "atom", "dbk", "dita",
+              "ditamap", "xsd", "md", "markdown", "mdown", "mkd", "mkdn", "wiki", "mediawiki", "vue", "svelte"]
+block = [["<!--", "-->"]]
+directives = ["#include", "#echo", "#if", "#set"]
+
+[types.asciidoc]
+extensions = ["adoc", "asciidoc", "asc"]
+line_start = ["//"]
+block_own_line = [["////", "////"]]
+
+[types.org]
+extensions = ["org"]
+line_start = ["# "]
+block_own_line = [["#+BEGIN_COMMENT", "#+END_COMMENT"], ["#+begin_comment", "#+end_comment"]]
+
+[types.latex]
+extensions = ["tex", "sty", "cls", "ltx", "dtx", "bib"]
+line = ["%"]
+
+[types.typst]
+extensions = ["typ"]
+line = ["//"]
+block = [["/*", "*/"]]
+
+[types.css]
+extensions = ["css"]
+block = [["/*", "*/"]]
+directives = ["# sourceMappingURL"]
+
+[types.css-preprocessed]
+extensions = ["scss", "sass", "less"]
+line = ["//"]
+block = [["/*", "*/"]]
+
+# ---- templates
+
+[types.jinja]
+extensions = ["jinja", "jinja2", "j2", "twig", "html.jinja", "html.twig"]
+block = [["{#", "#}"]]
+
+[types.liquid]
+extensions = ["liquid", "html.liquid"]
+block = [["{% comment %}", "{% endcomment %}"]]
+
+[types.handlebars]
+extensions = ["mustache", "hbs", "handlebars"]
+block = [["{{!--", "--}}"], ["{{!", "}}"]]
+
+[types.razor]
+extensions = ["cshtml", "razor"]
+block = [["@*", "*@"]]
+
+[types.blade]
+extensions = ["blade.php"]
+block = [["{{--", "--}}"]]
+
+[types.server-pages]
+extensions = ["jsp", "aspx", "ascx", "master"]
+block = [["<%--", "--%>"]]
+
+[types.embedded-ruby]
+extensions = ["erb", "html.erb", "ejs"]
+block = [["<%#", "%>"]]
+
+# ---- data, build and configuration
+
+[types.hash-config]  # YAML, TOML
+extensions = ["yaml", "yml", "toml"]
+line = ["#"]
+
+[types.json]  # no comments
+extensions = ["json"]
+
+[types.jsonc]
+extensions = ["jsonc", "json5"]
+names = ["tsconfig.json", "jsconfig.json"]
+line = ["//"]
+block = [["/*", "*/"]]
+
+[types.ini]
+extensions = ["ini", "cfg", "conf", "editorconfig"]
+line_start = [";", "#"]
+
+[types.properties]
+extensions = ["properties"]
+line_start = ["#", "!"]
+
+[types.hcl]
+extensions = ["hcl", "tf", "tfvars"]
+line = ["#", "//"]
+block = [["/*", "*/"]]
+
+[types.make]
+extensions = ["mk", "mak"]
+names = ["Makefile", "makefile", "GNUmakefile"]
+interpreters = ["make"]
+line = ["#"]
+
+[types.cmake]
+extensions = ["cmake"]
+names = ["CMakeLists.txt"]
+line = ["#"]
+block = [["#[[", "]]"], ["#[=[", "]=]"]]
+
+[types.docker]
+extensions = ["dockerfile"]
+names = ["Dockerfile", "Containerfile"]
+line_start = ["#"]
+directives = ["syntax=", "escape=", "check="]
+
+[types.git]
+extensions = ["gitignore", "gitattributes"]
+names = [".gitignore", ".gitattributes"]
+line_start = ["#"]

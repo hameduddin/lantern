@@ -57,8 +57,17 @@ def write(ctx, rows, package, log):
 
     # 10
     L = head(10, "file and symbol notes", "packs/index.json, packs/batches/, skeleton/declarations.jsonl")
-    L += [f"- {n_files} indexed files; {len(pub)} public symbols need a note (rule: lantern checks coverage); "
-          f"the knowledge has {len(notes)} file notes and {len(syms)} symbol notes now",
+    documented = set()
+    for sid, s in ctx.ix.symbols.items():
+        if (s["documentation"] or "").strip():
+            documented.add((s["qualified_name"], ctx.ix.sym_path(sid)))
+    n_doc = sum(1 for n, p, _ in pub if (n, p) in documented)
+    cases = [c for c in checks._cases(ctx) if c.get("macro")]  # as lantern checks coverage counts them
+    L += [f"- {n_files} indexed files; {len(pub)} public symbols and {len(cases)} test cases (tests/cases.jsonl) need "
+          f"a note (rule: lantern checks coverage); the knowledge has {len(notes)} file notes and {len(syms)} symbol "
+          "and test case notes now",
+          f"- documentation in the code: {n_doc} of {len(pub)} public symbols have a doc comment "
+          f"({(100 * n_doc // len(pub)) if pub else 0} percent); the others are read from their code",
           f"- {len(rows)} batches in centrality order; work them in this order and stop when the step's budget is spent", "",
           "## Batches", "", "| batch | groups | files | public symbols | pack tokens | entries cut |", "| --- | --- | --- | --- | --- | --- |"]
     for r in rows:

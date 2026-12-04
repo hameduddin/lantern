@@ -11,10 +11,9 @@ import datetime
 import json
 import os
 
-from lantern.prepare.util import IndexView, dumps, sha256_file, sha256_json, tokens, tree_hashes, write_json, write_text
+from lantern.prepare.util import HEADER_EXTS, IndexView, dumps, sha256_file, sha256_json, tokens, tree_hashes, write_json, write_text
 
 BATCH_FILES = 20  # files per batch (step 10: batches of 10 to 20 files by group)
-HEADER_EXTS = {"h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp", "cuh"}
 NOTE_KINDS_LOW = {"field", "enumerator", "namespace", "namespace_alias", "parameter"}
 MAX_REFS = 8  # callers or callees listed per symbol before the rest go to tier 3
 MAX_CASES = 12  # test cases named per file
@@ -94,6 +93,14 @@ class Context:
             self.decls.setdefault(d["path"], []).append(d)
         self.ix = IndexView(os.path.join(pkg, "index.sqlite"), self.manifest.get("repo", {}).get("commit"))
         ix = self.ix
+        self.case_rows = _load(pkg, "tests/cases.jsonl")
+        # symbols a test macro generates go by their case's name
+        self.generated = {(q, c["path"]): c["name"] for c in self.case_rows for q in c.get("symbols") or []}
+
+        def shown(sym, path):
+            return self.generated.get((sym["qualified_name"], path)) or sym["qualified_name"]
+        self.shown = shown
+        self.case_names = {(c["name"], c["path"]) for c in self.case_rows}
         self.callers, self.callees = {}, {}  # path -> {symbol name: {(other name, path, line)}}
         for r in ix.rels:
             if r["kind"] != "calls" or r["src"] is None or r["sf"] == r["df"]:
@@ -101,8 +108,9 @@ class Context:
             a, b = ix.symbols[r["src"]], ix.symbols[r["dst"]]
             pa, pb = ix.path(r["sf"]), ix.path(r["df"])
             site = (ix.path(r["site_file"]) or pa, r["site_line"] or a["start_line"])
-            self.callees.setdefault(pa, {}).setdefault(a["qualified_name"], set()).add((b["qualified_name"], pb, b["start_line"]))
-            self.callers.setdefault(pb, {}).setdefault(b["qualified_name"], set()).add((a["qualified_name"],) + site)
+            na, nb = shown(a, pa), shown(b, pb)
+            self.callees.setdefault(pa, {}).setdefault(na, set()).add((nb, pb, b["start_line"]))
+            self.callers.setdefault(pb, {}).setdefault(nb, set()).add((na,) + site)
         self.sym_file = {}
         for s in ix.symbols.values():
             self.sym_file.setdefault(s["qualified_name"], set()).add(ix.path(s["file_id"]))
@@ -123,7 +131,7 @@ class Context:
         for t in _load(pkg, "docs/symbol_tables.jsonl"):
             self.symtab.setdefault(t.get("file"), []).append(t)
         self.cases = {}
-        for c in _load(pkg, "tests/cases.jsonl"):
+        for c in self.case_rows:
             for p in sorted(set(c["reaches_files"]) | {c["path"]}):
                 self.cases.setdefault(p, []).append(c)
         self.history = _load(pkg, "history/files.json")

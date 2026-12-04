@@ -74,7 +74,8 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     content = K.load(knowledge_dir)
     root = db.execute("SELECT p.root FROM commits c JOIN projects p ON p.id=c.project_id WHERE c.id=?",
                       (cid,)).fetchone()[0]
-    R.configure(resolve_config(config, repo=root, knowledge=knowledge_dir))  # [conventions] and [math]
+    cfg = resolve_config(config, repo=root, knowledge=knowledge_dir)
+    R.configure(cfg)  # [conventions] and [math]
     files = {r["path"]: r for r in db.execute("SELECT id, path, sha256, text FROM files WHERE commit_id=?", (cid,))}
     lines_of = {p: r["text"].split("\n") for p, r in files.items()}
     meta = {"format": str(K.FORMAT), "built_at": _now(), "knowledge_dir": os.path.abspath(knowledge_dir),
@@ -96,6 +97,10 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     proj = content.get("project") or {}
     db.execute("INSERT INTO project_note VALUES ('top',?,?,?)", (proj.get("title"), proj.get("plain"), _item(proj)))
     meta["settings"] = _j(content.get("settings") or {})
+    from lantern.prepare.util import settings as prepare_settings
+
+    ps = prepare_settings(cfg)
+    meta["test_settings"] = _j({"tests": ps["tests"], "test_macros": ps["test_macros"]})  # test cases on the page
     for i, c in enumerate(content.get("concepts") or []):
         db.execute("INSERT INTO concepts VALUES (?,?,?,?,?,?,?,?,?,?)",
                    ("concept:" + str(c.get("id")), c.get("id"), i, c.get("parent"), c.get("title"), c.get("plain"),
@@ -237,7 +242,7 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
 
     # ---- links: resolve the references with the renderer's own resolver, on the page data
     data = B.page_data(tmp, dot=False, render_math=False, log=lambda m: None)
-    _links(db, data, content)
+    _links(db, data, content, root, cfg, index_path)
     _search(db, cid)
     db.commit()
     db.execute("VACUUM")
@@ -253,22 +258,38 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     return counts
 
 
-def _stable(link, data):
-    """A page link (#c/id, #s/12, ...) as a stable target id."""
-    kind, _, rest = link[1:].partition("/")
-    if kind == "s":
-        s = data["symbols"].get(int(rest)) or data["symbols"].get(rest)
+def _stable(ref, data):
+    """A resolved citation as a stable target id (symbol:q@path, concept:id, file:path, doc:path#anchor, ...)."""
+    k, t = ref.kind, ref.target
+    if k in ("symbol", "calls", "called-by"):
+        s = data["symbols"].get(t[0]) if t else None
         return f"symbol:{s['q']}@{data['files'][s['f']]['path']}" if s else None
-    return {"c": "concept:", "l": "layer:", "f": "file:", "d": "folder:", "eq": "eq:"}.get(kind, kind + ":") + rest
+    if k == "lines":
+        return f"lines:{t[0]}:{t[1]}-{t[2]}"
+    if k == "case":
+        return f"case:{t[0]}@{t[1]}"
+    if k == "doc":
+        return f"doc:{t[0]}" + (f"#{t[1]}" if t[1] else "")
+    return {"label": "eq:"}.get(k, k + ":") + str(t)
 
 
-def _links(db, data, content):
+def _links(db, data, content, root=None, cfg=None, index_path=None):
     from lantern import build as B
+    from lantern.citations import repo_sources
 
     class C:
         concepts = data["concepts"]
         layers = data["layers"]
-    resolve = B.ref_resolver(C, None, data["symbols"], data["files"], data["math"])
+    docs, records, commits = repo_sources(root, cfg) if cfg is not None else (None, None, None)
+    cases = []
+    if index_path and cfg is not None:
+        from lantern.citations import index_cases
+        from lantern.prepare.util import IndexView
+
+        ix = IndexView(index_path)
+        cases = index_cases(ix, cfg)
+        ix.db.close()
+    res = B.citation_resolver(C, data["symbols"], data["files"], data["math"], cases, docs, records, commits)
     texts = [("top", (content.get("project") or {}).get("plain", ""))]
     for c in content.get("concepts") or []:
         texts.append(("concept:" + str(c.get("id")), (c.get("plain") or "") + " " + (c.get("analogy") or "")))
@@ -289,10 +310,10 @@ def _links(db, data, content):
         for m in B.REF.finditer(t or ""):
             name = (m.group(1) or m.group(2)).split("|")[0]
             kind = "ref" if m.group(1) else "auto"
-            link = resolve(name)
-            if link is None and kind == "auto":
+            ref = res.resolve(name)
+            if kind == "auto" and (not ref.ok or ref.kind in ("doc", "record", "commit")):
                 continue
-            row = (src, name, _stable(link, data) if link else None, kind)
+            row = (src, name, _stable(ref, data) if ref.ok else None, kind)
             if row not in seen:
                 seen.add(row)
                 rows.append(row)

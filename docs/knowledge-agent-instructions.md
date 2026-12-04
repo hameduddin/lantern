@@ -23,7 +23,7 @@ checks that this Lantern provides the items below (`lantern --help`, the README)
 | `lantern prepare` (section 7, phase 1) | the input package | present |
 | `lantern packs`, with `--pilot --pack-tokens N` (section 7, phase 2) | context packs, later digests | present |
 | `checks/` in the package: the step 6 gates, the step 13 checks, the step 14 audit sampler, the step 15 question generator | grading by fixed rules | present (`lantern checks`; `checks/checks.json` holds the thresholds) |
-| the citation kinds of section 9 in `lantern check` and `build-db`, resolving names the same way in both | steps 10 to 13 | missing (`check` rejects every new kind today, and `check` and `build` resolve names differently) |
+| the citation kinds of section 9 in `lantern check` and `build-db`, resolving names the same way in both | steps 10 to 13 | present (one resolver, `lantern/citations.py`, for `check`, `build-db`, the page and `lantern checks`) |
 
 **With a workaround** (the agent uses the workaround and lists the item in the report):
 
@@ -57,7 +57,9 @@ Missing items are marked again where a step uses them.
 - **Accepted commit**: the latest commit the project itself treats as accepted (its main branch, or
   what its rules name; step 0 records which).
 - **Signal**: one kind of evidence for grouping files (step 4, A to G).
-- **Centrality**: PageRank over the file graph weighted as in step 6 [19]; the package ranks by it.
+- **Centrality**: what a file does in the call graph: the summed PageRank [19] of the functions it defines
+  (or only declares), ties broken by PageRank over the file graph weighted as in step 6; the package ranks
+  by it, so a header of macros or forward declarations does not come first.
 - **Utility hub**: a file whose fan-in is over ten times the median and whose role is generic (logging,
   basic types, error helpers); hubs are listed in the package.
 - **Mass commit**: a commit touching more than 50 files or 20 percent of the files.
@@ -192,7 +194,8 @@ finished step unless an input's hash has changed.
 - **Done when**: checks with fixed thresholds, written here before the run, never changed by the agent.
   The numbers go to STATE.md. Thresholds marked provisional are to be calibrated on the test
   repositories, not by the agent. Where a gate lets an item be "recorded as a finding" instead of
-  fixed, findings may be at most 2 percent of the items the gate checks; above that, the gate fails.
+  fixed, findings may be at most 2 percent of the items the gate checks (rounded down, but at least
+  one); above that, the gate fails.
 - **Rounds**: a step that fails its checks is repeated at most three times; loops that span steps
   (5c to 6) count each pass once, so at most three passes in total. After the third failure,
   the failing numbers go to STATE.md and the report, and the work goes on. A threshold is never lowered
@@ -260,7 +263,7 @@ Everything that can be produced without judgement is produced by Lantern, in two
 | --- | --- |
 | `MANIFEST.json` | what each file is, its inputs' hashes, the commit, the tool versions |
 | `index.sqlite` | the index database, with the full index log |
-| `skeleton/` | inventory, declarations per file, run paths from every entry point, dependency matrices and cycles, types crossing modules, where inputs are read, edges the index lacks (candidates), outlines of long functions |
+| `skeleton/` | inventory, declarations per file, run paths from every entry point, dependency matrices and cycles, types crossing modules, where inputs are read, edges the index lacks (candidates), outlines of long functions, labelled comments (TODO, FIXME, NOTE and the like: signals, not tasks) |
 | `build/` | targets and their sources, tests and their targets (from the CMake File API and CTest metadata where available [13]), generated files and their generators |
 | `docs/` | document sections with anchors and dates, equation labels with their text, symbol tables, tags per line, the written record's ids and what each names, every file path a document names, every code name a document mentions with whether it resolves in the index |
 | `history/` | per file, its commits (hash, date, message) without mass commits, and the decisions that name it |
@@ -426,7 +429,9 @@ Reads: `concepts.json`, the signals, the inventory, the reference set of step 0.
 3. **Cohesion.** Edge weights: a call 1.0, an include 0.5, a use of a type 0.25, change coupling 0.5 per
    shared commit share. A group's conductance is the weight of edges leaving it divided by the smaller of
    the group's volume and the rest's volume (volume: the sum of weighted degrees). Each group's
-   conductance is below 0.5 (provisional). Groups of one or two files are exempt.
+   conductance is below 0.5 (provisional). Groups of one or two files are exempt, and so are groups of
+   test files only and side groups (a side concept, or most files in side layers): they are tied to
+   the code they exercise by design, so their conductance is reported apart and does not gate.
 4. **Flow evidence.** Every flow corresponds to calls or data passing in the index or the added edges.
    Traffic between two siblings is the summed weight of edges between them in both directions; every
    sibling pair whose traffic is in the top 10 percent among the children of the same parent has a flow.

@@ -6,34 +6,17 @@ import os
 from lantern.prepare.util import CHARS_PER_TOKEN, TYPE_KINDS, is_function, tokens, write_text
 
 
-def count_lines(text, lang):
-    code = comment = blank = 0
-    in_block = False
-    hash_comments = lang in ("python", "shell", "cmake", "toml")
-    for ln in text.split("\n"):
-        t = ln.strip()
-        if not t:
-            blank += 1
-        elif in_block:
-            comment += 1
-            if "*/" in t:
-                in_block = False
-        elif hash_comments and t.startswith("#"):
-            comment += 1
-        elif not hash_comments and t.startswith("//"):
-            comment += 1
-        elif not hash_comments and t.startswith("/*"):
-            comment += 1
-            in_block = "*/" not in t[2:]
-        else:
-            code += 1
-    return code, comment, blank
+def count_lines(text, path):
+    """(code, comment, blank) lines, comments by the file's type (lantern/comments.py)."""
+    from lantern.comments import scan
 
+    kinds = scan(text.split("\n"), path)
+    return kinds.count("code"), kinds.count("comment"), kinds.count("blank")
 
 def stats(ix, sk, ev, docs, hist, cases, binfo):
     by_lang, by_mod = {}, {}
     for f in ix.files.values():
-        c, m, b = count_lines(f["text"], f["language"])
+        c, m, b = count_lines(f["text"], f["path"])
         for tbl, k in ((by_lang, f["language"] or "other"), (by_mod, f["module"] or "(none)")):
             e = tbl.setdefault(k, {"files": 0, "lines": 0, "code": 0, "comment": 0, "blank": 0})
             e["files"] += 1
@@ -106,7 +89,9 @@ def estimate(ix, sk, docs, cases, digest_tokens):
         "4": {"items": len(docs["sections"]), "tokens": digest_tokens + doc_tok + 30000,
               "basis": "digest, evidence, every document once"},
         "5-8": {"items": mods, "tokens": 60000 + 8000 * mods, "basis": "concepts, tests, layers, titles"},
-        "9": {"items": 5, "tokens": 5 * 6000, "basis": "pilot of five files"},
+        "9": {"items": 20, "tokens": 2 * (10 * 15000 + 10 * 40000 + 20 * 6000),
+              "basis": "pilot of 20 files (ten with 15,000-token packs, ten with 40,000) through steps 10, 11 and 14, "
+                       "two rounds"},
         "10": {"items": len(code_files) + defined, "tokens": text_tok * 2 + 1500 * len(code_files) + 300 * defined,
                "basis": "each file read once with its pack, notes written"},
         "11": {"items": len(code_files), "tokens": text_tok * 2, "basis": "each file read once, regions written"},
@@ -164,6 +149,12 @@ def digest(ix, sk, ev, docs, hist, cases, binfo, st, cap, outdir):
     S.append(_sec("Most central functions (PageRank on calls; code before tests)", "evidence/centrality_functions.jsonl",
                   [f"{r['rank']}. {r['name']}  {r['path']}:{r['line']}  in {r['fan_in']} out {r['fan_out']}"
                    + (f" reached from {r['reached_from']} entry points" if r["reached_from"] else "") for r in fn[:80]]))
+    by_label = {}
+    for r in sk.get("labels") or []:
+        by_label[r["label"]] = by_label.get(r["label"], 0) + 1
+    S.append(_sec("Labelled comments", "skeleton/labels.jsonl",
+                  [f"{len(sk.get('labels') or [])} comments start with a label: " + (", ".join(
+                      f"{k} {v}" for k, v in sorted(by_label.items(), key=lambda kv: (-kv[1], kv[0]))) or "none")]))
     S.append(_sec("Most central files", "evidence/centrality_files.json",
                   [f"{r['rank']}. {r['path']}  in {r['fan_in']} out {r['fan_out']} {r['class']}"
                    for r in ev["files"] if not r["hub"]][:50]))

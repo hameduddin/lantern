@@ -9,31 +9,11 @@ from lantern.prepare.util import (TYPE_KINDS, folder_of, is_function, is_generat
                                   tarjan, write_json, write_jsonl, write_text)
 
 
-def leading_comment(text):
-    """The first sentence of the comment at the top of a file (after a shebang or blank lines)."""
-    lines = text.split("\n")
-    buf = []
-    i = 0
-    while i < len(lines) and (not lines[i].strip() or lines[i].startswith("#!")):
-        i += 1
-    if i < len(lines) and re.match(r'^\s*("""|\'\'\')', lines[i]):  # python docstring
-        q = lines[i].strip()[:3]
-        first = lines[i].strip()[3:]
-        buf.append(first.split(q)[0])
-        if q not in first:
-            for ln in lines[i + 1:i + 30]:
-                buf.append(ln.split(q)[0])
-                if q in ln:
-                    break
-    else:
-        for ln in lines[i:i + 30]:
-            m = re.match(r"^\s*(//+!?|#|/\*+!?|\*+/?|--)\s?(.*)$", ln)
-            if not m or ln.strip().startswith("#include") or re.match(r"^\s*#\s*(if|define|pragma)", ln):
-                break
-            buf.append(m.group(2).rstrip("*/ "))
-    text = " ".join(x.strip() for x in buf if x.strip())
-    m = re.match(r"(.+?[.!?])(\s|$)", text)
-    return (m.group(1) if m else text)[:300] or None
+def leading_comment(text, path):
+    """The first sentence of the comment at the top of a file that is not a licence notice (lantern/comments.py)."""
+    from lantern.comments import leading_comment as lead
+
+    return lead(text, path)
 
 
 def classify(path, text, s):
@@ -210,14 +190,17 @@ def build(out_dir, ix, g, s, build_info, log):
                     "folder": folder_of(f["path"]), "class": g.cls[f["id"]], "sha256": f["sha256"],
                     "symbols": len(ss), "functions": sum(1 for x in ss if is_function(x) and x["is_defined"]),
                     "types": sum(1 for x in ss if x["kind"] in TYPE_KINDS), "entry_point": f["path"] in ep_files,
-                    "targets": targets_of.get(f["path"], []), "leading_comment": leading_comment(f["text"])})
+                    "targets": targets_of.get(f["path"], []), "leading_comment": leading_comment(f["text"], f["path"])})
     write_json(os.path.join(d, "inventory.json"), inv)
 
+    from lantern.prepare.testcases import generated
+
+    gen = generated(ix, s)  # symbols a test macro generates are shown as their test case (tests/cases.jsonl)
     decl = []
     for f in files:
         for sid in sorted(syms_by_file.get(f["id"], []), key=lambda i: (ix.symbols[i]["start_line"] or 0, i)):
             sym = ix.symbols[sid]
-            if sym["kind"] in ("namespace", "namespace_alias"):
+            if sym["kind"] in ("namespace", "namespace_alias") or sid in gen:
                 continue
             doc = (sym["documentation"] or "").strip().split("\n")[0][:200] or None
             decl.append({"path": f["path"], "line": sym["start_line"], "end_line": sym["end_line"],
@@ -225,6 +208,11 @@ def build(out_dir, ix, g, s, build_info, log):
                          "defined": bool(sym["is_defined"]), "signature": sym["signature"], "doc": doc,
                          "parent": ix.symbols[sym["parent_id"]]["qualified_name"] if sym["parent_id"] in ix.symbols else None})
     write_jsonl(os.path.join(d, "declarations.jsonl"), decl)
+    from lantern import comments
+
+    labels = [{"path": f["path"], "line": no, "label": lab, "text": text}
+              for f in files for no, lab, text in comments.labelled(f["text"], f["path"])]
+    write_jsonl(os.path.join(d, "labels.jsonl"), labels)  # comments starting with TODO, FIXME, NOTE, ...
 
     # dependencies: module and folder matrices per kind, cycles
     deps = {}
@@ -329,4 +317,4 @@ def build(out_dir, ix, g, s, build_info, log):
     log(f"skeleton: {len(inv)} files, {len(decl)} declarations, {len(eps)} entry points, "
         f"{len(deps['module']['cycles'])} module cycles, {len(cands)} candidate edges, {len(longs)} long functions")
     return {"inventory": inv, "entry_points": ep_rows, "deps": deps, "missing_edges": cands, "long": longs,
-            "types_crossing": crossing}
+            "types_crossing": crossing, "labels": labels}

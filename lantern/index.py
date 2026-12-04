@@ -48,6 +48,9 @@ def collect_files(repo, cfg):
             dirs[:] = [x for x in dirs if not x.startswith(".")]
             for n in names:
                 paths.append(os.path.relpath(os.path.join(d, n), repo).replace(os.sep, "/"))
+    from lantern.prepare.util import drop_packages
+
+    paths = drop_packages(repo, paths)
     return sorted(p for p in set(paths) if cfg.wanted(p) and os.path.isfile(os.path.join(repo, p)))
 
 

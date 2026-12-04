@@ -35,12 +35,10 @@ def line_hashes(lines, a, b):
 
 
 def comment_only(line, path):
-    s = line.strip()
-    if not s:
-        return False
-    if path.endswith(".py"):
-        return s.startswith("#")
-    return s.startswith("//") or (s.startswith("/*") and s.endswith("*/"))
+    """A line that holds only a comment, by the file's type (lantern/comments.py)."""
+    from lantern.comments import comment_only as only
+
+    return only(line, path)
 
 
 def _git(repo, *args):

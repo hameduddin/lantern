@@ -56,6 +56,7 @@ DEFAULTS = {
     "digest_tokens": 20000,
 }
 
+HEADER_EXTS = {"h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp", "cuh"}  # C and C++ headers
 CHARS_PER_TOKEN = 4  # token estimates: characters / 4
 MASS_COMMIT_FLOOR = 20  # a commit of this many files or fewer is never a mass commit, in a small repository too
 
@@ -157,7 +158,23 @@ def tracked_files(repo, cfg):
                 paths.append(os.path.relpath(os.path.join(d, n), repo).replace(os.sep, "/"))
     else:
         paths = [p for p in (out + (git(repo, "ls-files", "-z", "--others", "--exclude-standard") or "")).split("\0") if p]
+    paths = drop_packages(repo, paths)
     return sorted(p for p in set(paths) if not cfg.excluded(p) and os.path.isfile(os.path.join(repo, p)))
+
+
+def drop_packages(repo, paths):
+    """The paths without the files of any folder that holds a lantern prepare package (a MANIFEST.json of
+    format lantern-prepare): a package inside the repository is never read as its input."""
+    dirs = []
+    for p in paths:
+        if p == "MANIFEST.json" or p.endswith("/MANIFEST.json"):
+            try:
+                with open(os.path.join(repo, p), encoding="utf-8") as f:
+                    if str(json.load(f).get("format", "")).startswith("lantern-prepare"):
+                        dirs.append(p[:-len("MANIFEST.json")])
+            except (OSError, ValueError, AttributeError):
+                pass
+    return [p for p in paths if not any(p.startswith(d) for d in dirs)] if dirs else list(paths)
 
 
 def read_text(repo, path):

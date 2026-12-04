@@ -22,7 +22,8 @@ PARTS = {
     "index.sqlite": ("the index database (lantern index)", [1, 2, 10, 11, 13, 14]),
     "index.log": ("the full log of the indexing run, every warning included", [1]),
     "skeleton": ("inventory, declarations, dependency matrices and cycles, entry points and run paths, types "
-                 "crossing modules, candidate edges the index lacks, outlines of long functions", [2, 3]),
+                 "crossing modules, candidate edges the index lacks, outlines of long functions, labelled comments (TODO, "
+                 "FIXME, NOTE, ...)", [2, 3]),
     "build": ("targets and their sources, tests and their targets, generated headers and their templates", [2, 4]),
     "docs": ("document sections with anchors and dates, paths and code names documents mention with whether they "
              "resolve, LaTeX labels with their text, symbol tables, code lines that cite a label, records", [2, 4]),
@@ -106,7 +107,7 @@ def _make_index(repo, out, cfg, config_path, head, index, since_dir, old, inputs
         lines.append(m)
         log("  " + m)
 
-    run_index(repo, None, db_path, config_path, log=cap, max_warnings=None)
+    run_index(repo, None, db_path, config_path, log=cap, max_warnings=None, overrides={"compdb_required": True})
     write_text(log_path, "\n".join(lines) + "\n")
     return {"how": "indexed"}
 
@@ -154,11 +155,17 @@ def _stale(old_dir, out, ix, s, cases):
             "documents_changed": docs_changed, "labels_changed": labels, "test_cases_reaching_them": tests}
 
 
-def check_out(repo, out):
-    """Refuse an --out that is the repository or holds it, and a non-empty directory that is not a package."""
+def check_out(repo, out, cfg):
+    """Refuse an --out that is the repository or holds it, one inside the repository that lantern.toml does not
+    exclude, and a non-empty directory that is not a package."""
     o = os.path.realpath(out)
     if o == repo or repo.startswith(o.rstrip(os.sep) + os.sep):
         raise SystemExit(f"lantern prepare: --out {out} is the repository or contains it")
+    if o.startswith(repo + os.sep):
+        rel = os.path.relpath(o, repo).replace(os.sep, "/")
+        if not cfg.excluded(rel + "/MANIFEST.json"):
+            raise SystemExit(f"lantern prepare: --out {out} is inside the repository and not excluded ([paths] "
+                             f"exclude in lantern.toml); the package would be read as input")
     if os.path.isdir(o) and os.listdir(o):
         try:
             with open(os.path.join(o, "MANIFEST.json"), encoding="utf-8") as f:
@@ -177,8 +184,11 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
     out = os.path.abspath(out)
     if since and os.path.realpath(since) == os.path.realpath(out):
         raise SystemExit("lantern prepare: --since must name another package than --out")
-    check_out(repo, out)
     cfg = load_config(repo, config_path)
+    check_out(repo, out, cfg)
+    from lantern import comments
+
+    comments.configure(cfg.comments, cfg.comment_labels)
     s = settings(cfg)
     os.makedirs(out, exist_ok=True)
     keep_index = os.path.join(out, ".index-to-reuse.sqlite")
@@ -210,6 +220,10 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print):
             os.remove(keep_index)
     lap("index", t)
     ix = IndexView(os.path.join(out, "index.sqlite"), head)
+    parsed = {sym["file_id"] for sym in ix.symbols.values()}
+    for f in ix.files.values():  # a file the C/C++ indexer parsed (an included .inc) takes C++ comment rules
+        lang = f["language"] if f["language"] in ("c", "cpp", "python") or f["id"] not in parsed else "cpp"
+        comments.register(f["path"], lang, f["text"])
     tracked = tracked_files(repo, cfg)
     ixfp = ix.fingerprint()
     s_hash = sha256_json(s)

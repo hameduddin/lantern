@@ -91,5 +91,43 @@ class Prepare(unittest.TestCase):
         self.assertEqual(cov["gates"]["file notes"]["numbers"]["with_note"], 0)
 
 
+
+class CommentsAndCitations(unittest.TestCase):
+    def test_comment_table(self):
+        from lantern import comments as C
+
+        C.configure()
+        self.assertEqual(C.type_of("CMakeLists.txt"), "cmake")
+        self.assertEqual(C.type_of("a.json"), "json")  # a type without comments
+        self.assertEqual(C.scan(["// a", "x"], "a.json"), ["code", "code"])
+        self.assertIsNone(C.type_of("x.unknown"))
+        self.assertIsNone(C.type_of("a.pl"))  # Perl or Prolog: the #! line decides
+        self.assertEqual(C.type_of("b.pl", None, "#!/usr/bin/env perl"), "perl")
+        self.assertEqual(C.scan(["(* a (* b *) c", "*)", "x"], "a.ml"), ["comment", "comment", "code"])
+        text = "// Copyright 2020 X. All rights reserved.\n\n#ifndef A_H_\n#define A_H_\n// Reads tables. More.\n"
+        self.assertEqual(C.leading_comment(text, "a.h"), "Reads tables.")
+        self.assertEqual(C.include_guard(text, "a.h"), "A_H_")
+        self.assertEqual(C.labelled("x = 1  # TODO(me): later\n# FIXME\n", "a.py"), [(1, "TODO", "(me): later"), (2, "FIXME", "")])
+        C.configure({"mine": {"extensions": ["foo"], "line": [";;"]}}, {"DECISION": "a decision"})
+        self.assertEqual(C.labelled(";; DECISION: keep it", "a.foo"), [(1, "DECISION", "keep it")])
+        C.configure()
+
+    def test_citation_resolver(self):
+        from lantern.citations import Resolver
+
+        syms = [(1, "ns::DBImpl::Write", "Write", "db/impl.cc", 1), (2, "ns::Other::Write", "Write", "db/o.cc", 1),
+                (3, "ns::Helper", "Helper", "util/h.h", 1)]
+        r = Resolver(syms, {"db/impl.cc": 50, "db/o.cc": 9, "util/h.h": 5}, labels={"eq:x"}, concepts={"g_db"},
+                     cases=[("Suite.Case", "db/t.cc")])
+        self.assertTrue(r.resolve("DBImpl::Write").ok)  # the end of exactly one qualified name
+        self.assertFalse(r.resolve("Write").ok)  # a plain name of two symbols
+        self.assertTrue(r.resolve("Helper").short)  # a plain name of one: the page links it, checks ask for more
+        self.assertTrue(r.resolve("Write@db/o.cc").ok)
+        self.assertEqual(r.resolve("Suite.Case").kind, "case")
+        self.assertFalse(r.resolve("db/impl.cc:40-60").ok)
+        self.assertEqual(r.resolve("db").kind, "folder")
+        self.assertTrue(r.resolve("g_db").ok)
+
+
 if __name__ == "__main__":
     unittest.main()

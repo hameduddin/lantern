@@ -404,8 +404,12 @@ lines were added. What cannot be re-attached is listed and left unchanged.
 docs/knowledge-agent-instructions.md): everything that can be produced without judgement, from the
 index, git and the repository's files. The repository is only read: `--out` may not be the repository or a
 directory that holds it, and a non-empty `--out` must already be a package (its MANIFEST.json has format
-`lantern-prepare`), since prepare replaces the package's parts. `--index` may name the package's own
-`index.sqlite`; it is read before the package is cleaned.
+`lantern-prepare`), since prepare replaces the package's parts. An `--out` inside the repository is refused
+unless `[paths] exclude` covers it, and any folder of the repository holding a lantern-prepare
+MANIFEST.json is never read as input (by `prepare` or `index`). `--index` may name the package's own
+`index.sqlite`; it is read before the package is cleaned. Prepare stops when the compile database names
+none of the repository's C and C++ source files (paths from another checkout, say) and warns when it
+names fewer than half.
 
     bin/lantern prepare ~/Developer/myproject --config ~/Developer/myproject/docs/lantern/lantern.toml --out pkg
     bin/lantern prepare ~/Developer/myproject --out pkg2 --since pkg      # what changed since pkg
@@ -414,12 +418,12 @@ directory that holds it, and a non-empty `--out` must already be a package (its 
 | --- | --- |
 | `MANIFEST.json` | per part: what it is, the steps that read it, input hashes, output hashes (sha256 per file); the commit, files differing from it, whether the clone is shallow; tool versions; timings; `later` lists `packs/` until `lantern packs` has run, which adds the part `packs`; with `--since`, the parts changed, the stale items (changed, added and removed files, the files that include, call or use them or that they use, one level, hubs and tests included, and the test cases that reach them) and the steps to rerun |
 | `index.sqlite`, `index.log` | the index database and the full log of the run (every warning). `--index <db>` reuses a database that holds HEAD with the files as they are now; `--since` reuses the old package's when files, config and compile commands are unchanged |
-| `skeleton/` | `inventory.json` (per file: language, lines, module, folder, class code/test/generated, sha256, symbol counts, build targets, first sentence of the leading comment), `declarations.jsonl`, `deps.json` (module and folder edges by kind, strongly connected components, include cycles between files), `entry_points.json` and `runpaths/` (call tree in call-site order from each `main`, configured entry point and Python main block; repeated subtrees and large subtrees marked), `types_crossing.json`, `missing_edges.jsonl` (functions used as values, callables stored in fields, registration calls), `long_functions.txt` (statement outlines) |
+| `skeleton/` | `inventory.json` (per file: language, lines, module, folder, class code/test/generated, sha256, symbol counts, build targets, first sentence of the leading comment), `declarations.jsonl`, `deps.json` (module and folder edges by kind, strongly connected components, include cycles between files), `entry_points.json` and `runpaths/` (call tree in call-site order from each `main`, configured entry point and Python main block; repeated subtrees and large subtrees marked), `types_crossing.json`, `missing_edges.jsonl` (functions used as values, callables stored in fields, registration calls), `long_functions.txt` (statement outlines), `labels.jsonl` (comments starting with a label such as TODO or NOTE: path, line, label, text) |
 | `build/build.json` | from the build tree (the compile commands' directory or `[prepare] build_dir`): CMake File API targets with sources, dependencies and artifacts (when a reply exists; otherwise the status says how to get one), CTest tests with labels and their targets, generated headers with their templates, indexed sources without a compile command |
 | `docs/` | `documents.json` (kind, dates, authority), `sections.jsonl` (anchor, title, level, lines, date by git blame), `mentions.jsonl` (every file path and code name a document mentions, by line and section), `paths.json` and `names.json` (each with whether and how it resolves: file, folder, suffix, qualified name, name, external, label, or not), `labels.jsonl` (LaTeX labels; equations with their text and row), `symbol_tables.jsonl` (the `[math] anchors_file`), `code_tags.jsonl` (code comment lines that name a label), `records.json` (id, title, date, status, files and symbols named) |
 | `history/` | `commits.jsonl` (hash, date, subject, body, merge and mass flags), `files.json` (per file: commits without mass commits, the records and documents naming it), `summary.json` |
-| `tests/` | `cases.jsonl` (name, tags, lines, functions called, files reached, reference files named), `summary.json` |
-| `evidence/` | `hubs.json`, `file_graph.jsonl` (weighted, hubs and tests removed, coupling added), `clusters.json` (Louvain, with module and folder agreement, coupling and tests inside, modules split across clusters), `coupling.jsonl`, `cocoverage.jsonl`, `centrality_functions.jsonl` and `centrality_files.json` (PageRank, fan-in and fan-out, reachability from production entry points; code ranks before generated and test code) |
+| `tests/` | `cases.jsonl` (name, tags, lines, functions called, files reached, reference files named, the symbols the test macro generates), `summary.json` |
+| `evidence/` | `hubs.json`, `file_graph.jsonl` (weighted, hubs and tests removed, coupling added), `clusters.json` (Louvain, with module and folder agreement, coupling and tests inside, modules split across clusters), `coupling.jsonl`, `cocoverage.jsonl`, `centrality_functions.jsonl` (PageRank on calls) and `centrality_files.json` (ranked by the summed PageRank of the functions a file defines or declares, then by PageRank on the file graph, so headers of macros or forward declarations do not lead), fan-in and fan-out, reachability from production entry points; code ranks before generated and test code |
 | `digest/digest.md` | ranked summary capped near `[prepare] digest_tokens`, each section naming its data (one digest for steps 2 to 9) |
 | `stats.json`, `estimate.json` | project statistics; items and estimated tokens per step |
 | `checks/checks.json` | the fixed thresholds, edge weights and commands of `lantern checks`, with the sha256 of `lantern/prepare/checks.py`; a check warns when the code or thresholds differ from those the package was prepared with |
@@ -476,8 +480,8 @@ copied with the module's hash into `checks/checks.json` by `lantern prepare`. Ea
 | `questions`, `questions-score` | 15 | `--seed [--inputs]` (JSON rows {key, path, line} of step 2); then `--questions <result> --answers` |
 
 `--findings` (a JSON list of miss ids, or {id: reason}) records misses as findings about the project: a
-gate passes when every miss is fixed or recorded and the recorded ones are at most 2 percent (rounded
-down) of the items the gate checks.
+gate passes when every miss is fixed or recorded and the recorded ones are at most max(1, floor(2 percent))
+of the items the gate checks.
 
 Where the instructions leave a formula open, the checks read it as follows:
 
@@ -488,7 +492,10 @@ Where the instructions leave a formula open, the checks read it as follows:
   0.5 per include, 0.25 per use of a type, plus change coupling 0.5 x the pair's shared commit share
   (commits changing both divided by the changes of the less changed file). Conductance = weight leaving the
   group / min(volume of the group, volume of the rest), volume = sum of weighted degrees; groups of one or
-  two files are exempt; it fails at 0.5 or more.
+  two files are exempt; it fails at 0.5 or more. Groups of test files only, and side groups (a concept on
+  the way to the root has `side: true`, or most of the group's files sit in layers with `side`), are
+  measured the same way but reported apart (`exempt_test_and_side`) and do not gate: they are tied to the
+  code they exercise by design.
 - **Flow evidence.** A flow has evidence when a call, include or use joins the files of its two ends
   (each end's subtree, without the files both hold) in either direction, or an added edge does. A flow
   with an end that holds no indexed file (inputs, outputs) is listed as unchecked, not as a miss. Traffic
@@ -501,17 +508,23 @@ Where the instructions leave a formula open, the checks read it as follows:
   shaped like code (`::`, `_`, an inner capital); at most three.
 - **Round trip.** The sample is 200 files (all, if fewer) placed in exactly one group, drawn with `--seed`.
   The goldfish gets the groups (id, title, description, titles above) and per anonymous file its language,
-  leading comment and declarations (kind, qualified name, signature, doc), with every repository path,
-  folder and module name in the text replaced. A file's folder matches its group when it is the most
+  leading comment (licence notices skipped) and declarations (kind, qualified name, signature, doc;
+  include guard macros left out), with every repository path, folder and module name in the text
+  replaced, also when written with `_` for `/` and `.` and in any case. A file's folder matches its group when it is the most
   common folder among the group's files.
-- **Citations.** `[[name]]` resolves to a qualified name defined in one file, or `name@path`, or a concept,
-  layer, folder, file or label; a plain name is a miss. A line citation in a symbol note must overlap that
+- **Citations.** One resolver (lantern/citations.py) serves `lantern check`, `build-db`, the page and
+  these checks. `[[name]]` resolves to a qualified name defined in one file, a partly qualified name
+  (`Class::method`) that is the end of exactly one qualified name, `name@path`, a test case's name, or a
+  concept, layer, folder, file or label; `path:a-b`, `calls:`, `called-by:`, `eq:`, `doc:path#anchor`
+  (the sections of docs/sections.jsonl), `record:` and `commit:` are checked against the package. A plain
+  name is a miss (the page still links it when one documented symbol has it). A line citation in a symbol note must overlap that
   symbol's extent when it cites the symbol's file. The existence ratio is resolved / all `[[...]]`.
 - **Call claims.** A symbol note speaks for its symbol, a region for its innermost enclosing function, a
   file note for the file's functions; a claim elsewhere, or on Python code that the index lacks, is listed
   as unchecked.
 - **Identifiers outside citations.** Outside `[[...]]`, backticks and `$math$`: a word with `::`, `_`, a dot
-  or an inner capital that equals an indexed qualified name (or, without a dot, an indexed name).
+  or an inner capital that equals an indexed qualified name, the end (with `::`) of exactly one, or
+  (without a dot) an indexed name.
 - **Math.** Each symbol of the anchors table (comma separated, notes in parentheses dropped) occurs in the
   text of the file its row names; every label a code line cites is a label of the notes.
 - **Coverage.** Every indexed file needs a note; public symbols: in C and C++ functions, classes, structs,
@@ -525,7 +538,10 @@ Where the instructions leave a formula open, the checks read it as follows:
   Both rates are needed to pass.
 - **Questions.** Five kinds take turns (caller, document, equation, input, test); a kind without a source
   is skipped and listed. Each question lists every id that answers it; an answer counts when, without
-  backticks, `@path` and `()`, it equals one of them.
+  backticks, `@path` and `()`, it equals one of them, or is a partly qualified name (with `::` or `.`)
+  that ends exactly one qualified name of the index and that name is accepted. Symbols a test macro
+  generates (gtest's `*_Test` classes, `TestBody`) go by their test case's name in questions, packs and
+  declarations.
 
 ## Configuration: lantern.toml
 
@@ -565,6 +581,14 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     libraries = { "Boost" = "^boost/" }     # display name -> regex on an <include> path
     check_calls = ["MY_CHECK\\w*"]          # error-check calls folded as boilerplate (regex alternatives)
     log_calls = ["my_log\\w*"]              # logging calls folded as boilerplate
+
+    comment_labels = { DECISION = "a design decision" }  # comment labels added (lantern/data/comments.toml)
+
+    [conventions.comments.mylang]           # a comment type added, or one of lantern/data/comments.toml
+    extensions = ["ml", "mli"]              #   overridden by name; fields as in that file
+    line = ["--"]
+    block = [["(*", "*)"]]
+    nest = true
 
     [math]                                  # the LaTeX conventions of the math notes (defaults shown)
     file_macro = "filesec"                  # \filesec{path}{label} starts the notes of one source file
@@ -609,6 +633,34 @@ names one of the project's files counts as the project's own.
 
 Globs: `*` stays inside one directory, `**` crosses directories, a pattern without `/` matches
 the file name anywhere. Files come from `git ls-files` (tracked plus untracked, not ignored).
+
+## Comments by file type
+
+Every reader of comments (the doc comment fallback of the libclang backend, a file's leading comment
+and its licence skip, include guards, `reanchor`, readability's comment runs, `fill-regions`, the
+code tags, labels and line counts of `prepare`) uses one table shipped as data,
+lantern/data/comments.toml, keyed by extension and exact file name. Per type it gives line markers
+(anywhere, only as a line's first text, or only in column 1), block open and close pairs (some only on
+lines of their own) and whether they nest, documentation forms (`///`, `/** */`, docstrings, ...),
+directive prefixes (`NOLINT`, `clang-format`, `# type: ignore`, `eslint-disable`, `go:build`, SPDX
+lines, ...) that are instructions to a tool rather than prose, whether `#` lines are C preprocessor
+lines, and the indexer languages and `#!` interpreters that select it. About 70 types cover programming
+and query languages, markup and stylesheets, templates, and data, build and configuration files.
+
+- A file of a type not in the table gets no comment handling (never C rules by default).
+- An extension several types claim (`.m`, `.pl`, `.v`, `.fs`, `.cls`, `.inc`) is decided by the
+  indexer's language (in `prepare`, a file the C/C++ indexer parsed, such as an included `.inc`, counts
+  as C++), then by the `#!` line; otherwise the file gets no comment handling.
+- Plain `.json` has no comments; `.jsonc`, `.json5`, `tsconfig.json` and `jsconfig.json` take `//` and
+  `/* */`.
+- reStructuredText has no entry: a `..` line is a comment or a directive by what follows it.
+- `[conventions.comments.<type>]` in lantern.toml adds a type or overrides fields of one; an extension or
+  name it lists belongs to that type alone.
+
+The same file holds a vocabulary of comment labels with their usual meaning (TODO, FIXME, BUG, HACK,
+XXX, NOTE, WARNING, DEPRECATED, RATIONALE, INVARIANT and about 60 more); `[conventions] comment_labels =
+{ LABEL = "meaning" }` adds or redefines labels. `prepare` records every comment that starts with a label
+in `skeleton/labels.jsonl` (path, line, label, text) and counts them in the digest; nothing else uses them.
 
 ## Plugin hook
 

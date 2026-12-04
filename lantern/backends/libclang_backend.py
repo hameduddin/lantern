@@ -14,7 +14,8 @@ import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from lantern import compdb
+from lantern import comments, compdb
+from lantern.prepare.util import HEADER_EXTS
 from lantern.model import IndexData, OccRec, RelRec, SymbolRec
 
 name = "libclang"
@@ -85,11 +86,20 @@ def run(repo, cfg, files, log):
     tus = [e for e in entries if _rel(e["file"], root) in wanted]
     skipped = len(entries) - len(tus)
     log(f"{len(tus)} translation units ({skipped} outside the stored files skipped)")
+    sources = {f for f in wanted if comments.spec(f).get("preprocessor")
+               and f.rsplit(".", 1)[-1].lower() not in HEADER_EXTS}
+    covered = {_rel(e["file"], root) for e in tus}
+    if sources and not covered and getattr(cfg, "compdb_required", False):
+        raise SystemExit(f"lantern index: the compile database {compdb_path} names none of the repository's "
+                         f"{len(sources)} C and C++ source files (are its paths from another checkout?)")
+    if sources and len(covered & sources) < len(sources) / 2:  # none at all: lantern prepare stops above
+        log(f"WARNING: the compile database covers {len(covered & sources)} of {len(sources)} C and C++ source "
+            "files; the others get no symbols")
     extra = list(cfg.extra_args)
     rd = resource_dir(cfg.llvm_prefix)
     if rd and not any(a.startswith("-resource-dir") for a in extra):
         extra = ["-resource-dir", rd] + extra
-    tasks = [(e, extra, root, sorted(wanted), cfg.llvm_prefix) for e in tus]
+    tasks = [(e, extra, root, sorted(wanted), cfg.llvm_prefix, getattr(cfg, "comments", None)) for e in tus]
     jobs = cfg.jobs or os.cpu_count() or 4
     t0 = time.time()
     done = 0
@@ -123,14 +133,14 @@ def run(repo, cfg, files, log):
 
 
 def split_duplicate_definitions(results):
-    """Free functions defined in more than one file under the same USR (several programs' main(),
-    or the same external name in separate executables) would collapse into one symbol. Give each
-    such definition the key '<usr>@<path>' and point the records of its own translation unit at it.
-    Returns the original keys that were split."""
+    """A symbol defined in more than one source file under the same USR (several programs' main(), a class
+    of the same name in two programs) would collapse into one symbol. Give each such definition the key
+    '<usr>@<path>', with every member declared inside it, and point the records of its own translation unit
+    at them. Returns the original keys that were split."""
     defined = {}
     for res in results:
         for s in res["symbols"]:
-            if s["is_definition"] and s["kind"] in ("function", "function_template"):
+            if s["is_definition"] and s["kind"] not in ("namespace", "namespace_alias"):  # namespaces reopen
                 defined.setdefault(s["key"], set()).add(s["path"])
     dup = {k for k, paths in defined.items() if len(paths) > 1}
     for res in results:
@@ -138,8 +148,24 @@ def split_duplicate_definitions(results):
         for s in res["symbols"]:
             if s["key"] in dup and s["is_definition"]:
                 own[s["key"]] = f"{s['key']}@{s['path']}"
+        seen = set(res.get("paths") or ()) | {s["path"] for s in res["symbols"]}
+        for k in dup:  # a unit that only declares or uses it: the definition it can see, else one in a header
+            if k in own:
+                continue
+            visible = sorted(p for p in defined[k] if p in seen) or sorted(
+                p for p in defined[k] if p.rsplit(".", 1)[-1].lower() in HEADER_EXTS)
+            if len(visible) == 1:
+                own[k] = f"{k}@{visible[0]}"
         if not own:
             continue
+        grew = True
+        while grew:  # members of a split symbol, declared in its file, follow it
+            grew = False
+            for s in res["symbols"]:
+                p = s.get("parent_key")
+                if p in own and s["key"] not in own and own[p].endswith("@" + s["path"]):
+                    own[s["key"]] = f"{s['key']}@{s['path']}"
+                    grew = True
 
         def m(k):
             return own.get(k, k)
@@ -190,11 +216,17 @@ def _rel(path, root):
 
 
 def parse_tu(task):
-    entry, extra, root, wanted, llvm_prefix = task
+    entry, extra, root, wanted, llvm_prefix = task[:5]
+    comments.configure(task[5] if len(task) > 5 else None)
+    for rel in wanted:
+        if rel.rsplit(".", 1)[-1] in ("inc", "m"):  # a shared extension: the compile command makes it C or C++
+            comments.register(rel, "cpp")
     wanted = frozenset(wanted)
     ci = _bindings(llvm_prefix)
     t0 = time.time()
     args = compdb.clean_args(entry, extra)
+    if "-fparse-all-comments" not in args:
+        args = list(args) + ["-fparse-all-comments"]  # plain // comments as documentation too
     os.chdir(entry["directory"])
     idx = ci.Index.create()
     opts = ci.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD
@@ -260,6 +292,7 @@ class _Walker:
         self.rels = set()
         self.paths = set()
         self.lines = {}
+        self.text_lines = {}
         self.relcache = {}
         self.qcache = {}
         self.overridden = _overridden_fn(ci)
@@ -417,9 +450,14 @@ class _Walker:
             except Exception:  # noqa: BLE001
                 sig = None
         try:
-            doc = c.raw_comment
+            doc = comments.clean(c.raw_comment, rel)
         except Exception:  # noqa: BLE001
             doc = None
+        if not doc:  # the comment block directly above the declaration, by the file's comment type
+            self.col(rel, 1, 1)
+            if rel not in self.text_lines:
+                self.text_lines[rel] = [b.decode("utf-8", "replace") for b in self.lines.get(rel) or []]
+            doc = comments.comment_above(self.text_lines[rel], s.line, rel)
         self.symbols.append(dict(
             key=usr, name=name, qualified_name=self.qualified(c), kind=kind, path=rel,
             start=(s.line, self.col(rel, s.line, s.column)), end=(e.line, self.col(rel, e.line, e.column)),

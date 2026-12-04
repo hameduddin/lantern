@@ -52,6 +52,8 @@ class Config:
     libraries: dict = field(default_factory=dict)  # display name -> regex on an <include> path
     check_calls: list = field(default_factory=list)  # regex alternatives for error-check calls (boilerplate)
     log_calls: list = field(default_factory=list)  # regex alternatives for logging calls (boilerplate)
+    comments: dict = field(default_factory=dict)  # comment types added or overridden (lantern/comments.py)
+    comment_labels: dict = field(default_factory=dict)  # comment labels added: label -> meaning
     # [math]: the LaTeX conventions of the project's math notes
     math: dict = field(default_factory=dict)  # file_macro, map_macro, code_macro, skip_files, prefer_paths
     # [prepare]: settings of lantern prepare (defaults in lantern/prepare/util.py DEFAULTS)
@@ -171,6 +173,8 @@ def apply(cfg, data):
     cfg.libraries = dict(conv.get("libraries", {}))
     cfg.check_calls = list(conv.get("check_calls", []))
     cfg.log_calls = list(conv.get("log_calls", []))
+    cfg.comments = {k: dict(v) for k, v in (conv.get("comments") or {}).items()}
+    cfg.comment_labels = dict(conv.get("comment_labels") or {})
     cfg.math = dict(data.get("math", {}))
     cfg.prepare = dict(data.get("prepare", {}))
     plug = data.get("plugin", {})

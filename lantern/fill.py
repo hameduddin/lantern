@@ -30,7 +30,9 @@ import re
 import sqlite3
 
 from lantern import knowledge as K
+from lantern import comments
 from lantern.config import resolve_config
+from lantern.prepare.util import is_test_path, settings
 
 VERSION = "1"
 GEN = "lantern fill-regions"
@@ -50,35 +52,17 @@ def clean(t):
     return re.sub(r"\s+", " ", t).strip()
 
 
-def scan_lines(lines):
-    """Per line: 'blank', 'comment' (only a comment) or 'code'; and which code lines are preprocessor."""
-    kind, pp = [], []
-    in_block, in_pp = False, False
-    for ln in lines:
+def scan_lines(lines, path):
+    """Per line: 'blank', 'comment' (only a comment) or 'code', by the file's type (lantern/comments.py); and
+    which code lines are preprocessor lines (types with a C preprocessor)."""
+    from lantern import comments
+
+    kind = comments.scan(lines, path)
+    has_pp = comments.spec(path).get("preprocessor")
+    pp, in_pp = [], False
+    for k, ln in zip(kind, lines):
         s = ln.strip()
-        if in_block:
-            kind.append("comment")
-            pp.append(False)
-            if "*/" in s:
-                in_block = False
-            continue
-        if not s:
-            kind.append("blank")
-            pp.append(False)
-            in_pp = False
-            continue
-        if s.startswith("/*"):
-            kind.append("comment")
-            pp.append(False)
-            if "*/" not in s:
-                in_block = True
-            continue
-        if s.startswith("//"):
-            kind.append("comment")
-            pp.append(False)
-            continue
-        kind.append("code")
-        is_pp = in_pp or s.startswith("#")
+        is_pp = bool(has_pp) and k == "code" and (in_pp or s.startswith("#"))
         pp.append(is_pp)
         in_pp = is_pp and s.endswith("\\")
     return kind, pp
@@ -105,7 +89,7 @@ def uncovered(lines, regions):
 
 
 class FileCtx:
-    def __init__(self, con, cid, path, lines):
+    def __init__(self, con, cid, path, lines, test_macros=None):
         self.path, self.lines = path, lines
         fid = con.execute("SELECT id FROM files WHERE commit_id=? AND path=?", (cid, path)).fetchone()[0]
         self.syms = [dict(zip(("id", "kind", "name", "q", "sig", "a", "b", "defd", "parent"), r)) for r in con.execute(
@@ -119,8 +103,8 @@ class FileCtx:
                 (cid, fid)):
             if kind not in ("parameter",) and name and not name.startswith("("):
                 self.occ.setdefault(ln, []).append((name, kind))
-        self.kind, self.pp = scan_lines(lines)
-        self.tests = find_tests(lines)
+        self.kind, self.pp = scan_lines(lines, path)
+        self.tests = find_tests(path, lines, test_macros) if test_macros else []
 
     def test_at(self, i):
         for t in self.tests:
@@ -154,22 +138,15 @@ class FileCtx:
         return None
 
 
-TESTSTART = re.compile(r"^(TEST_CASE|TEST_CASE_METHOD|TEMPLATE_TEST_CASE|SCENARIO)\b")
 NSCLOSE = re.compile(r"^\s*\}\s*(?://|/\*)\s*(?:end\s+)?namespace\b\s*([\w:]*)")
 
 
-def find_tests(lines):
-    """Catch2 test cases: a TEST_CASE line at column 0 up to the next line that is just a closing brace."""
-    out = []
-    for i, ln in enumerate(lines, 1):
-        if TESTSTART.match(ln):
-            j = i
-            while j <= len(lines) and lines[j - 1].rstrip() != "}":
-                j += 1
-            m = re.match(r'^\w+\(\s*"((?:[^"\\]|\\.)*)"(?:\s*,\s*"((?:[^"\\]|\\.)*)")?', ln)
-            out.append({"a": i, "b": min(j, len(lines)), "name": m.group(1) if m else ln.strip(),
-                        "tags": m.group(2) if m and m.group(2) else ""})
-    return out
+def find_tests(path, lines, macros):
+    """Test cases from [prepare] test_macros, read as lantern prepare reads them (tests/cases.jsonl)."""
+    from lantern.prepare.testcases import cases_cpp
+
+    return [{"a": c["line"], "b": c["end_line"], "name": c["name"], "tags": c["tags"], "macro": c["macro"]}
+            for c in cases_cpp({"path": path, "text": "\n".join(lines)}, macros)]
 
 
 def unit_of(ctx, i, notes_by_q):
@@ -454,13 +431,14 @@ def describe(ctx, r, notes, first_of_type):
         return "function", title, plain
     if typ == "test":
         text = "\n".join(lines[a - 1:b])
-        nchk = len(re.findall(r"\b(?:REQUIRE|CHECK)\w*\s*\(", text))
+        nchk = len(re.findall(r"\b(?:REQUIRE|CHECK|EXPECT_|ASSERT_|BOOST_(?:CHECK|REQUIRE))\w*\s*\(", text))
         nsec = len(re.findall(r"\bSECTION\s*\(", text))
         bits = [f"{nchk} check{'s' if nchk != 1 else ''}"] if nchk else []
         if nsec:
             bits.append(f"{nsec} section{'s' if nsec != 1 else ''}")
-        tg = f" Run it with the tag filter {sym['tags']}." if sym["tags"] else ""
-        return "test", clean(sym["name"])[:80], "A Catch2 test case" + (" with " + _join(bits) if bits else "") + "." + tg
+        tg = f" Tags: {', '.join(sym['tags'])}." if sym["tags"] else ""
+        return "test", clean(sym["name"])[:80], (f"A test case ({sym['macro']})" + (" with " + _join(bits) if bits else "")
+                                                  + "." + tg)
     if typ == "type":
         words = type_words(sym)
         inner = [s for s in syms_in(ctx, a, b) if s["id"] != sym["id"]]
@@ -675,6 +653,8 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     paths = [r[0] for r in con.execute("SELECT path FROM files WHERE commit_id=? AND language='cpp' ORDER BY path", (cid,))]
     cfg = resolve_config(config, repo=repo, knowledge=knowledge)
+    s = settings(cfg)
+    comments.configure(cfg.comments, cfg.comment_labels)
     libs = [(pat, name) for name, pat in cfg.libraries.items()] + LIBS
     ns_prefix = project_namespace(con, cid)
     all_paths = [r[0] for r in con.execute("SELECT path FROM files WHERE commit_id=?", (cid,))]
@@ -698,7 +678,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
         regs = order_regions(kept) if kept else []
         unc, cov = uncovered(lines, regs)
         before_total += len(unc)
-        ctx = FileCtx(con, cid, path, lines)
+        ctx = FileCtx(con, cid, path, lines, s["test_macros"] if is_test_path(path, s) else None)
         ctx.libs, ctx.ns_prefix, ctx.is_project_header = libs, ns_prefix, is_project_header
         notes = {}
         for key, e in (doc.get("symbols") or {}).items():

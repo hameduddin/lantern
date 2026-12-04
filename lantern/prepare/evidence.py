@@ -257,10 +257,14 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
     reached = {}
     for x in reach_by:
         reached[ix.sym_path(x)] = reached.get(ix.sym_path(x), 0) + 1
-    files = [{"path": p, "pagerank": fpr[p], "fan_in": len(fan_in.get(p, ())), "fan_out": len(fan_out.get(p, ())),
+    fmass = {}  # what a file does: the call graph PageRank of the functions it defines (or only declares)
+    for sid, v in pr.items():
+        q = ix.sym_path(sid)
+        fmass[q] = fmass.get(q, 0.0) + v
+    files = [{"path": p, "function_pagerank": fmass.get(p, 0.0), "pagerank": fpr[p], "fan_in": len(fan_in.get(p, ())), "fan_out": len(fan_out.get(p, ())),
               "class": cls[p], "hub": p in hub_set,
               "reached_functions": reached.get(p, 0)} for p in paths]
-    files.sort(key=lambda r: (rank_cls[r["class"]], r["hub"], -r["pagerank"], r["path"]))
+    files.sort(key=lambda r: (rank_cls[r["class"]], r["hub"], -r["function_pagerank"], -r["pagerank"], r["path"]))
     for i, r in enumerate(files, 1):
         r["rank"] = i
     write_json(os.path.join(d, "centrality_files.json"), files)
