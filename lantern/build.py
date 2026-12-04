@@ -58,6 +58,8 @@ class Content:
                 "id": c["id"], "title": c.get("title") or c["id"], "plain": c.get("plain", ""),
                 "parent": c.get("parent"), "order": c.get("order", 0),
                 "members": list(c.get("members") or []), "math": list(c.get("math") or []), "children": []}
+            if c.get("kind"):
+                self.concepts[c["id"]]["kind"] = c["kind"]  # "program": the page calls its level Program
         for c in self.concepts.values():
             if c["parent"] is not None and c["parent"] not in self.concepts:
                 warn(f"concept {c['id']}: parent {c['parent']} does not exist; it becomes a top concept")

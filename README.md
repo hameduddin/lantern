@@ -202,6 +202,7 @@ The content object (each item may also hold its provenance; every key except `co
       "project": {"title": "vesuvius", "plain": "3-6 plain sentences: what it computes, for whom, inputs, outputs"},
       "concepts": [
         {"id": "system", "title": "vesuvius, the eigenvalue solver", "parent": null, "order": 2,
+         "kind": "program",                          // optional: this concept is a program
          "plain": "2-5 plain sentences: what this part does and why",
          "members": [],                              // files, only on leaf concepts
          "math": ["solvers.slepc_eps:shift_invert"]  // optional [IM] labels central to this concept
@@ -231,7 +232,9 @@ The content object (each item may also hold its provenance; every key except `co
   the top concepts (with a single top concept, the overview is that concept's view). `order` sorts
   siblings. Files belong to leaf concepts through `members`; every indexed file should belong to
   exactly one concept (the rest go to a "Not placed yet" concept, with a warning). Members that are
-  not indexed (README.md, scripts) are shown as text.
+  not indexed (README.md, scripts) are shown as text. `"kind": "program"` marks a concept that holds
+  a program: the page calls its level Program and its children stages. It is the only value `kind`
+  takes (`lantern check` refuses others); without it the page shows no Program level.
 * **Flows** may join any two concepts. In each view a flow is drawn between the visible parts that
   contain its ends, or as a stub when one end is outside.
 * **Layers** describe the structure, separately from the concept tree: the same files arranged by

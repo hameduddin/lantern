@@ -79,6 +79,8 @@ def check(knowledge_dir, index, repo, math_dir=None, log=print, config=None):
         children.setdefault(p, []).append(c["id"])
         if not c.get("plain") or not c.get("title"):
             err(f"concept {c['id']} lacks title or plain")
+        if "kind" in c and c["kind"] != "program":
+            err(f"concept {c['id']}: kind must be \"program\" or left out")
         math_ok("concept " + c["id"], c.get("math"))
     owner = {}
     for c in concepts.values():

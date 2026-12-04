@@ -547,13 +547,9 @@
     if (k === "function" || k === "function template") return "Function";
     return k.charAt(0).toUpperCase() + k.slice(1);
   }
-  // A concept at the top (a root, or a child of the single root) whose parts have parts of their own
-  // holds the program: its level is "Program" and its children are the stages
-  function isProgram(id) {
-    var c = D.concepts[id];
-    if (!c || id === SINGLE_ROOT || (c.parent ? c.parent !== SINGLE_ROOT : false)) return false;
-    return c.children.some(function (k) { return D.concepts[k] && D.concepts[k].children.length; });
-  }
+  // A concept the knowledge marks "kind": "program" holds a program: its level is "Program" and its
+  // children are the stages. Without such a concept the page has no Program level.
+  function isProgram(id) { var c = D.concepts[id]; return !!c && c.kind === "program"; }
   var HAS_PROGRAM = Object.keys(D.concepts).some(isProgram);
   function conceptLevel(id) { return id === SINGLE_ROOT ? "Overview" : isProgram(id) ? "Program" : (D.concepts[id].children.length ? "Stage" : "Group"); }
   function tag(name, cls) { return '<span class="level' + (cls ? " " + cls : "") + '">' + esc(name) + "</span>"; }
