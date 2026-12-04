@@ -145,6 +145,32 @@ card (step 9), the skeleton excerpt for its files, each file's concept and layer
 and callers and callees from the index, its document and math references, and the exact output
 format. It writes only its own files and reports what it did not check.
 
+### 5.4 Elephant and goldfish
+
+The work uses two kinds of agent (the idea of Google's Elephant-Goldfish Model; only the idea is
+used here, not its tools).
+
+- **The elephant** is the knowledge agent itself: it holds the state file, the index, the input
+  package and every earlier artifact. It writes the knowledge and makes every decision.
+- **A goldfish** is a fresh subagent with no history: it gets only a named reading list (given in
+  the step that calls it), one task and a reader profile ("knows software and the general methods
+  of the field; does not know this project"). It writes nothing into the knowledge; it returns
+  findings to the elephant.
+
+Rules for every goldfish:
+
+1. The reading list is explicit and recorded in the step's artifact. Nothing else is passed: no
+   notes from earlier steps, no hints about what the elephant expects.
+2. Paraphrase first. A goldfish that reads a description starts by saying in its own words what
+   it understood; the elephant compares the paraphrase with the intent, and a wrong paraphrase is
+   a finding even when every term is defined.
+3. Each finding is answered by the elephant as **fix** or **contest**. A contest needs evidence from
+   the index or the documents and is recorded; "the goldfish lacked context" is a valid contest only
+   when the missing context is not something the page itself should give.
+4. Where a result could depend on chance, two or three goldfish run independently: what they agree
+   on is clear; where they differ, the input they were given is ambiguous.
+5. Goldfish use the smallest model that does the task; their inputs are small by design.
+
 ## 5a. The input package (one command)
 
 Everything that can be produced without judgement is produced by one command:
@@ -282,10 +308,13 @@ The structure is deduced from what the library is for, then tested against what 
 - **5a. Goals.** Reads: the documents (step 0), `03-skeleton.md` for the programs and their
   inputs and outputs. Writes: `05a-goals.md`: what the library is for, the problems it solves,
   its inputs and outputs, the main functions it offers, each with its source in the documents.
-- **5b. Intended structure.** Reads: `05a-goals.md` only, not the folder tree or the clusters
-  (so the structure is not anchored on the code's layout). Does: deduce the structure a competent
+- **5b. Intended structure** (goldfish, section 5.4). Two or three goldfish each get only
+  `05a-goals.md`, not the folder tree or the clusters (so the structure is not anchored on the
+  code's layout), and work independently. Does: deduce the structure a competent
   designer would build to meet those goals: stages in the order a run needs them, groups with one
-  responsibility each, and the data each stage hands to the next. Writes: `05b-intended.md`.
+  responsibility each, and the data each stage hands to the next. The elephant merges them: nodes
+all proposals share are kept; nodes they disagree on are marked open, for the mapping to settle.
+Writes: `05b-intended.md` with the proposals, the merge and the open nodes.
 - **5c. Mapping.** Reads: `05b-intended.md`, the mechanically generated tree (`03-skeleton.md`,
   run paths, declarations, and the clusters of `04-signals.md`). Does: map every file (and, where a
   file serves several roles, its symbols) to a node of the intended structure, each mapping with
@@ -322,7 +351,7 @@ numbers.
    pair of sibling concepts with heavy traffic has a flow.
 6. **Agreement with the authors.** Each stage and group is compared with signals C and D; where
    it departs from them, the reason is written in the report.
-7. **Blind round trip.** A fresh agent that has seen none of your work gets only the concept
+7. **Blind round trip** (goldfish). A fresh agent that has seen none of your work gets only the concept
    titles and descriptions and, for each file, its inventory line and declarations from step 2
    (no notes exist yet), and assigns each file to a concept. Agreement with
    your assignment must be at least 90 percent; every disagreement means a description is unclear
@@ -382,7 +411,8 @@ in a region and no region's note is only generated, except copies of written sym
 Reads: the project's glossary and parameter lists, `02-inputs.md`, the notes. Writes:
 `glossary.json`; a plugin on the branch that yields facts (input parameters with type, units,
 default, range on the code that reads them; equation tags per line from the project's tag tools,
-run read-only; frozen or generated status). Done when: every term the notes rely on is defined, and
+run read-only; frozen or generated status). A naive-reader goldfish per stage gets that stage's
+descriptions and notes and lists every project-specific term it cannot understand from them. Done when: every such term is defined, and
 the plugin's facts load in `build-db`.
 
 **Step 13. Cross-checks.**
@@ -399,10 +429,20 @@ claim; classify correct, fixed, not verifiable (rewrite to what the code shows);
 remove levels that restate their parent. Writes: `14-verify.md` with counts and examples. Done
 when: every written note is marked.
 
+Two-sided check on a sample (goldfish; about 5 percent of files, all the long or central ones):
+one goldfish gets only a file's notes and says what the code does; another gets only the code and
+says the same. The elephant compares the two. A point the code reader found and the notes reader
+did not is an omission in the notes, even when every written claim is true.
+
 **Step 15. Build, look, crawl.**
 Reads: all. Does: `lantern build-db`, `lantern build`, screenshots of every view and level, then a
-small-model crawl for sloppy spots. Writes: `15-review.md`. Done when: every knowledge problem found
-is fixed and the page problems are listed for Lantern.
+small-model crawl for sloppy spots. Then the newcomer test (goldfish): the elephant writes 30 to 50
+questions a newcomer would ask, each with its answer taken from the index or the documents (where
+is X computed, what calls Y, which equation does Z implement, what does stage W receive); goldfish
+get only the built page and answer them. Answers are scored against the elephant's; every miss
+shows a part of the page that is missing, wrong or hard to find. Writes: `15-review.md` with the
+score. Done when: every knowledge problem found is fixed, the score is at least 90 percent, and the
+page problems are listed for Lantern.
 
 **Step 16. Report.**
 Writes: `docs/lantern/REPORT.md`: the facts of step 0; index coverage; the skeleton; the test
@@ -421,7 +461,8 @@ the code or its own title.
 
 - Strongest model: steps 3, 5 to 8, the comparisons in step 6, the final review.
 - Mid model: steps 10, 11, 12 and 14, in parallel batches.
-- Small model: the crawl and mechanical extraction; scripts wherever a step can be generated.
+- Small model: the crawl, mechanical extraction and the goldfish (section 5.4); scripts wherever a
+  step can be generated.
 - Estimate the cost of each step before running it and record it in STATE.md with the actual.
 - Provenance on every knowledge item (model, skill and version, date, input hashes); the commit
   described and the compile commands in `project.json`.
