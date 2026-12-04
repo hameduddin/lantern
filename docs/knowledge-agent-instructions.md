@@ -12,7 +12,10 @@ this.
 
 Order of work (owner, 2026-12-03): finish Lantern's page first; then build `lantern prepare`;
 then run these instructions end to end on a few small public repositories (a few thousand to
-about 20,000 lines, well documented; small to keep the cost low), before Sofia Flow.
+about 20,000 lines, well documented; small to keep the cost low), before Sofia Flow. For one or two
+of them, hand-label the groups first and score the agent's concept tree against them with MoJoFM,
+a2a and the adjusted Rand index together, and against the folder and cluster baselines
+(docs/research.md).
 
 ## 0. Assumption for this version
 
@@ -288,6 +291,9 @@ numbers.
 
 1. **Coverage.** Every indexed file in one leaf; nothing in "not placed".
 2. **Size.** 2 to 9 children per concept; no concept with a single child; depth at most 4.
+2a. **Baseline.** The tree must agree with the project's documents better than a deterministic
+   baseline does (grouping by folder, and graph clusters): adjusted Rand index of each against the
+   groups the documents name.
 3. **Order.** Stages are ordered consistently with signal A: a stage's code is reached in a run
    before the next stage's (allowed exceptions are listed with reasons).
 4. **Cohesion.** Each group has more internal than external weight in the graph of G; the
@@ -357,8 +363,9 @@ the plugin's facts load in `build-db`.
 **Step 13. Cross-checks.**
 Reads: the knowledge, the index, the math notes. Does: if the math notes map symbols to code
 names, check each occurs in the file its section names; every equation tag resolves; every name a
-note mentions exists in the index; every claim of the form "called by" or "calls" matches the
-index. Writes: `13-crosschecks.md`. Done when: every miss is fixed in the knowledge or recorded as
+note mentions exists in the index (the existence ratio, reported, target 100 percent); every
+line range a note cites exists and overlaps the code it describes; every claim of the form "called
+by" or "calls" matches the index. These checks are mechanical, with no model as judge. Writes: `13-crosschecks.md`. Done when: every miss is fixed in the knowledge or recorded as
 a finding about the project.
 
 **Step 14. Verification of every written note** (agents that did not write the notes).
