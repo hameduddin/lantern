@@ -329,6 +329,7 @@
   function stageOf(cid) {
     var p = cid ? conceptPath(cid) : [];
     if (SINGLE_ROOT && p[0] === SINGLE_ROOT) p = p.slice(1);
+    if (p.length > 1 && isProgram(p[0])) p = p.slice(1);
     return p[0] || "";
   }
   function ixBuild() {
@@ -456,7 +457,9 @@
   function renderIndex() {
     ixBuild();
     var stages = [];
-    (SINGLE_ROOT ? D.concepts[SINGLE_ROOT].children : D.roots).forEach(function (id) { stages.push([id, D.concepts[id].title]); });
+    (SINGLE_ROOT ? D.concepts[SINGLE_ROOT].children : D.roots).forEach(function (id) {
+      (isProgram(id) ? D.concepts[id].children : [id]).forEach(function (s) { stages.push([s, D.concepts[s].title]); });
+    });
     var layers = (D.layer_order || []).map(function (id) { return [id, D.layers[id].title]; });
     var folders = Object.keys(D.views).filter(function (k) { return /^d\/./.test(k); }).map(function (k) { return [k.slice(2), k.slice(2) + "/"]; }).sort();
     var h = head("Index", "Everything described", "") +
@@ -522,7 +525,7 @@
   // the navigation guide: the outline switch, the breadcrumb, the ladder of levels with the current
   // one marked, and a small map of the level above with the current block highlighted
   var LADDER = {
-    flow: ["Overview", "Stage", "Group", "File", "Function"],
+    flow: ["Overview", "Program", "Stage", "Group", "File", "Function"],
     build: ["Layers", "Layer", "File", "Function"],
     files: ["Root", "Folder", "File", "Function"],
     index: ["Index"]
@@ -531,7 +534,7 @@
     if (r.t === "top") return "Overview";
     if (r.t === "layers") return "Layers";
     if (r.t === "layer") return "Layer";
-    if (r.t === "concept") return r.id === SINGLE_ROOT ? "Overview" : (D.concepts[r.id].children.length ? "Stage" : "Group");
+    if (r.t === "concept") return conceptLevel(r.id);
     if (r.t === "symbol") return kindName(D.symbols[r.id]);
     if (r.t === "missing") return "";
     if (r.t === "folder") return r.path ? "Folder" : "Root";
@@ -544,7 +547,15 @@
     if (k === "function" || k === "function template") return "Function";
     return k.charAt(0).toUpperCase() + k.slice(1);
   }
-  function conceptLevel(id) { return id === SINGLE_ROOT ? "Overview" : (D.concepts[id].children.length ? "Stage" : "Group"); }
+  // A concept at the top (a root, or a child of the single root) whose parts have parts of their own
+  // holds the program: its level is "Program" and its children are the stages
+  function isProgram(id) {
+    var c = D.concepts[id];
+    if (!c || id === SINGLE_ROOT || (c.parent ? c.parent !== SINGLE_ROOT : false)) return false;
+    return c.children.some(function (k) { return D.concepts[k] && D.concepts[k].children.length; });
+  }
+  var HAS_PROGRAM = Object.keys(D.concepts).some(isProgram);
+  function conceptLevel(id) { return id === SINGLE_ROOT ? "Overview" : isProgram(id) ? "Program" : (D.concepts[id].children.length ? "Stage" : "Group"); }
   function tag(name, cls) { return '<span class="level' + (cls ? " " + cls : "") + '">' + esc(name) + "</span>"; }
   var SHEET_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="10" y1="3" x2="10" y2="13" stroke="currentColor"/></svg>';
   var OUTLINE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="6" y1="3" x2="6" y2="13" stroke="currentColor"/></svg>';
@@ -922,7 +933,7 @@
     html += '<div class="path">' + crumbPath(c, 0) + "</div>";
     html += c.length > 1 ? '<span class="up"><kbd>Esc</kbd> <a href="' + esc(c[c.length - 2].href) + '">up one level</a></span>' : "";
     var here = levelName(r);
-    var steps = LADDER[modeOf(r)].slice();
+    var steps = LADDER[modeOf(r)].filter(function (n) { return n !== "Program" || HAS_PROGRAM; });
     if (r.t === "symbol") steps[steps.length - 1] = here;
     // each level above this one links to the nearest place of that kind on the way here
     function stepOf(x) {
@@ -2604,6 +2615,7 @@
     return '<h2>How to read this page</h2>' +
       "<p>The page explains the code in levels, from the overall design down to single lines. Each level is one view; opening a box replaces the view with the next level.</p>" +
       '<ul class="plain"><li><b>Overview</b>: the inputs, the main stages and the results.</li>' +
+      (HAS_PROGRAM ? "<li><b>Program</b>: the program as a whole, split into its stages.</li>" : "") +
       "<li><b>Stage</b>: a step of the computation; it splits into smaller stages or groups, as many levels as the project needs.</li>" +
       "<li><b>Group</b>: the files that implement one part, grouped by folder. Hovering a file marks the files it uses and the files that use it.</li>" +
       "<li><b>File</b>: the source as indexed, line by line, with notes in the margin.</li>" +
