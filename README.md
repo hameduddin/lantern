@@ -180,7 +180,9 @@ missing from the notes are counted apart.
   it, `build` reads and writes the equation cache, and reads the repository only for the
   exports above (`--snapshot`, `--snapshot-worktree`, `--snapshot-git`). The absolute path of the
   indexed checkout is left out of the page, since it names the builder's folders; `--keep-root`
-  keeps it for local use, and only then does a file offer "Open the working copy".
+  keeps it for local use, and only then does a file offer "Open the working copy". Without it the
+  notes PDF is linked by its file name, so it must sit next to the page (the build log says so);
+  with it the PDF is linked where it is.
 * **Settings** (the gear in the top bar, kept in the browser). Colours: light, dark or follow the
   system; dark mode has its own value for every colour token, the diagrams included, and printing
   is always light. Text size: smaller, default, larger or largest, a share of the browser's own

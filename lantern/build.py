@@ -2515,6 +2515,12 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
             labels.add(g["m"])
     eqs = build_math(M, labels, cache_dir, texbin, log, render_math) if M["present"] else {}
     pdf_url = M["pdf_url"]
+    if pdf_url and not keep_root:
+        # a file:// link names the build machine's folders: link the PDF by its file name, beside the page
+        from urllib.parse import quote, unquote, urlparse
+        name = os.path.basename(unquote(urlparse(pdf_url).path))
+        pdf_url = quote(name)
+        log(f"the notes PDF is linked as {name}: put it next to the page (--keep-root links it where it is)")
     missing = [k for k, e in eqs.items() if e.get("missing")]
     if missing:
         warn(f"{len(missing)} math labels are not in the notes, e.g. {missing[:3]}")
