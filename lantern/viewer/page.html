@@ -7,33 +7,24 @@
 <style>/*CSS*/</style>
 </head>
 <body>
-<main id="view" aria-label="The map of the current level"></main>
-<header id="strip" class="glass">
+<header id="top">
   <a id="home" href="#" title="Back to the overview"><span id="ptitle"></span></a>
-  <span id="logdot" title="Recording an interaction log in this browser (Settings)" hidden></span>
-  <nav id="crumbs" aria-label="Where you are"></nav>
-  <div id="ladder" title="The levels of this view; the current one is marked"></div>
-  <nav id="modes" class="modes" aria-label="Which view"><a href="#" data-mode="flow" title="The pipeline: from what you give it to what you get back (1)">How it works</a><a href="#L" data-mode="build" title="The structure: layers from the programs you run down to the libraries (2)">How it is built</a><a href="#d/" data-mode="dirs" title="The folders and files (3)">Where it lives</a></nav>
-  <button id="links-btn" type="button" aria-pressed="true" title="Labels on all arrows (L)">Link details</button>
-  <button id="pal-btn" type="button" title="Jump to anything (Cmd-K or Ctrl-K)">Jump <kbd>&#8984;K</kbd></button>
-  <button id="help-btn" type="button" title="How to read this page and the keys (?)" aria-label="Help">?</button>
-  <button id="set-btn" type="button" title="Settings" aria-label="Settings">&#9881;&#xFE0E;</button>
+  <span id="commit" class="muted"></span>
+  <nav id="modes" class="modes" aria-label="Which view" hidden><a href="#" data-mode="flow" title="The computation: from the inputs to the results">How it works</a><a href="#L" data-mode="build" title="The structure: layers from the executables down to the external libraries">How it is built</a></nav>
+  <div class="search">
+    <input id="q" type="search" placeholder="Search concepts, files and symbols ( / )" autocomplete="off" spellcheck="false" aria-label="Search">
+    <div id="hits" hidden></div>
+  </div>
+  <label class="toggle" title="Show or hide the notes beside the code and the links in it (A)"><input type="checkbox" id="notes" checked> Annotations</label>
+  <button id="help-btn" type="button">How to read this page</button>
 </header>
-<div id="caption" class="glass" hidden></div>
-<button id="drawer-tab" type="button" title="Outline of all levels (O)" aria-label="Open the outline">Outline</button>
-<nav id="drawer" class="glass" aria-label="Outline of all levels" aria-hidden="true"><div id="outline"></div></nav>
-<div id="minimap" class="glass" aria-label="Minimap: drag inside the marked block to move" hidden></div>
-<aside id="sheet" class="glass" aria-label="Details: explanation, math and code" hidden>
-  <div id="sheet-grip" role="button" tabindex="0"><span></span></div>
-  <div id="sheet-edge" aria-hidden="true"></div>
-  <div class="sheet-head"><div id="sheet-title"></div><nav id="sheet-tabs" role="tablist" aria-label="Sheet tabs"></nav><button id="sheet-close" type="button" aria-label="Hide the sheet (S)" title="Hide (S)">&times;</button></div>
-  <div id="sheet-body"><div id="panel" role="tabpanel"></div><div id="sheet-math" role="tabpanel" hidden></div><div id="sheet-code" role="tabpanel" hidden></div></div>
-</aside>
-<div id="snap" hidden><div data-z="left"></div><div data-z="right"></div><div data-z="bottom"></div></div>
-<div id="cards" aria-live="polite"></div>
-<div id="palette" role="dialog" aria-label="Jump to" hidden><div class="palbox glass"><input id="pal-q" type="search" placeholder="Jump to a concept, layer, folder, file, function or equation" autocomplete="off" spellcheck="false" aria-label="Search"><div id="pal-list" role="listbox"></div></div></div>
-<div id="settings" class="pop glass" role="dialog" aria-label="Settings" hidden></div>
-<div id="help" class="pop glass wide" role="dialog" aria-label="Help" hidden></div>
+<nav id="crumbs" aria-label="Where you are"></nav>
+<div id="main">
+  <aside id="outline" aria-label="Outline of all levels"></aside>
+  <section id="view"></section>
+  <aside id="panel" aria-label="Explanation"></aside>
+</div>
+<div id="tip" role="tooltip" hidden></div>
 <script id="lantern-data" type="application/json">/*DATA*/</script>
 <script>/*JS*/</script>
 </body>

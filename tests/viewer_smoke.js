@@ -1,5 +1,5 @@
-// Runs the viewer script of a built page against a minimal fake DOM: visits every route, then opens
-// the sheet (and its tabs), the jump palette and the outline drawer on a few routes.
+// Runs the viewer script of a built page against a minimal fake DOM: visits every route, then checks
+// the two modes, the code view and its margin, the outline and notes toggles and the help panel.
 // Usage: node tests/viewer_smoke.js page.html   (prints a JSON summary; exits 1 on an error)
 "use strict";
 const fs = require("fs");
@@ -60,7 +60,7 @@ function key(k, extra) {
     preventDefault() {}, stopPropagation() {}, target: body }, extra || {}));
   flush();
 }
-function visit(h) { els.view._kids = []; if (els["sheet-code"]) els["sheet-code"]._kids = []; location.hash = h; fire(listeners.window, "hashchange", {}); flush(); }
+function visit(h) { els.view._kids = []; location.hash = h; fire(listeners.window, "hashchange", {}); flush(); }
 // a click on an element carrying one data attribute
 function clickData(attr, value) {
   const t = el("click");
@@ -80,7 +80,7 @@ Object.keys(D.symbols).slice(0, 400).forEach((s) => routes.push("#s/" + s));
 const empty = [], errors = [];
 for (const r of routes) {
   try { visit(r); } catch (e) { errors.push(r + ": " + (e.stack || e).toString().split("\n").slice(0, 3).join(" | ")); continue; }
-  if (!html2(els.view) || !els.crumbs.innerHTML || !els.caption.innerHTML) empty.push(r);
+  if (!html2(els.view) || !els.crumbs.innerHTML || !els.panel.innerHTML) empty.push(r);
 }
 const checks = {};
 try {
@@ -91,58 +91,26 @@ try {
     checks.buildCrumbs = els.crumbs.innerHTML.includes("How it is built");
     visit("#c/" + f.concept); visit("#f/" + f.path);
     checks.flowCrumbs = !els.crumbs.innerHTML.includes("How it is built");
+    visit("#L");
+    checks.layerPanel = els.panel.innerHTML.length > 0;
   }
-  // the sheet on a few routes, with its tabs
+  // a file opens straight to its code, and the code carries its margin
+  visit("#f/" + D.files[0].path);
+  checks.fileCode = /class="code/.test(html2(els.view));
+  checks.margin = /class="margin/.test(html2(els.view));
   const sym = Object.keys(D.symbols).find((s) => D.symbols[s].p) || Object.keys(D.symbols)[0];
-  const sheetRoutes = ["#", D.files[0] ? "#f/" + D.files[0].path : "#", sym ? "#s/" + sym : "#", layerIds.length ? "#L" : "#"];
-  checks.sheet = sheetRoutes.map((r) => {
-    visit(r);
-    if (els.sheet.hidden) key("s");
-    const exp = els.panel.innerHTML.length;
-    clickData("data-tab", "math");
-    const math = els["sheet-math"].innerHTML.length;
-    clickData("data-tab", "exp");
-    key("s");
-    return { route: r, open: exp > 0, math: math > 0, hiddenAfterS: els.sheet.hidden };
-  });
-  // the actions on a target are listed, disabled until the local helper exists
-  if (sym) {
-    visit("#s/" + sym);
-    if (els.sheet.hidden) key("s");
-    checks.actions = /data-act="try"[^>]*disabled/.test(els.panel.innerHTML);
-    key("s");
-  }
-  // the code: abstraction cards for a function, every line for a code route
-  if (sym) { visit("#s/" + sym); checks.codeSteps = /cv-card|cv-open|cv-code/.test(html2(els.view)); }
-  visit("#code/" + D.files[0].path + ":3");
-  checks.codeLines = html2(els.view).includes("cv-code");
-  // the palette: open, type, results
+  if (sym) { visit("#s/" + sym); checks.symbolCode = /class="code/.test(html2(els.view)); }
+  // O hides and shows the outline; A hides and shows the notes
   visit("#");
-  key("k", { metaKey: true });
-  checks.paletteOpen = !els.palette.hidden;
-  els["pal-q"].value = (D.files[0].path.split("/").pop() || "a").slice(0, 4);
-  (els["pal-q"]._l.input || []).forEach((f) => f({}));
-  checks.paletteHits = els["pal-list"].innerHTML.includes("data-pal");
+  key("o"); const hidden = body.classList.contains("no-outline");
+  key("o"); checks.outlineToggle = hidden && !body.classList.contains("no-outline");
+  key("a"); const bare = body.classList.contains("bare");
+  key("a"); checks.notesToggle = bare && !body.classList.contains("bare");
+  // the help panel
+  fire(els["help-btn"]._l, "click", {}); flush();
+  checks.help = els.panel.innerHTML.includes("How to read");
   key("Escape");
-  checks.paletteClosed = els.palette.hidden;
-  // the drawer on two routes
-  checks.drawer = ["#", "#f/" + D.files[0].path].map((r) => {
-    visit(r);
-    key("o");
-    const ok = els.drawer.classList.contains("open") && els.outline.innerHTML.length > 0;
-    key("Escape");
-    return ok && !els.drawer.classList.contains("open");
-  });
-  // settings and help render
-  key("?"); checks.help = els.help.innerHTML.includes("How to read");
-  key("Escape");
-  key("l"); key("l"); key("a"); key("a"); key("a");
-  checks.keys = true;
 } catch (e) { errors.push("checks: " + (e.stack || e).toString().split("\n").slice(0, 4).join(" | ")); }
-const bad = Object.keys(checks).filter((k) => {
-  const v = checks[k];
-  if (Array.isArray(v)) return v.some((x) => x === false || (x && (x.open === false || x.hiddenAfterS === false)));
-  return v === false;
-});
+const bad = Object.keys(checks).filter((k) => checks[k] === false);
 console.log(JSON.stringify({ routes: routes.length, empty, errors: errors.slice(0, 10), nerrors: errors.length, checks, bad }));
 process.exit(empty.length || errors.length || bad.length ? 1 : 0);

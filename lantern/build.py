@@ -434,10 +434,10 @@ def run_dot(dot, src, engine=None):
 
 def view_dot(view):
     """Graphviz source for one view. Nodes link to '#...' routes, so the SVG is clickable."""
-    out = [f"digraph G {{ graph [rankdir={view.get('rankdir', 'LR')}, splines=spline, nodesep=0.35, ranksep=0.75, "
+    out = [f"digraph G {{ graph [rankdir={view.get('rankdir', 'LR')}, splines=spline, nodesep=0.3, ranksep=0.5, "
            "bgcolor=\"transparent\", fontname=\"Helvetica\", pad=0.2];",
-           " node [fontname=\"Helvetica\", fontsize=11, shape=box, style=\"rounded,filled\", "
-           "color=\"#7a8699\", fillcolor=\"#ffffff\", margin=\"0.15,0.08\"];",
+           " node [fontname=\"Helvetica\", fontsize=13, shape=box, style=\"rounded,filled\", "
+           "color=\"#7a8699\", fillcolor=\"#ffffff\", margin=\"0.22,0.16\"];",
            " edge [fontname=\"Helvetica\", fontsize=9, color=\"#8a94a6\", fontcolor=\"#4a5568\", arrowsize=0.7];"]
     groups = defaultdict(list)
     for n in view["nodes"]:
@@ -451,12 +451,12 @@ def view_dot(view):
             sub = ""
             if n.get("sub"):
                 sub_lines = wrap(n["sub"], n["subwrap"]) if n.get("subwrap") else [n["sub"]]
-                sub = f"<br/><font point-size=\"9\" color=\"#6b7280\">{'<br/>'.join(hl(x) for x in sub_lines)}</font>"
+                sub = f"<br/><font point-size=\"10\" color=\"#6b7280\">{'<br/>'.join(hl(x) for x in sub_lines)}</font>"
             lab = f"<<b>{lines}</b>{sub}>" if n.get("bold", True) else f"<{lines}{sub}>"
             attrs = {"id": n["id"], "URL": n["href"], "tooltip": n.get("tip") or n["label"], "target": "_self"}
             if n.get("style") == "stub":
                 attrs.update(shape="note", style="filled,dashed", fillcolor="#f6f7f9", color="#a0aab8",
-                             fontsize="9", fontcolor="#4a5568")
+                             fontsize="12", fontcolor="#4a5568")
                 if n.get("brk"):
                     attrs.update(color="#c53030", fontcolor="#9b2c2c", fillcolor="#fff5f5")
             else:
@@ -473,18 +473,37 @@ def view_dot(view):
             out.append(" }")
     for rank in ("source", "sink"):
         ids = [n["id"] for n in view["nodes"] if n.get("rank") == rank]
-        if ids:
+        if len(ids) > 4 and view.get("rankdir", "LR") == "TB":
+            # many links to other parts in a top-to-bottom view: two compact rows instead of one wide row
+            half = (len(ids) + 1) // 2
+            for row in (ids[:half], ids[half:]):
+                out.append(f" {{ rank=same; " + "; ".join(q(i) for i in row) + "; }")
+            first, second = (ids[:half], ids[half:]) if rank == "source" else (ids[half:], ids[:half])
+            for a, b in zip(first, second):
+                out.append(f"  {q(a)} -> {q(b)} [style=invis, weight=5];")
+        elif ids:
             out.append(f" {{ rank={rank}; " + "; ".join(q(i) for i in ids) + "; }")
     for ids in view.get("same", []):
         out.append(" { rank=same; " + "; ".join(q(i) for i in ids) + "; }")
+    # parts outside a described pipeline (helper tools, tests, files not placed yet) stand in a compact
+    # column beside the pipeline, starting at its first stage, instead of wherever their links pull them
+    flow_ids = {x for e in view["edges"] if e.get("flow") for x in (e["from"], e["to"])}
+    if flow_ids:
+        side = [n["id"] for n in view["nodes"] if n.get("style") != "stub" and n["id"] not in flow_ids]
+        heads = [n["id"] for n in view["nodes"] if n.get("style") != "stub" and n["id"] in flow_ids
+                 and not any(e.get("flow") and e["to"] == n["id"] and e["from"] in flow_ids
+                             and not e["from"].startswith("stub_") for e in view["edges"])]
+        if side and heads and len(side) < len(flow_ids - {x for x in flow_ids if x.startswith("stub_")}):
+            out.append(" { rank=same; " + q(heads[0]) + "; " + q(side[0]) + "; }")
+            for a, b in zip(side, side[1:]):
+                out.append(f"  {q(a)} -> {q(b)} [style=invis, weight=10];")
     chain = view.get("chain", [])
     for a, b in zip(chain, chain[1:]):
         out.append(f"  {q(a)} -> {q(b)} [style=invis, weight=20];")
     for ei, e in enumerate(view["edges"]):
         # the id ties the drawn arrow to view["edges"][ei], so the page can explain it
         attrs = {"tooltip": e.get("tip", ""), "id": f"e{ei}"}
-        if e.get("label"):
-            attrs["label"] = "\n".join(x for part in e["label"].split("\n") for x in wrap(part, 30))
+        # no label on the arrow itself: the page shows what an arrow carries on hover
         if e.get("brk"):
             # a layer break: a lower layer uses a higher one
             attrs.update(color="#c53030", fontcolor="#c53030", penwidth="1.8")
