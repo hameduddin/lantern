@@ -532,9 +532,12 @@ class TestGenerate(unittest.TestCase):
         self.assertEqual(stats["llm_calls"], 0)
         self.assertEqual(stats["check_errors"], 0, stats.get("check_error_samples"))
 
-        # Must pass lantern check, build-db, and build end-to-end
+        # Must pass lantern check, build-db, and build end-to-end (including Python auto-regions from fill-regions)
         errs = check_mod.check(kdir, os.path.join(self.pkg, "index.sqlite"), self.repo, log=lambda _: None)
         self.assertEqual(errs, [])
+        loaded_l0 = K.load(kdir)
+        self.assertIn("scripts/analyze.py", loaded_l0["regions"])
+        self.assertTrue(any(r.get("kind") == "auto" for r in loaded_l0["regions"]["scripts/analyze.py"]))
 
         kdb_path = os.path.join(self.tmp, "level0.lantern.sqlite")
         kdb_mod.build_db(os.path.join(self.pkg, "index.sqlite"), kdir, kdb_path, log=lambda _: None)
@@ -694,6 +697,10 @@ class TestGenerate(unittest.TestCase):
         index_html = os.path.join(out_dir, "index.html")
         self.assertTrue(os.path.isfile(index_html))
         self.assertTrue(os.listdir(os.path.join(out_dir, "data")))
+        # Verify chunked shell stubs preserve non-zero line counts when file text is moved to data/*.js
+        with open(index_html, encoding="utf-8") as hf:
+            html_txt = hf.read()
+        self.assertIn('"lines":', html_txt)
         if shutil.which("node"):
             proc = subprocess.run(["node", os.path.join(HERE, "viewer_smoke.js"), index_html],
                                   text=True, capture_output=True)

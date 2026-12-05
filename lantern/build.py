@@ -2259,6 +2259,9 @@ def split_chunks(data, math_bucket_kb=200):
     #    move heavy code/region/statement/occurrence/readability arrays to data/f_<hash>.js
     heavy_file_keys = ("text", "regions", "bp", "smath", "stmts", "st", "occ", "sm", "fold", "gl")
     for f in shell.get("files") or []:
+        txt = f.get("text")
+        if txt is not None and "lines" not in f:
+            f["lines"] = txt.count("\n") + (0 if txt.endswith("\n") else 1) if txt else 0
         moved = {}
         for k in heavy_file_keys:
             if k in f:

@@ -23,6 +23,7 @@ Coverage rule used for measuring: a line is covered when a region contains it; b
 covered; a line holding only closing brackets or braces directly after a covered line is covered.
 """
 
+import ast
 import datetime
 import hashlib
 import os
@@ -90,8 +91,8 @@ def uncovered(lines, regions):
 
 
 class FileCtx:
-    def __init__(self, con, cid, path, lines, test_macros=None):
-        self.path, self.lines = path, lines
+    def __init__(self, con, cid, path, lines, test_macros=None, lang="cpp"):
+        self.path, self.lines, self.lang = path, lines, lang
         fid = con.execute("SELECT id FROM files WHERE commit_id=? AND path=?", (cid, path)).fetchone()[0]
         self.syms = [dict(zip(("id", "kind", "name", "q", "sig", "a", "b", "defd", "parent"), r)) for r in con.execute(
             "SELECT id, kind, name, qualified_name, signature, start_line, end_line, is_defined, parent_id "
@@ -105,7 +106,32 @@ class FileCtx:
             if kind not in ("parameter",) and name and not name.startswith("("):
                 self.occ.setdefault(ln, []).append((name, kind))
         self.kind, self.pp = scan_lines(lines, path)
-        self.tests = find_tests(path, lines, test_macros) if test_macros else []
+        self.tests = find_tests(path, lines, test_macros) if test_macros and lang in ("cpp", "c") else []
+        self.py_imports = set()
+        self.py_mod_doc = set()
+        self.py_decorators = set()
+        if lang == "python":
+            try:
+                tree = ast.parse("\n".join(lines))
+                if tree.body and isinstance(tree.body[0], ast.Expr):
+                    val = tree.body[0].value
+                    if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                        da = tree.body[0].lineno
+                        db = getattr(tree.body[0], "end_lineno", da) or da
+                        self.py_mod_doc.update(range(da, db + 1))
+                for node in tree.body:
+                    if isinstance(node, (ast.Import, ast.ImportFrom)):
+                        ia = node.lineno
+                        ib = getattr(node, "end_lineno", ia) or ia
+                        self.py_imports.update(range(ia, ib + 1))
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.decorator_list:
+                        for dec in node.decorator_list:
+                            da = dec.lineno
+                            db = getattr(dec, "end_lineno", da) or da
+                            self.py_decorators.update(range(da, db + 1))
+            except SyntaxError:
+                pass
 
     def test_at(self, i):
         for t in self.tests:
@@ -165,6 +191,11 @@ def unit_of(ctx, i, notes_by_q):
         return (("func", f["id"]), "func", f)
     if f:
         return (("func", f["id"]), "func", f)
+    if ctx.lang == "python":
+        if i in ctx.py_imports:
+            return (("inc",), "inc", None)
+        if i in ctx.py_mod_doc:
+            return (("cmt",), "cmt", None)
     if k == "comment":
         return (("cmt",), "cmt", None)
     t = ctx.type_at(i)
@@ -243,13 +274,18 @@ def runs_for(ctx, unc, cov):
         else:
             split.append(r)
     runs = split
-    # template headers and attributes directly above a function or type join it
+    # template headers, attributes and Python decorators directly above a function or type join it
     merged = []
     for r in runs:
-        if merged and merged[-1]["typ"] == "decl" and r["typ"] in ("func", "type") and r["a"] == merged[-1]["b"] + 1 \
-                and all(ctx.lines[j - 1].strip().startswith(("template", "[[")) or ctx.lines[j - 1].strip().startswith(("class ", "typename ", ">"))
-                        for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip()):
-            r["a"] = merged.pop()["a"]
+        if merged and merged[-1]["typ"] == "decl" and r["typ"] in ("func", "type") and r["a"] == merged[-1]["b"] + 1:
+            if ctx.lang == "python":
+                is_hdr = all(j in ctx.py_decorators or ctx.lines[j - 1].strip().startswith("@")
+                             for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
+            else:
+                is_hdr = all(ctx.lines[j - 1].strip().startswith(("template", "[[")) or ctx.lines[j - 1].strip().startswith(("class ", "typename ", ">"))
+                             for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
+            if is_hdr:
+                r["a"] = merged.pop()["a"]
         merged.append(r)
     return merged
 
@@ -276,12 +312,25 @@ def type_words(sym):
     return {"class_template": "class template"}.get(sym["kind"], sym["kind"])
 
 
-def standard_function_note(sym):
+def standard_function_note(sym, lang="cpp"):
     """A note for a function without a written one: what the signature says in words, not its text."""
-    sig = sym["sig"] or ""
-    m = re.match(r"^(.*?)\s*\((.*)\)\s*(const|noexcept|const noexcept)?$", sig)
+    sig = (sym["sig"] or "").strip()
     kind = {"method": "member function", "constructor": "constructor", "destructor": "destructor",
             "function_template": "function template"}.get(sym["kind"], "function")
+    if lang == "python":
+        m = re.match(r"^(?:async\s+)?(?:def\s+\w+)?\s*\((.*)\)\s*(?:->\s*(.+))?$", sig)
+        if not m:
+            return f"A {kind}."
+        params, ret = m.groups()
+        plist = [p.strip() for p in re.split(r",(?![^(\[]*[)\]])", params) if p.strip()] if params.strip() else []
+        if sym["kind"] == "method" and plist and plist[0] in ("self", "cls"):
+            plist = plist[1:]
+        n = len(plist)
+        takes = "takes no parameters" if n == 0 else ("takes one parameter" if n == 1 else f"takes {n} parameters")
+        if ret and ret.strip() != "None":
+            return f"A {kind} that {takes} and returns a value."
+        return f"A {kind} that {takes}."
+    m = re.match(r"^(.*?)\s*\((.*)\)\s*(const|noexcept|const noexcept)?$", sig)
     if not m:
         return f"A {kind}."
     ret, params, _ = m.groups()
@@ -310,7 +359,36 @@ def _join(items):
 
 
 def preamble_note(ctx, a, b):
-    """What the leading includes, defines and declarations of a file pull in, in words."""
+    """What the leading includes/imports, defines and declarations of a file pull in, in words."""
+    if ctx.lang == "python":
+        mods = []
+        rel_n = 0
+        for i in range(a, b + 1):
+            s = ctx.lines[i - 1].strip()
+            m1 = re.match(r"^from\s+(\.+|[A-Za-z_][\w.]*)\s+import\b", s)
+            m2 = re.match(r"^import\s+([A-Za-z_][\w.]*)", s)
+            if m1:
+                src = m1.group(1)
+                if src.startswith("."):
+                    rel_n += 1
+                else:
+                    top = src.split(".")[0]
+                    if top not in mods:
+                        mods.append(top)
+            elif m2:
+                top = m2.group(1).split(".")[0]
+                if top not in mods:
+                    mods.append(top)
+        bits = []
+        if mods:
+            shown = mods[:5]
+            more = len(mods) - len(shown)
+            bits.append(_join(shown) + (f" and {more} other module{'s' if more != 1 else ''}" if more else ""))
+        if rel_n:
+            bits.append("relative package imports")
+        if bits:
+            return "Imports from " + _join(bits) + "."
+        return "Module header and imports."
     stem = os.path.splitext(os.path.basename(ctx.path))[0]
     own = project = std = cstd = 0
     libs, other = [], []
@@ -426,7 +504,7 @@ def describe(ctx, r, notes, first_of_type):
         title = sym["q"].replace("(anonymous)::", "")
         if ctx.ns_prefix and title.startswith(ctx.ns_prefix):
             title = title[len(ctx.ns_prefix):]
-        plain = standard_function_note(sym)  # a written symbol note is shown on the page, never copied here
+        plain = standard_function_note(sym, lang=ctx.lang)  # a written symbol note is shown on the page, never copied here
         if r.get("part"):
             plain = "Part of " + sym["name"] + ": " + plain
         return "function", title, plain
@@ -655,7 +733,8 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     date = date or datetime.date.today().isoformat()
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
-    paths = [r[0] for r in con.execute("SELECT path FROM files WHERE commit_id=? AND language='cpp' ORDER BY path", (cid,))]
+    paths = [(r[0], r[1] or "cpp") for r in con.execute(
+        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python') ORDER BY path", (cid,))]
     cfg = resolve_config(config, repo=repo, knowledge=knowledge)
     s = settings(cfg)
     comments.configure(cfg.comments, cfg.comment_labels)
@@ -666,7 +745,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     parts = K.read_dir(knowledge)
     before_total = after_total = added = nfiles = 0
     kinds = {}
-    for path in paths:
+    for path, lang in paths:
         with open(os.path.join(repo, path), "rb") as f:
             lines = f.read().decode("utf-8", "replace").split("\n")
         if lines and lines[-1] == "":
@@ -682,7 +761,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
         regs = order_regions(kept) if kept else []
         unc, cov = uncovered(lines, regs)
         before_total += len(unc)
-        ctx = FileCtx(con, cid, path, lines, s["test_macros"] if is_test_path(path, s) else None)
+        ctx = FileCtx(con, cid, path, lines, s["test_macros"] if is_test_path(path, s) else None, lang=lang)
         ctx.libs, ctx.ns_prefix, ctx.is_project_header = libs, ns_prefix, is_project_header
         notes = {}  # written symbol notes are never copied into regions; the page shows them on the region
         new = []

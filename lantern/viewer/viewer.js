@@ -243,7 +243,7 @@
     return D.files.filter(function (f) { return !dir || f.path.indexOf(dir + "/") === 0; });
   }
   function dirOf(p) { var i = p.lastIndexOf("/"); return i < 0 ? "" : p.slice(0, i); }
-  function lineCount(f) { return f.text == null ? 0 : (f.text.match(/\n/g) || []).length + (/\n$/.test(f.text) ? 0 : 1); }
+  function lineCount(f) { return f.text != null ? (f.text.match(/\n/g) || []).length + (/\n$/.test(f.text) ? 0 : 1) : (f.lines || 0); }
   // a path with each folder part linking to its folder page, the last part as given
   function pathLinks(p, last) {
     var parts = p.split("/"), name = parts.pop(), acc = "", h = "";
@@ -1647,20 +1647,33 @@
       if (cur.length) rows.push(cur);
       return rows;
     }
-    var out;
+    var out, tbX0, tbX1;
     function place(side) {
       var horiz = side === "t" || side === "b";
       // a row may be as long as the drawing's side, or the stage's at this scale when that is longer
       var rows = pack(sides[side], horiz ? "w" : "h", horiz ? "h" : "w", horiz ? Math.max(D0.w * 1.05, 260, (stW || 0) / k * 0.94) : Math.max(D0.h * 1.05, 160, (stH || 0) / k * 0.94));
       var off = GAP;
+      // When l/r columns extend vertically into t/b bands, anchor them outside the t/b horizontal span so corners never collide
+      var xBaseL = D0.x, xBaseR = D0.x + D0.w;
+      if (!horiz && rows.length && (sides.t.length || sides.b.length)) {
+        var maxLen = Math.max.apply(null, rows.map(function (row) {
+          return row.reduce(function (s, it, i) { return s + it.h + (i ? RG : 0); }, 0);
+        }));
+        var colTop = D0.y + D0.h / 2 - maxLen / 2, colBot = colTop + maxLen;
+        if ((sides.t.length && colTop < D0.y - GAP / 2) || (sides.b.length && colBot > D0.y + D0.h + GAP / 2)) {
+          xBaseL = Math.min(D0.x, tbX0);
+          xBaseR = Math.max(D0.x + D0.w, tbX1);
+        }
+      }
       rows.forEach(function (row) {
         var len = row.reduce(function (s, it, i) { return s + (horiz ? it.w : it.h) + (i ? (horiz ? CG : RG) : 0); }, 0);
         var thick = Math.max.apply(null, row.map(function (it) { return horiz ? it.h : it.w; }));
         var p = horiz ? D0.x + D0.w / 2 - len / 2 : D0.y + D0.h / 2 - len / 2;
         row.forEach(function (it) {
           if (horiz) { it.x = p; it.y = side === "t" ? D0.y - off - thick + (thick - it.h) : D0.y + D0.h + off; p += it.w + CG; }
-          else { it.y = p; it.x = side === "l" ? D0.x - off - thick + (thick - it.w) : D0.x + D0.w + off; p += it.h + RG; }
+          else { it.y = p; it.x = side === "l" ? xBaseL - off - thick + (thick - it.w) : xBaseR + off; p += it.h + RG; }
           out.x0 = Math.min(out.x0, it.x); out.y0 = Math.min(out.y0, it.y); out.x1 = Math.max(out.x1, it.x + it.w); out.y1 = Math.max(out.y1, it.y + it.h);
+          if (horiz) { tbX0 = Math.min(tbX0, it.x); tbX1 = Math.max(tbX1, it.x + it.w); }
           nb[it.n.id] = { x: it.x, y: it.y, w: it.w, h: it.h, side: side };
         });
         off += thick + (horiz ? RG : CG);
@@ -1676,6 +1689,7 @@
       for (var pass = 0; pass < 4; pass++) {
         items.forEach(size);
         out = { x0: D0.x, y0: D0.y, x1: D0.x + D0.w, y1: D0.y + D0.h };
+        tbX0 = D0.x; tbX1 = D0.x + D0.w;
         ["t", "b", "l", "r"].forEach(place);
         k2 = fitK(out.x1 - out.x0 + 2 * PAD, out.y1 - out.y0 + 2 * PAD);
         if (Math.max(0.75, k2) >= k * 0.97) break;
@@ -2155,7 +2169,7 @@
     setPanel("#l/" + id, layerPanel(id));
   }
   function renderTop() {
-    var v = vopt("everything") === "on" && D.views["*"] && D.views["*"].svg ? D.views["*"] : D.views[""];
+    var v = vopt("everything") === "on" && D.views["*"] && (D.views["*"].svg || (D.views["*"].nodes && D.views["*"].nodes.length)) ? D.views["*"] : D.views[""];
     var h = head("Overview", D.project.title) + lede(D.project.plain, D.project_gl);
     if (isCanvas() && v && v.svg) cvShow("Overview", "", D.project.title, ledeMore(D.project.plain, D.project_gl && D.project_gl.plain), v);
     else showView(h + diagram(v, HINT), v);
@@ -2169,7 +2183,8 @@
   }
   function renderConcept(id) {
     var c = D.concepts[id];
-    var v = D.views["c/" + id];
+    var allV = id === SINGLE_ROOT && vopt("everything") === "on" && D.views["*"] && (D.views["*"].svg || (D.views["*"].nodes && D.views["*"].nodes.length)) ? D.views["*"] : null;
+    var v = allV || D.views["c/" + id];
     var leaf = !c.children.length;
     var top = id === SINGLE_ROOT && D.project.plain, cgl = top ? D.project_gl : c.gl;
     var loc = id === SINGLE_ROOT ? "" : locLine({ t: "concept", id: id });
@@ -3479,7 +3494,12 @@
     var fit = CV.vb, ms = reducedMotion() ? 0 : 340;
     if (pendingEnter === "out" && from) {
       cvSet(cvBoxArea(from, CV_FILL * 0.98));
-      if (LEAVE_ZOOM) { CV.atFit = false; CV.busy = false; } else cvAnimate(fit, ms + 160, cvSettled);
+      if (LEAVE_ZOOM) {
+        CV.atFit = false; CV.busy = false;
+        CV.settle = setTimeout(function () {
+          if (CV && !CV.busy && !CV.drag && !CV.atFit) { CV.busy = true; cvAnimate(cvFitVB(), reducedMotion() ? 0 : 260, cvSettled); }
+        }, 180);
+      } else cvAnimate(fit, ms + 160, cvSettled);
     } else if (pendingEnter === "in") {
       cvSet(cvScaled(fit, 1.08));
       cvAnimate(fit, ms, cvSettled);
@@ -3698,6 +3718,7 @@
     cvZoomAt(e.clientX, e.clientY, Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.002)));
   }
   function cvPan(dx, dy) {
+    if (CV.settle) { clearTimeout(CV.settle); CV.settle = null; }
     cvSet({ x: CV.vb.x - dx / CV.k, y: CV.vb.y - dy / CV.k, w: CV.vb.w });
     CV.atFit = false;
   }
@@ -3948,8 +3969,8 @@
       case "f": return !!FILES[a];
       case "s": return !!D.symbols[a];
       case "n": x = lkSplit(a, ":"); return !!FILES[x[0]];
-      case "r": x = lkSplit(a, "#"); return !!(FILES[x[0]] && (FILES[x[0]].regions || [])[x[1]]);
-      case "m": x = lkSplit(a, "#"); return !!(FILES[x[0]] && (FILES[x[0]].sm || [])[x[1]]);
+      case "r": x = lkSplit(a, "#"); return !!(FILES[x[0]] && (FILES[x[0]]._c || (FILES[x[0]].regions || [])[x[1]]));
+      case "m": x = lkSplit(a, "#"); return !!(FILES[x[0]] && (FILES[x[0]]._c || (FILES[x[0]].sm || [])[x[1]]));
       case "d": return !a || D.files.some(function (f) { return f.path.indexOf(a.replace(/\/$/, "") + "/") === 0; });
       case "x": x = a.split(">"); return x.length === 2 && !!archUnit(x[0]) && !!archUnit(x[1]);
       case "eq": return !!D.math[a];
@@ -4093,14 +4114,16 @@
           (x.m && D.math[x.m] ? lkSec("In the notes", "<p>" + lkA("eq:" + x.m, esc(lkName("eq:" + x.m))) + "</p>") : "");
         return h + lkTwo(side, main);
       case "m":
-        x = lkSplit(a, "#"); f = FILES[x[0]]; var sm = f.sm[x[1]];
+        x = lkSplit(a, "#"); f = FILES[x[0]]; var sm = (f && f.sm || [])[x[1]];
+        if (!sm) return lkHead(k, esc(a), "") + '<p class="muted">Loading...</p>';
         h = lkHead(k, '<code>' + esc(sm.i) + "</code>", "in " + lkA("f:" + f.path, esc(f.path)));
         side = '<p class="lkp lkbig">' + mathHtml(sm.tex) + (sm.mean ? ' <span class="muted">' + esc(sm.mean) + "</span>" : "") + "</p>" +
           (sm.m && D.math[sm.m] ? '<p class="small">Defined in ' + lkA("eq:" + sm.m, esc(lkName("eq:" + sm.m))) + "</p>" : "");
         main = sm.m && D.math[sm.m] && D.math[sm.m].kind === "equation" ? lkSec("Equation", eqBody(D.math[sm.m], sm.m)) : "";
         return h + lkTwo(side, main);
       case "r":
-        x = lkSplit(a, "#"); f = FILES[x[0]]; var g = f.regions[x[1]];
+        x = lkSplit(a, "#"); f = FILES[x[0]]; var g = (f && f.regions || [])[x[1]];
+        if (!g) return lkHead(k, esc(a), "") + '<p class="muted">Loading...</p>';
         h = lkHead(k, g.t ? rich(g.t, g.gl && g.gl.title) : "Lines " + g.a + "&ndash;" + g.b, lkA("f:" + f.path, esc(f.path)) + ", lines " + g.a + "&ndash;" + g.b);
         side = (g.p ? '<p class="lkp">' + rich(g.p, g.gl && g.gl.plain) + staleTag(g) + "</p>" : "") + eqChips(g.m);
         return h + lkTwo(side, lkCode(f, g.a, g.b, { self: k, notes: false }));
@@ -4246,8 +4269,9 @@
   }
   function lkToggle() {
     if (LK.open) { lkShow(false); return; }
-    if (!lkCur()) { lkOpen(routeKey(), false); return; }
-    var lkNeed = chunkListForLookup(k);
+    var cur = lkCur();
+    if (!cur) { lkOpen(routeKey(), false); return; }
+    var lkNeed = chunkListForLookup(cur);
     if (lkNeed.length) {
       loadChunks(lkNeed, function () { if (LK.open) lkRender(); });
     }
@@ -4419,23 +4443,44 @@
   }
   function chunkListForLookup(k) {
     if (!D._chunked || !k) return [];
-    var out = [], a = lkArg(k), kd = lkKind(k);
-    if (kd === "eq") pushMathChunks(out, [a]);
-    else if (kd === "f" && FILES[a] && FILES[a]._c) out.push(FILES[a]._c);
-    else if (kd === "s" && D.symbols[a]) {
+    var out = [], a = lkArg(k), kd = lkKind(k), x;
+    if (kd === "eq") {
+      pushMathChunks(out, [a]);
+      eqImpl(a).forEach(function (y) {
+        if (y.line) {
+          var p = lkSplit(lkArg(y.k), ":");
+          if (FILES[p[0]] && FILES[p[0]]._c) out.push(FILES[p[0]]._c);
+        }
+      });
+    } else if (kd === "f" && FILES[a]) {
+      if (FILES[a]._c) out.push(FILES[a]._c);
+      pushMathChunks(out, FILES[a].m);
+    } else if (kd === "s" && D.symbols[a]) {
       var sf = D.files[D.symbols[a].f];
       if (sf && sf._c) out.push(sf._c);
       pushMathChunks(out, D.symbols[a].m);
+      if (sf) pushMathChunks(out, sf.m);
+    } else if (kd === "n") {
+      x = lkSplit(a, ":");
+      if (FILES[x[0]] && FILES[x[0]]._c) out.push(FILES[x[0]]._c);
+    } else if (kd === "r" || kd === "m") {
+      x = lkSplit(a, "#");
+      if (FILES[x[0]] && FILES[x[0]]._c) out.push(FILES[x[0]]._c);
+    } else if (kd === "c" && D.concepts[a]) {
+      pushMathChunks(out, D.concepts[a].m);
     }
     return out;
   }
   function neededChunks(r) {
     if (!D._chunked) return [];
     var out = [], v = null;
-    if (r.t === "top") { v = D.views[SINGLE_ROOT ? "c/" + SINGLE_ROOT : ""] || D.views[""]; }
-    else if (r.t === "layers") { v = D.views.L; }
+    if (r.t === "top") {
+      if (vopt("everything") === "on" && D.views["*"] && D.views["*"]._c) out.push(D.views["*"]._c);
+      v = D.views[SINGLE_ROOT ? "c/" + SINGLE_ROOT : ""] || D.views[""];
+    } else if (r.t === "layers") { v = D.views.L; }
     else if (r.t === "layer") { v = D.views["l/" + r.id]; }
     else if (r.t === "concept") {
+      if (r.id === SINGLE_ROOT && vopt("everything") === "on" && D.views["*"] && D.views["*"]._c) out.push(D.views["*"]._c);
       v = D.views["c/" + r.id];
       if (D.concepts[r.id]) pushMathChunks(out, D.concepts[r.id].m);
     } else if (r.t === "folder") { v = D.views["d/" + r.path]; }
@@ -4551,9 +4596,11 @@
     // the rule (said in the hint line of these pages): a pinch out, or Ctrl or Cmd with the wheel
     // turned down (the direction that zooms out on a diagram), goes up one level; a plain wheel scrolls
     v.addEventListener("wheel", function (e) {
-      if (!isCanvas() || CV || !(e.ctrlKey || e.metaKey)) return;
-      e.preventDefault();
+      if (!isCanvas() || CV) return;
       var dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      var plainLeafOut = !(e.ctrlKey || e.metaKey) && dy > 0 && parse(location.hash).t === "concept" && v.scrollHeight <= v.clientHeight + 2;
+      if (!(e.ctrlKey || e.metaKey) && !plainLeafOut) return;
+      e.preventDefault();
       pinchOut = Math.max(0, pinchOut + dy);
       if (pinchT) clearTimeout(pinchT);
       pinchT = setTimeout(function () { pinchOut = 0; }, 400);
@@ -4799,6 +4846,7 @@
         else if (FOCUS) setFocus(false);
         else if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu();
         else if (LK.open) { lkShow(false); logEv("escape", "lookup"); }
+        else if (cv && SHEET) { toggleSheet(false); logEv("escape", "details"); }
         else up();
       }
       else if (k === "f" || k === "F") { e.preventDefault(); setFocus(!FOCUS); }
