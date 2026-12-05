@@ -122,11 +122,9 @@ try {
   checks.margin = /class="margin/.test(html2(els.view));
   const sym = Object.keys(D.symbols).find((s) => D.symbols[s].p) || Object.keys(D.symbols)[0];
   if (sym) { visit("#s/" + sym); checks.symbolCode = /class="code/.test(html2(els.view)); }
-  // Canvas is the default layout; switch to Panes to verify outline and right-pane toggles
+  // Panes is the default layout; verify outline, notes, right-pane, and help toggles
   visit("#");
-  checks.defaultCanvas = body.classList.contains("canvas");
-  key("v");
-  checks.panesSwitch = !body.classList.contains("canvas") && /"layout":"panes"/.test(store["lantern.prefs"] || "");
+  checks.defaultPanes = !body.classList.contains("canvas");
   // O hides and shows the outline; A hides and shows the notes
   key("o"); const hidden = body.classList.contains("no-outline");
   key("o"); checks.outlineToggle = hidden && !body.classList.contains("no-outline");

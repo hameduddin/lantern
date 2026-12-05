@@ -43,9 +43,9 @@
   function save(k, v) { try { if (STORE) STORE.setItem("lantern." + k, JSON.stringify(v)); } catch (e) { /* private mode */ } }
   var SET = load("prefs", {});
   [["notes", true], ["outline", true], ["log", true], ["imlabels", false], ["panel", true]].forEach(function (x) { if (typeof SET[x[0]] !== "boolean") SET[x[0]] = x[1]; });
-  // two layouts over the same data and routes: "canvas" (default: the diagram fills the window,
-  // the explanation opens in a right-side sheet) or "panes" (three panes)
-  if (SET.layout !== "panes") SET.layout = "canvas";
+  // two layouts over the same data and routes: "panes" (default: three panes) or "canvas"
+  // (the diagram fills the window, the explanation opens in a right-side sheet)
+  if (SET.layout !== "canvas") SET.layout = "panes";
   function savePrefs() { save("prefs", SET); }
 
   function $(id) { return document.getElementById(id); }
@@ -292,7 +292,173 @@
     if (!h) return "";
     return '<p class="loc">' + h + (copy ? copyBtn(copy) : "") + "</p>";
   }
-  // the Files view: one diagram per folder, its subfolders and files with the links between them
+  // the Files view: interactive nested file-tree browser by default, with optional folder Diagram toggle
+  var FTREE = { mode: "tree", open: {} };
+  function buildFileTree(rootPath) {
+    var pre = rootPath ? rootPath + "/" : "";
+    var files = folderFiles(rootPath).slice().sort(function (a, b) { return a.path < b.path ? -1 : a.path > b.path ? 1 : 0; });
+    var root = { path: rootPath, name: rootPath ? base(rootPath) : D.project.title, dirs: {}, dirOrder: [], files: [], total: 0 };
+    files.forEach(function (f) {
+      var rel = pre ? f.path.slice(pre.length) : f.path;
+      var parts = rel.split("/"), cur = root, acc = rootPath;
+      cur.total++;
+      for (var i = 0; i < parts.length - 1; i++) {
+        var seg = parts[i];
+        acc = acc ? acc + "/" + seg : seg;
+        if (!cur.dirs[seg]) {
+          cur.dirs[seg] = { path: acc, name: seg, dirs: {}, dirOrder: [], files: [], total: 0 };
+          cur.dirOrder.push(seg);
+        }
+        cur = cur.dirs[seg];
+        cur.total++;
+      }
+      cur.files.push(f);
+    });
+    // Compact empty single-child directory chains (e.g. include/ -> include/pkg/) so more of the real tree shows at once
+    function compact(node, isRoot) {
+      node.dirOrder.sort();
+      node.dirOrder.forEach(function (k) { compact(node.dirs[k], false); });
+      if (!isRoot && !node.files.length && node.dirOrder.length === 1) {
+        var child = node.dirs[node.dirOrder[0]];
+        node.name = node.name + "/" + child.name;
+        node.path = child.path;
+        node.dirs = child.dirs;
+        node.dirOrder = child.dirOrder;
+        node.files = child.files;
+      }
+    }
+    compact(root, true);
+    return root;
+  }
+  function renderFolderTree(path, v) {
+    var tree = buildFileTree(path);
+    var totalDirs = 0;
+    (function countD(nd) {
+      nd.dirOrder.forEach(function (k) { totalDirs++; countD(nd.dirs[k]); });
+    })(tree);
+    // Open depth 0 and depth 1 by default (or depth 0 + small subdirs on huge repos) so more of the tree is visible
+    var autoDepth = totalDirs <= 45 ? 2 : 1;
+    function isOpen(nd, depth) {
+      if (FTREE.open[nd.path] != null) return !!FTREE.open[nd.path];
+      return depth < autoDepth;
+    }
+    function nodeHtml(nd, depth) {
+      var out = "";
+      nd.dirOrder.forEach(function (k) {
+        var ch = nd.dirs[k];
+        var open = isOpen(ch, depth);
+        var meta = (D.folders && D.folders[ch.path]) || {};
+        var sum = meta.summary || meta.title || "";
+        var search = (ch.path + " " + sum).toLowerCase();
+        out += '<div class="ft-branch' + (open ? " open" : "") + '" data-ftpath="' + esc(ch.path) + '" data-ftdepth="' + depth + '" data-ftsearch="' + esc(search) + '">' +
+          '<div class="ft-dir" style="padding-left:' + (depth * 18 + 6) + 'px">' +
+          '<button type="button" class="ft-tog" data-ftdir="' + esc(ch.path) + '" aria-expanded="' + (open ? "true" : "false") + '" aria-label="Toggle folder">' + (open ? "&#9662;" : "&#9656;") + "</button>" +
+          '<span class="ft-ico" aria-hidden="true">&#128193;</span>' +
+          '<a class="ft-dname" href="#d/' + esc(ch.path) + '">' + esc(ch.name) + "/</a>" +
+          (sum ? '<span class="ft-sum muted">' + esc(firstLine(sum, 96)) + "</span>" : "") +
+          '<span class="ft-cnt muted">' + plural(ch.total, "file") + "</span></div>" +
+          '<div class="ft-kids"' + (open ? "" : " hidden") + ">" + nodeHtml(ch, depth + 1) + "</div></div>";
+      });
+      nd.files.forEach(function (f) {
+        var desc = firstLine(f.plain, 110);
+        var lc = lineCount(f);
+        var stg = f.concept && D.concepts[f.concept] ? D.concepts[f.concept].title : "";
+        var search = (f.path + " " + desc + " " + stg).toLowerCase();
+        out += '<a class="ft-file" href="#f/' + esc(f.path) + '" data-ftsearch="' + esc(search) + '" style="padding-left:' + (depth * 18 + 26) + 'px">' +
+          '<span class="ft-fname">' + esc(base(f.path)) + staleTag(f) + "</span>" +
+          (desc ? '<span class="ft-fdesc muted">' + esc(desc) + "</span>" : "") +
+          '<span class="ft-fmeta muted">' + (stg ? '<span class="ft-pill">' + esc(stg) + "</span>" : "") + (lc ? '<span class="ft-ln">' + lc + " L</span>" : "") + "</span></a>";
+      });
+      return out;
+    }
+    var hasDiag = !!(v && v.svg);
+    var bar = '<div class="fbar ft-bar">' +
+      '<span class="fcount" id="ft-count">' + (totalDirs ? plural(totalDirs, "folder") + ", " : "") + plural(tree.total, "file") + "</span>" +
+      '<input type="search" class="ffilter" id="ft-filter" placeholder="Filter files and folders..." aria-label="Filter files and folders">' +
+      (totalDirs ? '<button type="button" class="ft-btn" id="ft-expall">Expand all</button><button type="button" class="ft-btn" id="ft-colall">Collapse all</button>' : "") +
+      (hasDiag ? '<div class="seg fviews" role="group" aria-label="Folder view"><button type="button" data-ftmode="tree" aria-pressed="true">Tree</button><button type="button" data-ftmode="diagram" aria-pressed="false">Diagram</button></div>' : "") +
+      "</div>";
+    return bar + '<div class="ftree" id="ftree">' + (nodeHtml(tree, 0) || '<p class="muted small">No files in this folder.</p>') + "</div>";
+  }
+  function hookFileTree(rootPath) {
+    var box = $("ftree");
+    if (!box) return;
+    var inp = $("ft-filter"), cnt = $("ft-count"), exp = $("ft-expall"), col = $("ft-colall");
+    function setBranch(br, open) {
+      var p = br.getAttribute("data-ftpath");
+      if (p) FTREE.open[p] = open;
+      br.classList.toggle("open", open);
+      var k = br.querySelector(":scope > .ft-kids");
+      if (k) k.hidden = !open;
+      var btn = br.querySelector(":scope > .ft-dir > .ft-tog");
+      if (btn) { btn.setAttribute("aria-expanded", open ? "true" : "false"); btn.innerHTML = open ? "&#9662;" : "&#9656;"; }
+    }
+    box.addEventListener("click", function (e) {
+      var tog = e.target.closest && e.target.closest("[data-ftdir]");
+      if (tog) {
+        e.preventDefault();
+        var br = tog.closest(".ft-branch");
+        if (br) setBranch(br, !br.classList.contains("open"));
+        return;
+      }
+      var dirRow = e.target.closest && e.target.closest(".ft-dir");
+      if (dirRow && !e.target.closest("a")) {
+        var br2 = dirRow.closest(".ft-branch");
+        if (br2) setBranch(br2, !br2.classList.contains("open"));
+      }
+    });
+    if (exp) exp.onclick = function () {
+      Array.prototype.forEach.call(box.querySelectorAll(".ft-branch"), function (br) { setBranch(br, true); });
+    };
+    if (col) col.onclick = function () {
+      Array.prototype.forEach.call(box.querySelectorAll(".ft-branch"), function (br) { setBranch(br, false); });
+    };
+    if (inp) inp.addEventListener("input", function () {
+      var q = inp.value.trim().toLowerCase();
+      var files = box.querySelectorAll(".ft-file"), branches = box.querySelectorAll(".ft-branch");
+      if (!q) {
+        Array.prototype.forEach.call(files, function (f) { f.hidden = false; });
+        Array.prototype.forEach.call(branches, function (br) {
+          br.hidden = false;
+          var p = br.getAttribute("data-ftpath"), d = +(br.getAttribute("data-ftdepth") || 0);
+          var open = FTREE.open[p] != null ? !!FTREE.open[p] : d < (branches.length <= 45 ? 2 : 1);
+          br.classList.toggle("open", open);
+          var k = br.querySelector(":scope > .ft-kids");
+          if (k) k.hidden = !open;
+          var btn = br.querySelector(":scope > .ft-dir > .ft-tog");
+          if (btn) { btn.setAttribute("aria-expanded", open ? "true" : "false"); btn.innerHTML = open ? "&#9662;" : "&#9656;"; }
+        });
+        if (cnt) cnt.textContent = (branches.length ? plural(branches.length, "folder") + ", " : "") + plural(files.length, "file");
+        return;
+      }
+      var shownF = 0;
+      Array.prototype.forEach.call(files, function (f) {
+        var ok = (f.getAttribute("data-ftsearch") || "").indexOf(q) >= 0;
+        f.hidden = !ok;
+        if (ok) shownF++;
+      });
+      // Bottom-up branch visibility: show any folder matching query or containing a visible file/subfolder
+      var arr = Array.prototype.slice.call(branches).reverse(), shownD = 0;
+      arr.forEach(function (br) {
+        var selfOk = (br.getAttribute("data-ftsearch") || "").indexOf(q) >= 0;
+        var hasVis = !!br.querySelector(".ft-file:not([hidden]), .ft-branch:not([hidden])");
+        if (selfOk && !hasVis) {
+          Array.prototype.forEach.call(br.querySelectorAll(".ft-file"), function (f) { if (f.hidden) { f.hidden = false; shownF++; } });
+          hasVis = true;
+        }
+        br.hidden = !(selfOk || hasVis);
+        if (!br.hidden) {
+          shownD++;
+          br.classList.add("open");
+          var k = br.querySelector(":scope > .ft-kids");
+          if (k) k.hidden = false;
+          var btn = br.querySelector(":scope > .ft-dir > .ft-tog");
+          if (btn) { btn.setAttribute("aria-expanded", "true"); btn.innerHTML = "&#9662;"; }
+        }
+      });
+      if (cnt) cnt.textContent = plural(shownF, "matching file") + (shownD ? " in " + plural(shownD, "folder") : "");
+    });
+  }
   function renderFolder(path) {
     var v = D.views["d/" + path], meta = (D.folders && D.folders[path]) || {};
     var lvl = path ? "Folder" : "Root";
@@ -302,9 +468,15 @@
     var extra = meta.title && path ? '<span class="hsub">' + esc(meta.title) + "</span>" : "";
     var body = lede(text, null) + loc;
     var h = levelHead(lvl, title, "file", extra, body);
-    if (isCanvas() && v && v.svg) cvShow(lvl, "file", title, body, v);
-    else if (v) showView(h + diagram(v, HINT), v);
-    else showView(h, null);
+    if (FTREE.mode === "diagram" && v && v.svg) {
+      var sw = '<div class="fbar ft-bar"><span class="fcount muted">Folder dependency diagram</span>' +
+        '<div class="seg fviews" role="group" aria-label="Folder view"><button type="button" data-ftmode="tree" aria-pressed="false">Tree</button><button type="button" data-ftmode="diagram" aria-pressed="true">Diagram</button></div></div>';
+      if (isCanvas()) cvShow(lvl, "file", title, body + sw, v);
+      else showView(h + sw + diagram(v, HINT), v);
+    } else {
+      showView(h + renderFolderTree(path, v), null);
+      hookFileTree(path);
+    }
     setPanel("#d/" + path, folderPanel(path));
   }
   function folderPanel(path) {
@@ -747,7 +919,7 @@
       get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
     { g: "Code", id: "imlabels", label: "Equation labels", choices: ONOFF, dflt: "off",
       get: function () { return SET.imlabels ? "on" : "off"; }, set: function (v) { setLabels(v === "on"); } },
-    { g: "Layout", id: "layout", label: "Layout", choices: [["panes", "Panes"], ["canvas", "Canvas"]], dflt: "canvas",
+    { g: "Layout", id: "layout", label: "Layout", choices: [["panes", "Panes"], ["canvas", "Canvas"]], dflt: "panes",
       get: function () { return isCanvas() ? "canvas" : "panes"; }, set: function (v) { setLayout(v); } },
     { g: "Layout", id: "fileView", label: "File lists", choices: [["auto", "auto"], ["compact", "compact"], ["list", "list"], ["cards", "cards"]], dflt: "auto" },
     { g: "Layout", id: "panel", label: "Right pane", choices: [["on", "open"], ["off", "closed"]], dflt: "on", when: function () { return !isCanvas(); },
@@ -2190,7 +2362,7 @@
   // three views of the layers: bands of module or file chips (no arrows until a chip is pointed at),
   // a dependency structure matrix, and one layer or module with its direct neighbours. About nine
   // chips per band at most: a larger layer shows its folders as modules instead of its files.
-  var ARCH = { sel: "", open: {}, folded: {}, units: null, byFile: null, fdata: null };
+  var ARCH = { sel: "", open: {}, folded: {}, foldedInit: false, units: null, byFile: null, fdata: null };
   var ARCH_BUDGET = 9;
   function archUnits() {
     if (ARCH.units) return ARCH.units;
@@ -2288,6 +2460,10 @@
     var units = archUnits();
     var mainIds = D.layer_order.filter(function (id) { return !archSide(id); });
     var side = D.layer_order.filter(archSide);
+    if (!ARCH.foldedInit) {
+      D.layer_order.forEach(function (id) { ARCH.folded[id] = true; });
+      ARCH.foldedInit = true;
+    }
     var ldeps = archDeps(archLayerOfFile);
     function band(lid, isSide, idx, total) {
       var l = D.layers[lid];
@@ -5723,8 +5899,14 @@
       if (!t.closest("#vopt")) voptToggle(false);
       var rh = t.closest("[data-rawhl]");
       if (rh) { e.preventDefault(); SET.rawhl = SET.rawhl === false; savePrefs(); logEv("toggle", "raw-colours", { on: SET.rawhl }); render(); return; }
-      var a = t.closest("[data-more],[data-headfold],[data-locmore],[data-ladder],[data-fview],[data-fdir],[data-afold],[data-afoldall],[data-afmore],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind],[data-au],[data-ax],[data-aopen],[data-fold],[data-focus]");
+      var a = t.closest("[data-more],[data-headfold],[data-locmore],[data-ladder],[data-fview],[data-fdir],[data-ftmode],[data-afold],[data-afoldall],[data-afmore],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind],[data-au],[data-ax],[data-aopen],[data-fold],[data-focus]");
       if (!a) return;
+      if (a.hasAttribute("data-ftmode")) {
+        e.preventDefault();
+        FTREE.mode = a.getAttribute("data-ftmode") === "diagram" ? "diagram" : "tree";
+        render();
+        return;
+      }
       if (a.hasAttribute("data-afold")) {
         e.preventDefault();
         var lid = a.getAttribute("data-afold");
