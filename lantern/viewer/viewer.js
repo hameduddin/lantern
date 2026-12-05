@@ -568,7 +568,7 @@
   // children are the stages. Without such a concept the page has no Program level.
   function isProgram(id) { var c = D.concepts[id]; return !!c && c.kind === "program"; }
   var HAS_PROGRAM = Object.keys(D.concepts).some(function (id) { return id !== SINGLE_ROOT && isProgram(id); });
-  function conceptLevel(id) { return id === SINGLE_ROOT ? "Overview" : isProgram(id) ? "Program" : (D.concepts[id].children.length ? "Stage" : "Group"); }
+  function conceptLevel(id) { var c = D.concepts[id]; return !c ? "Group" : id === SINGLE_ROOT ? "Overview" : isProgram(id) ? "Program" : (c.children.length ? "Stage" : "Group"); }
   function tag(name, cls) { return '<span class="level' + (cls ? " " + cls : "") + '">' + esc(name) + "</span>"; }
   var SHEET_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="10" y1="3" x2="10" y2="13" stroke="currentColor"/></svg>';
   var OUTLINE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="6" y1="3" x2="6" y2="13" stroke="currentColor"/></svg>';
@@ -1077,7 +1077,7 @@
     if (step === "Program" || step === "Stage" || step === "Group") {
       var scope = null;
       if (step === "Stage" && curCid && isProgram(curCid)) scope = curCid;
-      else if (step === "Group" && curCid) {
+      else if (step === "Group" && curCid && D.concepts[curCid]) {
         var curLvl = conceptLevel(curCid);
         scope = (curLvl === "Group" && D.concepts[curCid].parent) ? D.concepts[curCid].parent : curCid;
       }
@@ -1827,8 +1827,9 @@
       var ux = (t2[0] - s[0]), uy = (t2[1] - s[1]), l = Math.hypot(ux, uy) || 1;
       ux /= l; uy /= l;
       var H = 7, W = 3, ex = t2[0] - ux * H, ey = t2[1] - uy * H;
-      p.setAttribute("d", "M" + s[0] + "," + s[1] + "L" + ex + "," + ey);
       var heads = g.querySelectorAll("polygon");
+      var sx = heads[1] ? s[0] + ux * H : s[0], sy = heads[1] ? s[1] + uy * H : s[1];
+      p.setAttribute("d", "M" + sx + "," + sy + "L" + ex + "," + ey);
       var head = function (x, y, vx, vy) { return x + "," + y + " " + (x - vx * H - vy * W) + "," + (y - vy * H + vx * W) + " " + (x - vx * H + vy * W) + "," + (y - vy * H - vx * W); };
       if (heads[0]) heads[0].setAttribute("points", head(t2[0], t2[1], ux, uy));
       if (heads[1]) heads[1].setAttribute("points", head(s[0], s[1], -ux, -uy));
@@ -2654,7 +2655,7 @@
         var m = /^#\s*[A-Za-z_]+/.exec(rest);
         if (m) { out += span("pp", esc(m[0])); i += m[0].length; continue; }
       }
-      var id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest);
+      var id = (lang === "js" ? /^[A-Za-z_$][A-Za-z0-9_$]*/ : /^[A-Za-z_][A-Za-z0-9_]*/).exec(rest);
       if (id) {
         var w = id[0], o = at[i], piece, sm = kw[w] ? -1 : smAt(f, w, text, i);
         if (o && D.symbols[o[3]]) {
@@ -2677,13 +2678,14 @@
   // the body or the semicolon
   function signature(s, lines) {
     var out = "", depth = 0;
+    var f = D.files[s.f], isPy = !!(f && f.lang === "python");
     for (var k = s.l - 1; k < Math.min(lines.length, s.l + 8); k++) {
       var t = lines[k];
       for (var i = 0; i < t.length; i++) {
         var ch = t[i];
         if (ch === "(" || ch === "<" || ch === "[") depth++;
         else if (ch === ")" || ch === ">" || ch === "]") depth--;
-        else if (depth <= 0 && (ch === "{" || ch === ";" || (ch === ":" && t[i + 1] !== ":" && t[i - 1] !== ":" && /\)\s*(const\s*)?$/.test(t.slice(0, i))))) {
+        else if (depth <= 0 && (ch === "{" || ch === ";" || (isPy && ch === ":" && t[i + 1] !== ":" && t[i - 1] !== ":" && /\)\s*$/.test(t.slice(0, i))))) {
           return (out + " " + t.slice(0, i)).replace(/\s+/g, " ").trim();
         }
       }
@@ -3688,11 +3690,30 @@
   // the files a tile uses and the files that use it, within this level
   function tileDeps(id) {
     var r = parse(location.hash), v = r.t === "layer" ? D.views["l/" + r.id] : r.t === "concept" ? D.views["c/" + r.id] : null;
-    var uses = [], usedBy = [];
-    if (v) v.edges.forEach(function (e) {
-      if (e.from === id && e.to !== id) uses.push(e.to);
-      if (e.to === id && e.from !== id) usedBy.push(e.from);
-    });
+    var uses = [], usedBy = [], uSeen = {}, bSeen = {};
+    function addU(x) { if (x && x !== id && !uSeen[x]) { uSeen[x] = 1; uses.push(x); } }
+    function addB(x) { if (x && x !== id && !bSeen[x]) { bSeen[x] = 1; usedBy.push(x); } }
+    if (v) {
+      // Prefer directed v.links (preserves both directions even when v.edges merged mutual pairs)
+      var byHref = {};
+      (v.nodes || []).forEach(function (n) { if (n.href) byHref[n.href] = n.id; });
+      var usedLinks = false;
+      (v.links || []).forEach(function (l) {
+        if (l.stub) return;
+        var a = byHref[nodeHref(l.from)], b = byHref[nodeHref(l.to)];
+        if (a && b) {
+          usedLinks = true;
+          if (a === id) addU(b);
+          if (b === id) addB(a);
+        }
+      });
+      if (!usedLinks) {
+        (v.edges || []).forEach(function (e) {
+          if (e.from === id) { addU(e.to); if (e.both) addB(e.to); }
+          if (e.to === id) { addB(e.from); if (e.both) addU(e.from); }
+        });
+      }
+    }
     return { uses: uses, usedBy: usedBy, v: v };
   }
   function tileHot(tile, on) {

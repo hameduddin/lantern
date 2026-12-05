@@ -192,7 +192,7 @@ def main(argv=None):
     p.add_argument("--out", help="single self-contained HTML file to write")
     p.add_argument("--dir", dest="out_dir", help="output directory for a chunked offline build (index.html + data/*.js)")
     p.add_argument("--knowledge", help="knowledge directory (default: <work>/knowledge)")
-    p.add_argument("--work", help="working directory for index, prepare package, and knowledge DB (default: .lantern-work)")
+    p.add_argument("--work", help="working directory for index, prepare package, and knowledge DB (default: .lantern-work next to --out/--dir)")
     p.add_argument("--level", type=int, choices=[0, 1, 2, 3, 4], default=1, help="generation depth 0..4 (default 1)")
     p.add_argument("--only", help="scope selector for Levels 2-4 (e.g. top:10%%, core, stale, globs)")
     p.add_argument("--update", action="store_true", help="incremental update: re-anchor and regenerate only stale items")
@@ -202,11 +202,14 @@ def main(argv=None):
                    help="LLM backend for Levels 1-4 (default claude-cli)")
     p.add_argument("--model-high", help="model name for Level 1 architecture queries")
     p.add_argument("--model-fast", help="model name for Levels 2-4 batch queries")
+    p.add_argument("--backend-cmd", help="shell command for --backend cmd")
+    p.add_argument("--base-url", help="base URL for --backend openai-compat")
     p.add_argument("--workers", type=int, default=4, help="parallel workers for batch queries (default 4)")
     p.add_argument("--skip-documented", action="store_true", help="skip symbols that already have a doc comment in source")
     p.add_argument("--no-fill", action="store_true", help="skip deterministic fill-regions step")
     p.add_argument("--embed-db", action="store_true", help="embed the knowledge database in the Export menu")
-    p.add_argument("--snapshot", action="store_true", help="embed the indexed source files in the Export menu")
+    p.add_argument("--snapshot", action="store_true", help="embed the indexed source files at HEAD in the Export menu")
+    p.add_argument("--snapshot-worktree", action="store_true", help="embed the working tree files (works on non-git folders too)")
     p.add_argument("--snapshot-max-mb", type=float, default=50, help="export size cap in MB (default 50)")
     p.add_argument("--math", help="optional LaTeX math notes directory")
     p.add_argument("--compdb", help="compile_commands.json (for C/C++ repos)")
@@ -443,6 +446,7 @@ def main(argv=None):
                 pkg_dir, kdir, a.repo, level=a.level, only=a.only,
                 backend_name="none" if a.level == 0 else a.backend,
                 model_high=a.model_high, model_fast=a.model_fast,
+                cmd=a.backend_cmd, base_url=a.base_url,
                 cache_dir=cache_dir, skip_documented=a.skip_documented,
                 workers=a.workers, config=a.config, update=a.update, log=log,
             )
@@ -454,12 +458,14 @@ def main(argv=None):
         log("==> [5/6] build-db")
         build_db(idx_db, kdir, kdb_path, math_dir=a.math, log=log, config=a.config)
         log("==> [6/6] build")
-        kinds = [k for k, on in (("files", a.snapshot), ("database", a.embed_db)) if on]
+        kinds = [k for k, on in (("files", a.snapshot or a.snapshot_worktree), ("database", a.embed_db)) if on]
         try:
             if a.out_dir:
-                build_dir(kdb_path, a.out_dir, dot=a.dot, log=log, exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb)
+                build_dir(kdb_path, a.out_dir, dot=a.dot, log=log, exports=kinds, repo=a.repo,
+                          max_mb=a.snapshot_max_mb, worktree=a.snapshot_worktree)
             else:
-                build(kdb_path, a.out, dot=a.dot, log=log, exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb)
+                build(kdb_path, a.out, dot=a.dot, log=log, exports=kinds, repo=a.repo,
+                      max_mb=a.snapshot_max_mb, worktree=a.snapshot_worktree)
         except ExportError as e:
             sys.exit(f"lantern run: {e}")
         return 0

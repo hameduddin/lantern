@@ -148,6 +148,60 @@ class TestTypeScriptBackend(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(out_dir, "index.html")))
         self.assertTrue(os.path.isdir(os.path.join(out_dir, "data")))
 
+    def test_ts_tsx_corner_cases_and_snap_rounded_odd_paths(self):
+        from lantern.build import _snap_rounded_edges
+        corner_repo = os.path.join(self.tmp, "corner_repo")
+        os.makedirs(os.path.join(corner_repo, "sub"), exist_ok=True)
+        with open(os.path.join(corner_repo, "lantern.toml"), "w", encoding="utf-8") as f:
+            f.write('[project]\nname = "corners"\n[index]\nlanguages = ["typescript"]\n')
+        with open(os.path.join(corner_repo, "index.ts"), "w", encoding="utf-8") as f:
+            f.write(
+                "function helper(x: string): string { return x; }\n"
+                "export default helper;\n"
+            )
+        with open(os.path.join(corner_repo, "sub", "widget.tsx"), "w", encoding="utf-8") as f:
+            f.write(
+                'import helper from "..";\n'
+                'export const handler: (x: number) => string = (x) => `val=${helper("}")}`;\n'
+                'export function renderBox<T extends { id: string }>(item: T): null | { a: number } {\n'
+                '  const el = <><div>{item.id}</div><span>{handler(1)}</span></>;\n'
+                '  return el ? { a: 1 } : null;\n'
+                '}\n'
+                'export class Store {\n'
+                '  get(key: string): string { return helper(key); }\n'
+                '  set(key: string, val: string): void { void key; void val; }\n'
+                '  async(fn: () => void): void { fn(); }\n'
+                '}\n'
+            )
+        idx = os.path.join(self.tmp, "corners.sqlite")
+        run_index(corner_repo, db_path=idx, log=lambda _: None)
+        con = sqlite3.connect(idx)
+        try:
+            qnames = {r[0] for r in con.execute("SELECT qualified_name FROM symbols")}
+            self.assertIn("widget.handler", qnames)
+            self.assertIn("widget.renderBox", qnames)
+            self.assertIn("widget.Store.get", qnames)
+            self.assertIn("widget.Store.set", qnames)
+            self.assertIn("widget.Store.async", qnames)
+            rels = {(r[0], r[1]) for r in con.execute(
+                "SELECT r.kind, f2.path FROM relationships r LEFT JOIN files f2 ON f2.id = r.dst_file_id"
+            )}
+            self.assertIn(("includes", "index.ts"), rels)
+            calls = {r[0] for r in con.execute(
+                "SELECT s.qualified_name FROM relationships r JOIN symbols s ON s.id = r.dst_symbol_id WHERE r.kind='calls'"
+            )}
+            self.assertIn("index.helper", calls)
+            self.assertIn("widget.handler", calls)
+        finally:
+            con.close()
+
+        # _snap_rounded_edges must never crash on odd-arg SVG path commands (H/V/A)
+        odd_svg = (
+            '<svg><g id="n1" class="node"><path d="M0,0 C1,1 2,2 3,3 H10"/></g>'
+            '<g id="e0" class="edge"><path d="M0,0 L10,10 V20"/></g></svg>'
+        )
+        self.assertIsInstance(_snap_rounded_edges(odd_svg), str)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -105,9 +105,10 @@ def _tokenize(text):
             if is_doc:
                 tokens.append(("doc", text[start_i:i], sl, sc, line, col))
             continue
-        # Regex literal heuristic (prevents '/' inside regex from being mistaken for comment/operator)
-        if ch == "/" and ((prev_kind == "punc" and prev_val in _REGEX_PREV_PUNC)
-                          or (prev_kind == "id" and prev_val in _REGEX_PREV_KW)):
+        # Regex literal heuristic (never treat JSX closing '</tag>' or '</>' as a regex literal)
+        is_jsx_close = prev_kind == "punc" and prev_val == "<" and i + 1 < n and (text[i + 1].isalpha() or text[i + 1] in ("_", "$", ">"))
+        if ch == "/" and not is_jsx_close and ((prev_kind == "punc" and prev_val in _REGEX_PREV_PUNC)
+                                               or (prev_kind == "id" and prev_val in _REGEX_PREV_KW)):
             sl, sc, start_i = line, col, i
             adv()
             in_cls = False
@@ -144,7 +145,7 @@ def _tokenize(text):
             tokens.append(("str", text[start_i:i], sl, sc, line, col))
             prev_kind, prev_val = "str", ""
             continue
-        # Template literals (track nested ${...} braces cleanly)
+        # Template literals (track nested ${...} braces, strings, and comments cleanly)
         if ch == "`":
             sl, sc, start_i = line, col, i
             adv()
@@ -161,12 +162,37 @@ def _tokenize(text):
                         depth = 1
                         adv(2)
                         continue
+                    adv()
                 else:
+                    if text[i] in ("'", '"'):
+                        qch = text[i]
+                        adv()
+                        while i < n and text[i] != qch:
+                            if text[i] == "\\" and i + 1 < n:
+                                adv(2)
+                            elif text[i] == "\n":
+                                break
+                            else:
+                                adv()
+                        if i < n and text[i] == qch:
+                            adv()
+                        continue
+                    if text[i] == "/" and i + 1 < n and text[i + 1] == "/":
+                        while i < n and text[i] != "\n":
+                            adv()
+                        continue
+                    if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                        adv(2)
+                        while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                            adv()
+                        if i + 1 < n:
+                            adv(2)
+                        continue
                     if text[i] == "{":
                         depth += 1
                     elif text[i] == "}":
                         depth -= 1
-                adv()
+                    adv()
             tokens.append(("str", text[start_i:i], sl, sc, line, col))
             prev_kind, prev_val = "str", ""
             continue
@@ -218,22 +244,26 @@ def _resolve_module(importer, spec, files):
         return None
     base_dir = os.path.dirname(importer)
     joined = os.path.normpath(os.path.join(base_dir, spec)).replace(os.sep, "/")
-    if joined.startswith("./"):
+    if joined == ".":
+        joined = ""
+    elif joined.startswith("./"):
         joined = joined[2:]
-    if joined in files:
+    if joined and joined in files:
         return joined
     # TypeScript ESM imports often write './foo.js' when the source file is './foo.ts' or './foo.tsx'
     root, ext = os.path.splitext(joined)
-    if ext in (".js", ".jsx", ".mjs", ".cjs"):
+    if joined and ext in (".js", ".jsx", ".mjs", ".cjs"):
         for cand_ext in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx"):
             if root + cand_ext in files:
                 return root + cand_ext
+    if joined:
+        for cand_ext in TS_JS_EXTS:
+            if joined + cand_ext in files:
+                return joined + cand_ext
+    prefix = (joined + "/") if joined else ""
     for cand_ext in TS_JS_EXTS:
-        if joined + cand_ext in files:
-            return joined + cand_ext
-    for cand_ext in TS_JS_EXTS:
-        if joined + "/index" + cand_ext in files:
-            return joined + "/index" + cand_ext
+        if prefix + "index" + cand_ext in files:
+            return prefix + "index" + cand_ext
     return None
 
 
@@ -252,25 +282,38 @@ def _matching_close(tokens, idx, open_ch, close_ch):
 
 
 def _skip_generics(tokens, idx):
-    """If tokens[idx] == '<', skip a balanced type-parameter list <...> and return next index."""
+    """If tokens[idx] == '<', skip a balanced type-parameter list <...> (including constraint { ... }) and return next index."""
     if idx >= len(tokens) or tokens[idx][0] != "punc" or tokens[idx][1] != "<":
         return idx
     depth = 0
+    bdep = 0
     for j in range(idx, len(tokens)):
         if tokens[j][0] == "punc":
-            if tokens[j][1] == "<":
-                depth += 1
-            elif tokens[j][1] == ">":
-                depth -= 1
-                if depth == 0:
-                    return j + 1
-            elif tokens[j][1] in (";", "{", "}"):
-                return idx
+            v = tokens[j][1]
+            if v == "{":
+                bdep += 1
+            elif v == "}":
+                if bdep == 0:
+                    return idx
+                bdep -= 1
+            elif bdep == 0:
+                if v == "<":
+                    depth += 1
+                elif v == ">":
+                    depth -= 1
+                    if depth == 0:
+                        return j + 1
+                elif v == ";":
+                    return idx
     return idx
 
 
-def _skip_type_annotation(tokens, idx):
-    """Skip a TypeScript ': ReturnType' annotation up to '{', '=>', ';', '=', or ')'."""
+def _skip_type_annotation(tokens, idx, stop_at=("{", "=>", ";", "=")):
+    """Skip a TypeScript ': Type' annotation up to a token in stop_at.
+
+    Distinguishes object-type literals (e.g. ': { a: number }' or ': null | { a: number }')
+    from function bodies '{ ... }' and allows function-type arrows '=>' when stop_at excludes '=>'.
+    """
     if idx >= len(tokens) or tokens[idx][0] != "punc" or tokens[idx][1] != ":":
         return idx
     j = idx + 1
@@ -289,16 +332,16 @@ def _skip_type_annotation(tokens, idx):
             elif v == ">" and depth_a > 0:
                 depth_a -= 1
             elif v == "{":
-                if depth_p == 0 and depth_a == 0 and depth_b == 0:
-                    # Distinguish function body '{' from object-type literal ': { a: number }'
-                    if j + 1 < len(tokens) and tokens[j - 1][1] != ":":
+                if depth_p == 0 and depth_a == 0 and depth_b == 0 and "{" in stop_at:
+                    prev_v = tokens[j - 1][1] if j > idx else ""
+                    if prev_v not in (":", "|", "&", "<", ",", "=>", "extends"):
                         return j
                 depth_b += 1
             elif v == "}":
                 if depth_b == 0:
                     return j
                 depth_b -= 1
-            elif depth_p == 0 and depth_b == 0 and depth_a == 0 and v in ("=>", ";", "="):
+            elif depth_p == 0 and depth_b == 0 and depth_a == 0 and v in stop_at:
                 return j
         j += 1
     return j
@@ -466,7 +509,7 @@ class _FileIndexer:
                     if k < n and toks[k][0] == "punc" and toks[k][1] == "(":
                         cp = _matching_close(toks, k, "(", ")")
                         if cp > 0:
-                            b = _skip_type_annotation(toks, cp + 1)
+                            b = _skip_type_annotation(toks, cp + 1, stop_at=("{", ";"))
                             if b < n and toks[b][0] == "punc" and toks[b][1] == "{":
                                 cb = _matching_close(toks, b, "{", "}")
                                 if cb > 0:
@@ -562,6 +605,13 @@ class _FileIndexer:
                     i = end_i + 1
                     continue
 
+            # ---- export default ExistingName;
+            if exported and is_default and tk == "id" and tv not in _KEYWORDS:
+                if i + 1 >= n or (toks[i + 1][0] == "punc" and toks[i + 1][1] == ";"):
+                    self.exports["default"] = self.defs.get(tv) or self.key(tv)
+                    i += 1
+                    continue
+
             # ---- const/let/var arrow function, function expression, or require()
             if tk == "id" and tv in ("const", "let", "var") and i + 1 < n:
                 j = i + 1
@@ -572,7 +622,7 @@ class _FileIndexer:
                     continue
                 if toks[j][0] == "id":
                     vname, nln, ncol = toks[j][1], toks[j][2], toks[j][3]
-                    k = _skip_type_annotation(toks, j + 1)
+                    k = _skip_type_annotation(toks, j + 1, stop_at=("=", ";"))
                     if k < n and toks[k][0] == "punc" and toks[k][1] == "=":
                         rhs = k + 1
                         if rhs < n and toks[rhs][0] == "id" and toks[rhs][1] == "async":
@@ -619,7 +669,7 @@ class _FileIndexer:
             if j < n and toks[j][0] == "punc" and toks[j][1] == "(":
                 cp = _matching_close(toks, j, "(", ")")
                 if cp > 0:
-                    b = _skip_type_annotation(toks, cp + 1)
+                    b = _skip_type_annotation(toks, cp + 1, stop_at=("{", ";"))
                     if b < n and toks[b][0] == "punc" and toks[b][1] == "{":
                         cb = _matching_close(toks, b, "{", "}")
                         if cb > 0:
@@ -683,9 +733,9 @@ class _FileIndexer:
                 i += 1
                 continue
             m_start = i
-            while i < end_i and toks[i][0] == "id" and toks[i][1] in (
+            while i + 1 < end_i and toks[i][0] == "id" and toks[i][1] in (
                 "public", "private", "protected", "static", "readonly", "async", "abstract", "override", "get", "set",
-            ):
+            ) and (toks[i + 1][0] == "id" or (toks[i + 1][0] == "punc" and toks[i + 1][1] == "*")):
                 i += 1
             if i >= end_i:
                 break
@@ -700,7 +750,7 @@ class _FileIndexer:
                 if j < end_i and toks[j][0] == "punc" and toks[j][1] == "(":
                     cp = _matching_close(toks, j, "(", ")")
                     if cp > 0 and cp < end_i:
-                        b = _skip_type_annotation(toks, cp + 1)
+                        b = _skip_type_annotation(toks, cp + 1, stop_at=("{", ";"))
                         if b < end_i and toks[b][0] == "punc" and toks[b][1] == "{":
                             cb = _matching_close(toks, b, "{", "}")
                             if cb > 0 and cb < end_i:
@@ -717,7 +767,7 @@ class _FileIndexer:
                                 i = cb + 1
                                 continue
                 # Arrow method field: name = (...) => { ... }
-                k = _skip_type_annotation(toks, j)
+                k = _skip_type_annotation(toks, j, stop_at=("=", ";"))
                 if k < end_i and toks[k][0] == "punc" and toks[k][1] == "=":
                     rhs = k + 1
                     if rhs < end_i and toks[rhs][0] == "id" and toks[rhs][1] == "async":

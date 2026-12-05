@@ -833,7 +833,7 @@ def _snap_rounded_edges(svg):
         if not pm or "C" not in pm.group(1):
             continue
         nums = [float(x) for x in _NUM.findall(pm.group(1))]
-        if len(nums) < 8:
+        if len(nums) < 8 or len(nums) % 2:
             continue
         xs, ys = nums[0::2], nums[1::2]
         x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
@@ -904,7 +904,7 @@ def _snap_rounded_edges(svg):
         if not pm:
             continue
         pnums = [float(x) for x in _NUM.findall(pm.group(2))]
-        if len(pnums) < 4:
+        if len(pnums) < 4 or len(pnums) % 2:
             continue
         pts = [(pnums[i], pnums[i + 1]) for i in range(0, len(pnums), 2)]
         polys = list(re.finditer(r'(<polygon[^>]*?\spoints=")([^"]*)(")', frag))
@@ -1429,7 +1429,7 @@ def view_dot(view):
             lines = "<br/>".join(hl(x) for x in wrap(n["label"], n.get("wrap", 22)))
             attrs = {"id": n["id"], "tooltip": n.get("tip") or n["label"], "target": "_self", "shape": "box",
                      "style": "rounded,filled", "fillcolor": "#ffffff", "color": "#9aa5b5", "penwidth": "1",
-                     "fontsize": "11", "margin": "0.12,0.05", "height": "0.3", "class": "esc"}
+                     "fontsize": "11", "margin": "0.12,0.05", "height": "0.3", "class": "esc more" if n.get("more") else "esc"}
             if n.get("href"):
                 attrs["URL"] = n["href"]
             out.append(f"  {q(n['id'])} [label=<{lines}>, " + ", ".join(f"{k}={q(v)}" for k, v in attrs.items()) + "];")
@@ -1867,8 +1867,9 @@ class Builder:
                 lines.append(f"  {q(ends[i][1])} -> {q(ends[i + 1][0])} [style=invis, weight=4];")
         else:
             name = lambda x: C.concepts[x]["title"]
-            # Unwrap a single top-level root when it has children so stages are the top-level clusters
-            top_ids = C.concepts[C.roots[0]]["children"] if len(C.roots) == 1 and C.concepts[C.roots[0]]["children"] else C.roots
+            # Unwrap a single top-level root when it has children and no direct member files
+            single_root = len(C.roots) == 1 and C.concepts[C.roots[0]]["children"] and not C.concepts[C.roots[0]]["members"]
+            top_ids = C.concepts[C.roots[0]]["children"] if single_root else C.roots
             ends = [concept(r, 1) for r in top_ids]
             grid("  ", [e for e in ends if e], KCOLS)
         # arrows between sibling clusters, the code links summed: one thin line per pair (both ways in

@@ -396,8 +396,8 @@ def _validate_cluster_cards_batch(data, expected_atom_ids):
     return errs
 
 
-def _stale_files(pkg_dir, knowledge_dir, inv, repo=None):
-    """Determine stale files from MANIFEST.json --since info plus existing knowledge hashes."""
+def _stale_files(pkg_dir, knowledge_dir, inv, repo=None, level=2, skip_documented=False, cfg=None):
+    """Determine stale files from MANIFEST.json --since info plus existing knowledge hashes and depth gaps."""
     stale = set()
     manifest = load_pkg(pkg_dir, "MANIFEST.json")
     since = (manifest.get("since") or {}).get("stale") or {}
@@ -409,6 +409,18 @@ def _stale_files(pkg_dir, knowledge_dir, inv, repo=None):
     # Also check existing knowledge directory for missing, baseline-only, or hash-mismatched file notes/regions
     if knowledge_dir and os.path.isdir(knowledge_dir):
         parts = K.read_dir(knowledge_dir)
+        # Pre-load public symbols using the exact same selector as Level 3
+        syms_by_file = {}
+        if level >= 3:
+            syms_by_file, _ = _public_symbols_for_files(pkg_dir, sorted(inv), skip_documented=skip_documented)
+        # Pre-load qualifying long functions if checking for missing Level 4 regions
+        l4_funcs_by_file = {}
+        if level >= 4 and repo:
+            index_path = os.path.join(pkg_dir, "index.sqlite")
+            if os.path.isfile(index_path):
+                for fn in preslice_functions(index_path, repo, files=sorted(inv), cfg=cfg):
+                    l4_funcs_by_file.setdefault(fn["path"], []).append(tuple(fn["lines"]))
+
         for p, meta in inv.items():
             cur_sha = meta.get("sha256") or ""
             doc = parts.get(f"files/{p}.json") or {}
@@ -416,9 +428,31 @@ def _stale_files(pkg_dir, knowledge_dir, inv, repo=None):
             if not note or _is_baseline_or_empty(note):
                 stale.add(p)
                 continue
-            elif cur_sha and note.get("sha256") and note.get("sha256") != cur_sha:
+            if not _is_reviewed(note) and cur_sha and (not note.get("sha256") or note.get("sha256") != cur_sha):
                 stale.add(p)
                 continue
+            # Check if upgrading to Level 3 needs symbol notes for this file
+            if level >= 3 and p in syms_by_file:
+                sym_map = doc.get("symbols") or {}
+                for d in syms_by_file[p]:
+                    sn = sym_map.get(d["key"])
+                    if not sn or _is_baseline_or_empty(sn):
+                        stale.add(p)
+                        break
+                if p in stale:
+                    continue
+            # Check if upgrading to Level 4 needs LLM function regions for this file
+            if level >= 4 and p in l4_funcs_by_file:
+                existing_llm_ranges = [
+                    tuple(r["lines"]) for r in (doc.get("regions") or [])
+                    if r.get("kind") == "function" and not _is_baseline_or_empty(r) and len(r.get("lines") or []) == 2
+                ]
+                for a, b in l4_funcs_by_file[p]:
+                    if not any(ra <= a and b <= rb for ra, rb in existing_llm_ranges):
+                        stale.add(p)
+                        break
+                if p in stale:
+                    continue
             # Check if any existing non-baseline region hash no longer matches current source lines
             if repo and doc.get("regions"):
                 fpath = os.path.join(repo, p)
@@ -428,7 +462,7 @@ def _stale_files(pkg_dir, knowledge_dir, inv, repo=None):
                     for r in doc.get("regions") or []:
                         rsha = r.get("sha256")
                         rng = r.get("lines") or []
-                        if rsha and len(rng) == 2 and not _is_baseline_or_empty(r):
+                        if rsha and len(rng) == 2 and not _is_baseline_or_empty(r) and not _is_reviewed(r):
                             a, b = rng
                             if a < 1 or b > len(flines) or rsha not in reanchor_mod.line_hashes(flines, a, b):
                                 stale.add(p)
@@ -465,8 +499,8 @@ def _prepare_incremental_update(pkg_dir, knowledge_dir, repo, inv, log=print):
             rep.get("exact", 0) + rep.get("comments", 0) + rep.get("absorbed", 0) + rep.get("window", 0)
         )
         summary["reanchored_notes"] = rep.get("file_notes_refreshed", 0) + rep.get("symbol_notes_refreshed", 0)
-    except Exception:
-        pass
+    except Exception as exc:
+        log(f"warning: reanchor skipped during incremental update: {exc}")
 
     parts = K.read_dir(knowledge_dir)
     valid_paths = set(inv)
@@ -561,9 +595,10 @@ def _prepare_incremental_update(pkg_dir, knowledge_dir, repo, inv, log=print):
             if unplaced_c:
                 parent_ids = {c.get("parent") for c in cons if c.get("parent")}
                 leaves = [c for c in cons if c.get("id") not in parent_ids] or cons
-                c_owner = {m: c["id"] for c in leaves for m in (c.get("members") or [])}
+                populated_leaves = [c for c in leaves if c.get("members")] or leaves
+                c_owner = {m: c["id"] for c in cons for m in (c.get("members") or [])}
                 c_by_id = {c["id"]: c for c in cons}
-                fallback_c = leaves[0]["id"]
+                fallback_c = populated_leaves[0]["id"]
                 for p in unplaced_c:
                     cid = _best_bucket(p, c_owner, fallback_c)
                     c_by_id[cid].setdefault("members", []).append(p)
@@ -646,7 +681,7 @@ def _concept_subtree_files(content, concept_id):
     return out
 
 
-def select_scope(pkg_dir, knowledge_dir, only=None, repo=None):
+def select_scope(pkg_dir, knowledge_dir, only=None, repo=None, level=2, skip_documented=False, cfg=None):
     """Resolve --only selector into a sorted list of indexed file paths.
 
     Supported forms (comma-separated, unioned):
@@ -688,7 +723,8 @@ def select_scope(pkg_dir, knowledge_dir, only=None, repo=None):
         elif low == "core":
             chosen.update(p for p in all_paths if (inv[p].get("class") or "code") == "code")
         elif low == "stale":
-            chosen.update(_stale_files(pkg_dir, knowledge_dir, inv, repo=repo))
+            chosen.update(_stale_files(pkg_dir, knowledge_dir, inv, repo=repo, level=level,
+                                       skip_documented=skip_documented, cfg=cfg))
         elif low.startswith("top:"):
             val = tok[4:].strip()
             if val.endswith("%"):
@@ -2711,7 +2747,8 @@ def plan_generation(pkg_dir, knowledge_dir, repo, level=1, only=None, skip_docum
 
     inv_rows = load_pkg(pkg_dir, "skeleton/inventory.json")
     inv = {r["path"]: r for r in inv_rows}
-    selected = select_scope(pkg_dir, knowledge_dir, only=only, repo=repo)
+    selected = select_scope(pkg_dir, knowledge_dir, only=only, repo=repo, level=level,
+                            skip_documented=skip_documented, cfg=cfg)
     cache = ResponseCache(cache_dir) if cache_dir else ResponseCache(None)
     project_name = cfg.name or os.path.basename(os.path.abspath(repo))
     atoms_all = build_file_atoms(pkg_dir) if inv else []
@@ -3318,7 +3355,8 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
             elif errs_g:
                 stats["findings"].append({"query": q_gl.id, "errors": errs_g})
 
-    selected = select_scope(pkg_dir, knowledge_dir, only=only, repo=repo)
+    selected = select_scope(pkg_dir, knowledge_dir, only=only, repo=repo, level=level,
+                            skip_documented=skip_documented, cfg=cfg)
     if update_summary is not None:
         update_summary["stale_files"] = list(selected)
         update_summary["preserved_files"] = max(0, len(inv) - len(selected))
@@ -3332,7 +3370,9 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
             doc = cur_parts.get(f"files/{p}.json") or {}
             note = doc.get("note")
             cur_sha = (inv.get(p) or {}).get("sha256") or ""
-            # Skip if already populated by a fresh non-baseline note (e.g. from L1:descriptors)
+            # Skip if reviewed, or already populated by a fresh non-baseline note (e.g. from L1:descriptors)
+            if _is_reviewed(note):
+                continue
             if note and not _is_baseline_or_empty(note) and (not cur_sha or note.get("sha256") == cur_sha):
                 continue
             l2_needed.append(p)
@@ -3448,20 +3488,39 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
         for p, fn_list in sorted(by_file_new.items()):
             rel = f"files/{p}.json"
             doc = dict(parts.get(rel) or {"path": p})
-            old_regs = [r for r in (doc.get("regions") or []) if not _is_baseline_or_empty(r)]
-            # Keep non-overlapping reviewed/written regions, replace covered function ranges
+            orig_regs = doc.get("regions") or []
+            # Keep non-baseline regions that do not overlap new ranges, PLUS always keep reviewed regions,
+            # remapping parent indices cleanly so surviving children never dangle
             new_ranges = [tuple(fn["lines"]) for fn, _ in fn_list]
-            kept = [r for r in old_regs
-                    if not any(a <= r["lines"][0] and r["lines"][1] <= b for a, b in new_ranges)]
-            # Build clean parent/child list for newly generated functions
-            merged = list(kept)
+            kept_idx = []
+            reviewed_ranges = []
+            for idx, r in enumerate(orig_regs):
+                if _is_baseline_or_empty(r):
+                    continue
+                ra, rb = r["lines"][0], r["lines"][1]
+                if _is_reviewed(r):
+                    kept_idx.append(idx)
+                    reviewed_ranges.append((ra, rb))
+                elif not any(a <= ra and rb <= b for a, b in new_ranges):
+                    kept_idx.append(idx)
+            old_to_new = {old_i: new_i for new_i, old_i in enumerate(kept_idx)}
+            merged = []
+            for old_i in kept_idx:
+                r = dict(orig_regs[old_i])
+                par = r.get("parent")
+                r["parent"] = old_to_new.get(par) if par is not None else None
+                merged.append(r)
+            # Build clean parent/child list for newly generated functions not overlapping reviewed regions
             for fn, r_prov in sorted(fn_list, key=lambda x: x[0]["lines"][0]):
+                fa, fb = fn["lines"][0], fn["lines"][1]
+                if any(not (rb < fa or fb < ra) for ra, rb in reviewed_ranges):
+                    continue
                 parent_idx = len(merged)
                 merged.append({
                     "lines": fn["lines"],
                     "kind": "function",
                     "title": fn["title"].strip(),
-                    "plain": fn["plain"].strip(),
+                    "plain": _normalize_citations(fn["plain"].strip(), resolver, context_paths=[p]),
                     "parent": None,
                     "provenance": dict(r_prov),
                 })
@@ -3470,7 +3529,7 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
                         "lines": sec["lines"],
                         "kind": sec["kind"],
                         "title": sec["title"].strip(),
-                        "plain": sec["plain"].strip(),
+                        "plain": _normalize_citations(sec["plain"].strip(), resolver, context_paths=[p]),
                         "parent": parent_idx,
                         "provenance": dict(r_prov),
                     }

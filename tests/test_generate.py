@@ -1274,6 +1274,17 @@ class TestGenerate(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(kdir, "files", "src", "obsolete.py.json")))
         self.assertTrue(os.path.exists(os.path.join(kdir, "files", "src", "gamma.py.json")))
 
+        # Depth upgrade via --update: L2 -> L3 --update must detect missing symbol notes and generate them without L1
+        kdir2 = os.path.join(utmp, "knowledge_upgrade")
+        st_l2 = run_generation(pkg2, kdir2, repo, level=2, backend=MockGenerateBackend(),
+                               cache_dir=os.path.join(utmp, "cache_u1"), log=lambda _: None)
+        self.assertEqual(st_l2["check_errors"], 0)
+        st_l3 = run_generation(pkg2, kdir2, repo, level=3, backend=MockGenerateBackend(), update=True,
+                               cache_dir=os.path.join(utmp, "cache_u2"), log=lambda _: None)
+        self.assertEqual(st_l3["check_errors"], 0, st_l3.get("check_error_samples"))
+        self.assertGreater(len(st_l3["update"]["stale_files"]), 0)
+        self.assertGreater(st_l3["llm_calls"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
