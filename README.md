@@ -41,9 +41,12 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
     lantern prepare  <repo> --out <package> [--config lantern.toml] [--since <package>] [--index <name.index.sqlite>]
     lantern packs    <package> (--knowledge <dir> | --pilot --files <a,b,...|@list>) --pack-tokens N [--style <card.md>]
     lantern checks   <package> <check> [options] [--out <result.json>]      # exit 0 pass, 1 fail
+    lantern generate <package> --knowledge <repo>/docs/lantern [--repo <repo>] --level <0..4>
+                     [--only <scope>] [--backend <claude-cli|agy-cli|anthropic-api|openai-compat|gemini-api|cmd|none>]
+                     [--model-high <m>] [--model-fast <m>] [--skip-documented] [--audit N] [--workers N] [--dry-run]
     lantern build-db --index <name.index.sqlite> --knowledge <repo>/docs/lantern --math <repo>/docs/math
                      --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
-    lantern build    --db <name.lantern.sqlite> --out <page.html> [--cache <dir>] [--dot <path>] [--texbin <dir>]
+    lantern build    --db <name.lantern.sqlite> (--out <page.html> | --dir <outdir>) [--cache <dir>] [--dot <path>] [--texbin <dir>]
                      [--snapshot | --snapshot-worktree] [--snapshot-git] [--embed-db] [--snapshot-max-mb N] [--repo <repo>]
                      [--keep-root]
     lantern extract  <page.html> <outdir> [--force]             # writes out what the page embeds
@@ -531,6 +534,72 @@ files' text is not in the pack: a worker reads the files the pack lists and chec
   kernels and long functions, reference files, the commands and thresholds of the checks). A new
   `lantern prepare` into the package removes `packs/`. Outputs are deterministic.
 
+## Deterministic knowledge generation (lantern generate)
+
+`lantern generate` drives knowledge creation from a `lantern prepare` package without open-ended
+agent exploration or manual intervention. Lantern owns all graph analysis, slicing, batching,
+caching and validation (`lantern/generate/`); the LLM is polled only through stateless, tool-less
+queries with strict JSON schemas and at most one targeted repair call on a validation failure.
+
+The user chooses the depth (`--level`) and optional scope (`--only`) instead of an arbitrary budget:
+
+| Level | What it writes | Query shape |
+| --- | --- | --- |
+| `0` | Deterministic baseline: cluster concept tree, SCC topological layers, folder summaries, file notes from leading comments, symbol notes extracted from doc comments, C++ auto regions (`fill-regions`) | 0 LLM calls |
+| `1` | Conceptual and architectural map: `project.json`, `concepts.json` + flows, `layers.json`, `folders.json`, `glossary.json` | 4 fixed queries (O(1) in repo size) |
+| `2` | Level 1 + file notes (`files/<path>.json`) | 1 batch query per concept group |
+| `3` | Level 1 + file and public-symbol notes in one pass (`--skip-documented` keeps extracted doc comments) | 1 batch query per concept group |
+| `4` | Level 3 + code-block region ladders for long C/C++ and Python functions using deterministic pre-sliced section tiles | 1 batch query per group of long functions |
+
+Scope selectors (`--only`, comma-separated): `all`, `core` (non-test, non-generated), `stale`
+(changed, added and 1-hop dependent files from `lantern prepare --since` plus hash-mismatched or
+unwritten notes; skips Level 1 when structure did not change), `top:N%` or `top:N` (by call-graph
+centrality), `concept:<id>`, `layer:<id>`, or path globs (`src/solvers/**`).
+
+**Four-regime file evidence & separate summarizer.** Before Level 1 builds the concept tree,
+Lantern pairs matching headers and implementations into integer-indexed file atoms and classifies
+every file deterministically into one of four evidence regimes (all thresholds configurable under
+`[generate]` in `lantern.toml` or via CLI flags):
+
+- `small` (`code_lines <= small_file_lines`, default 80): full file text.
+- `documented` (prose leading comment plus `doc_symbol_ratio >= 0.5` or `doc_comment_ratio >= 0.20`):
+  comments and public symbol signatures only (no function bodies).
+- `opaque` (larger, sparsely documented files): start + end + stratified interior symbol/window
+  slices sized sublinearly as `min(sample_max_lines, sample_base_lines + int(sample_sqrt_coeff * sqrt(lines)))`
+  (defaults: base 30, coeff 3.0, max 140, `sample_strata = 3`).
+- `multi_role` (files whose defined functions split into disconnected internal groups called by
+  multiple distinct clusters): signatures, per-function caller clusters and sampled code, flagged so
+  mixed utility files are described honestly rather than forced into one fictional role.
+
+A fast or local summarizer turns those evidence packets into compact file descriptors (`--no-descriptors`
+skips this step). `--summarizer-backend`, `--summarizer-model` and `--summarizer-base-url` let you
+run a dedicated local model (e.g. Ollama or vLLM via `openai-compat`) for descriptors while keeping
+a stronger model for the Level 1 adjudicator.
+
+**Atom-ID and band-ID expansion.** Direct Level 1 (`<= --map-reduce-threshold`, default 250 files)
+assigns integer `atom_ids` (treating Louvain clusters as hints rather than cages); larger repos use
+a 2-step map-reduce where clusters may semantically split into multiple sub-cards by `atom_ids`.
+`layers_folders` always maps SCC `band_ids` rather than raw file paths, and Lantern expands IDs back
+to exact file paths deterministically.
+
+**Design scope & assumptions.** Lantern targets codebases that compile or parse cleanly (C, C++,
+Python) and where most source files group cohesive code (or are recognizable multi-role utility
+files); generated and vendored trees are excluded via `lantern.toml`. Multi-role files are flagged
+rather than split across multiple concept boxes.
+
+`--dry-run` (optionally `--json`) prints the exact query counts, file regimes, active settings,
+cache hits and estimated input tokens before making any LLM call. Responses are cached by content
+hash under `.lantern-cache/llm/` (override with `--cache`), human-reviewed items
+(`provenance.reviewed`) are never overwritten, and `--audit N` runs a bounded stateless check of up
+to `N` notes against their exact source lines. Backends: `claude-cli` (single-shot `--tools ""`),
+`anthropic-api`, `openai-compat` (OpenAI, Ollama, vLLM), `gemini-api`, or `cmd` (`--backend-cmd`,
+JSON on stdin -> JSON on stdout).
+
+**Chunked folder builds (`lantern build --dir <outdir>`).** For large codebases where a single HTML
+file becomes heavy, `--dir <outdir>` writes a lightweight `index.html` plus `data/*.js` chunks
+(views, files and rendered math buckets) loaded on demand via `<script>` tags, working offline over
+`file://` with no server.
+
 ## Checks (lantern checks)
 
 The fixed checks the knowledge agent runs on its own outputs (sections 6.2, 8 and 11 item 2 of the
@@ -719,6 +788,29 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     build_dir = ""                          # CMake build tree; default: the directory of the compile commands
     digest_tokens = 20000                   # cap of digest/digest.md (tokens = characters / 4)
 
+    [generate]                              # lantern generate (defaults in lantern/generate/settings.py)
+    small_file_lines = 80                   # code_lines <= this: 'small' regime (full file text)
+    doc_symbol_ratio = 0.5                  # documented symbols fraction for 'documented' regime
+    doc_comment_ratio = 0.20                # comment/code line ratio for 'documented' regime
+    doc_verify_lines = 30                   # code verification lines appended to documented-file packets
+    sample_base_lines = 30                  # opaque sampling: min(max, base + int(coeff * sqrt(lines)))
+    sample_sqrt_coeff = 3.0
+    sample_max_lines = 140
+    sample_strata = 3                       # interior positional bands sampled in opaque files
+    multi_role_min_funcs = 4                # minimum defined functions to test for grab-bag cohesion
+    multi_role_min_caller_clusters = 3      # distinct external caller clusters to flag 'multi_role'
+    map_reduce_threshold = 250              # > this many core atoms uses top-down multi-stage map-reduce
+    reduce_max_cards = 80                   # max cards per area for flat-leaf reduce (otherwise recurses)
+    reduce_batch_cards = 35                 # max cards per Pass 2 classification batch
+    reduce_batch_tokens = 10000             # token cap per Pass 2 classification batch
+    skeleton_max_tokens = 16000             # token cap for Pass 1 skeleton overview (coarsens via Louvain above)
+    leaf_max_files = 40                     # max files per leaf concept (Gate 2 limit)
+    llm_context_tokens = 0                  # > 0 auto-scales batch/skeleton/output budgets to fit small context windows
+    use_descriptors = true                  # run fast/local summarizer before Level 1 adjudication
+    summarizer_backend = ""                 # e.g. "agy-cli" or "openai-compat"; empty = main backend
+    summarizer_model = ""
+    summarizer_base_url = ""                # e.g. "http://localhost:11434/v1"
+
 Nothing about a particular project is built into Lantern. Defaults cover common forms (well-known
 libraries such as MPI or PETSc, generic check and log calls); a namespace that holds at least half of
 the project's symbols is found from the index and left out of generated titles; an `<include>` that
@@ -816,7 +908,9 @@ All produce the same records (`lantern/model.py`) and share the loader (`lantern
   qualified name `<file stem>.<qualname>`); calls, uses and inheritance are resolved within the
   indexed files (local and enclosing definitions, `import x`, `from x import y as z`, relative
   imports, `self.method`, `Class.member`); imports of indexed modules are `includes` between
-  files. Calls through other objects are not resolved, and function bodies get no `statements`.
+  files. Function and method bodies also populate `statements` (`for`, `while`, `if`, `else`, `try`,
+  `catch`, `with`, `switch`, `case`, `return`, `throw`, `assert`, `assign`, `call`, `decl`). Calls
+  through other objects are not resolved.
 
 ## Roadmap
 

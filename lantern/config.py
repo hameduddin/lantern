@@ -58,6 +58,8 @@ class Config:
     math: dict = field(default_factory=dict)  # file_macro, map_macro, code_macro, code_tag, skip_files, prefer_paths
     # [prepare]: settings of lantern prepare (defaults in lantern/prepare/util.py DEFAULTS)
     prepare: dict = field(default_factory=dict)
+    # [generate]: settings of lantern generate (defaults in lantern/generate/settings.py GENERATE_DEFAULTS)
+    generate: dict = field(default_factory=dict)
     source: str = ""  # file the config came from
 
     def extensions(self):
@@ -144,7 +146,7 @@ def load_config(repo, config_path=None, compdb=None):
 
 
 def apply(cfg, data):
-    known = {"project", "index", "paths", "modules", "plugin", "conventions", "math", "prepare"}
+    known = {"project", "index", "paths", "modules", "plugin", "conventions", "math", "prepare", "generate"}
     unknown = set(data) - known
     if unknown:
         raise SystemExit(f"lantern.toml: unknown sections {sorted(unknown)}")
@@ -177,6 +179,7 @@ def apply(cfg, data):
     cfg.comment_labels = dict(conv.get("comment_labels") or {})
     cfg.math = dict(data.get("math", {}))
     cfg.prepare = dict(data.get("prepare", {}))
+    cfg.generate = dict(data.get("generate", {}))
     plug = data.get("plugin", {})
     cfg.plugin = plug.get("module", "")
     cfg.plugin_options = {k: v for k, v in plug.items() if k != "module"}

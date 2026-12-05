@@ -409,7 +409,8 @@ def decl_like(ctx, a, b, notes):
         for n, k in ctx.occ.get(i, []):
             kmap.setdefault(n, k)
     tail = f" ({more} more not listed)" if more else ""
-    return title, count_words([kmap.get(n) for n in names]) + " declared here" + tail + "."
+    kinds = [kmap.get(n) for n in names] or [s["kind"] for s in ss]
+    return title, count_words(kinds) + " declared here" + tail + "."
 
 
 def describe(ctx, r, notes, first_of_type):

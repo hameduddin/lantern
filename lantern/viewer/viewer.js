@@ -4213,6 +4213,10 @@
     }
     logEv("lookup", lkTid(k), { from: inside ? "lookup" : "page" });
     var body = LK.open && $("lookup").querySelector ? $("lookup").querySelector(".lkmaincol") : null;
+    var lkNeed = chunkListForLookup(k);
+    if (lkNeed.length) {
+      loadChunks(lkNeed, function () { if (LK.open) lkRender(); });
+    }
     lkShow(true);
     if (body) { var nb = $("lookup").querySelector(".lkmaincol"); if (nb) nb.scrollTop = 0; }
   }
@@ -4243,6 +4247,10 @@
   function lkToggle() {
     if (LK.open) { lkShow(false); return; }
     if (!lkCur()) { lkOpen(routeKey(), false); return; }
+    var lkNeed = chunkListForLookup(k);
+    if (lkNeed.length) {
+      loadChunks(lkNeed, function () { if (LK.open) lkRender(); });
+    }
     lkShow(true);
   }
   // the middle and the canvas get the room the pane leaves
@@ -4362,10 +4370,100 @@
     lkRender();
   }
 
+  // ------------------------------------------------------------------ on-demand chunks (--dir builds)
+  var CHUNK_WAIT = {};
+  var CHUNK_DONE = {};
+  function applyChunk(src, payload) {
+    if (payload && payload.kind === "view" && D.views[payload.key]) {
+      var v = D.views[payload.key], vf = payload.fields || { svg: payload.svg || "" };
+      Object.keys(vf).forEach(function (k) { v[k] = vf[k]; });
+      delete v._c;
+    } else if (payload && payload.kind === "file" && FILES[payload.path]) {
+      var f = FILES[payload.path], fields = payload.fields || {};
+      Object.keys(fields).forEach(function (k) { f[k] = fields[k]; });
+      delete f._c;
+    } else if (payload && payload.kind === "math" && payload.math) {
+      Object.keys(payload.math).forEach(function (lbl) {
+        if (D.math[lbl]) {
+          var mf = payload.math[lbl];
+          Object.keys(mf).forEach(function (k) { D.math[lbl][k] = mf[k]; });
+          delete D.math[lbl]._c;
+        }
+      });
+    }
+    CHUNK_DONE[src] = true;
+    var cbs = CHUNK_WAIT[src] || [];
+    delete CHUNK_WAIT[src];
+    cbs.forEach(function (fn) { fn(); });
+  }
+  window.__LANTERN_CHUNK__ = applyChunk;
+  function loadChunks(srcs, done) {
+    var todo = srcs.filter(function (s, i, a) { return s && !CHUNK_DONE[s] && a.indexOf(s) === i; });
+    if (!todo.length) { done(); return; }
+    var left = todo.length;
+    function one() { if (--left === 0) done(); }
+    todo.forEach(function (src) {
+      if (CHUNK_WAIT[src]) { CHUNK_WAIT[src].push(one); return; }
+      CHUNK_WAIT[src] = [one];
+      var sc = document.createElement("script");
+      sc.src = src;
+      sc.onerror = function () { applyChunk(src, null); };
+      (document.head || document.body).appendChild(sc);
+    });
+  }
+  function pushMathChunks(out, labels) {
+    (labels || []).forEach(function (l) {
+      var m = D.math && D.math[l];
+      if (m && m._c) out.push(m._c);
+    });
+  }
+  function chunkListForLookup(k) {
+    if (!D._chunked || !k) return [];
+    var out = [], a = lkArg(k), kd = lkKind(k);
+    if (kd === "eq") pushMathChunks(out, [a]);
+    else if (kd === "f" && FILES[a] && FILES[a]._c) out.push(FILES[a]._c);
+    else if (kd === "s" && D.symbols[a]) {
+      var sf = D.files[D.symbols[a].f];
+      if (sf && sf._c) out.push(sf._c);
+      pushMathChunks(out, D.symbols[a].m);
+    }
+    return out;
+  }
+  function neededChunks(r) {
+    if (!D._chunked) return [];
+    var out = [], v = null;
+    if (r.t === "top") { v = D.views[SINGLE_ROOT ? "c/" + SINGLE_ROOT : ""] || D.views[""]; }
+    else if (r.t === "layers") { v = D.views.L; }
+    else if (r.t === "layer") { v = D.views["l/" + r.id]; }
+    else if (r.t === "concept") {
+      v = D.views["c/" + r.id];
+      if (D.concepts[r.id]) pushMathChunks(out, D.concepts[r.id].m);
+    } else if (r.t === "folder") { v = D.views["d/" + r.path]; }
+    else if (r.t === "file" || r.t === "code" || r.t === "raw") {
+      var f = FILES[r.path];
+      if (f && f._c) out.push(f._c);
+      if (f) pushMathChunks(out, f.m);
+    } else if (r.t === "symbol") {
+      var s = D.symbols[r.id], sf = s && D.files[s.f];
+      if (sf && sf._c) out.push(sf._c);
+      if (s) pushMathChunks(out, s.m);
+      if (sf) pushMathChunks(out, sf.m);
+    }
+    if (v && v._c) out.push(v._c);
+    return out;
+  }
+
   // ------------------------------------------------------------------ main
   var CODE = null;
   function render() {
     var r = parse(location.hash);
+    if (D._chunked) {
+      var need = neededChunks(r);
+      if (need.length) {
+        loadChunks(need, render);
+        return;
+      }
+    }
     var c = chain(r);
     MODE = modeOf(r);  // an address opened directly selects its own tab and outline
     tipHide();

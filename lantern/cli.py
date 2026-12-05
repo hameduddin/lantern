@@ -1,4 +1,4 @@
-"""Command line: lantern index | prepare | packs | checks | build-db | build | reanchor | stamp | check | fill-regions | serve | info."""
+"""Command line: lantern index | prepare | packs | checks | generate | build-db | build | reanchor | stamp | check | fill-regions | serve | info."""
 
 import argparse
 import os
@@ -56,6 +56,65 @@ def main(argv=None):
     p.add_argument("--questions", help="questions-score: the questions result")
     p.add_argument("--out", help="write the JSON result here instead of standard output")
 
+    p = sub.add_parser("generate", help="deterministically generate knowledge files at a chosen exploration level (0..4)")
+    p.add_argument("package", help="package directory from lantern prepare")
+    p.add_argument("--knowledge", required=True, help="knowledge directory to write (<repo>/docs/lantern)")
+    p.add_argument("--repo", help="repository root (default: recorded in package MANIFEST.json)")
+    p.add_argument("--level", type=int, choices=[0, 1, 2, 3, 4], default=1,
+                   help="exploration depth: 0 baseline (no LLM), 1 map, 2 files, 3 files+symbols, 4 regions (default 1)")
+    p.add_argument("--only", help="scope selector: all, core, stale, top:N%%, top:N, concept:<id>, layer:<id>, or globs")
+    p.add_argument("--backend",
+                   choices=["none", "claude-cli", "agy-cli", "anthropic-api", "openai", "deepseek", "gemini", "gemini-api", "openai-compat", "cmd"],
+                   default="claude-cli", help="stateless LLM backend (default claude-cli)")
+    p.add_argument("--model-high", help="model name for Level 1 architecture queries")
+    p.add_argument("--model-fast", help="model name for Levels 2-4 batch queries and audits")
+    p.add_argument("--backend-cmd", dest="backend_cmd",
+                   help="shell command for --backend cmd (JSON on stdin -> JSON on stdout)")
+    p.add_argument("--base-url", help="base URL for --backend openai-compat (e.g. local Ollama/vLLM)")
+    p.add_argument("--cache", help="cache directory for LLM query responses (default: .lantern-cache/llm next to --knowledge)")
+    p.add_argument("--skip-documented", action="store_true",
+                   help="skip public symbols that already have a doc comment in source (keeps Level 0 extracted note)")
+    p.add_argument("--audit", type=int, default=0, help="after generation, audit up to N notes against source (default 0)")
+    p.add_argument("--workers", type=int, default=1, help="parallel workers for Level 2-4 batch queries (default 1)")
+    p.add_argument("--batch-tokens", type=int, default=None, help="target input tokens per batch query (default 14000)")
+    p.add_argument("--batch-files", type=int, default=None, help="max files per batch query (default 8)")
+    p.add_argument("--map-reduce-threshold", type=int, default=None,
+                   help="use 2-step hierarchical Level 1 when indexed files exceed this count (default 250)")
+    p.add_argument("--small-file-lines", type=int, default=None,
+                   help="files with <= N code lines use full text in descriptors (default 80)")
+    p.add_argument("--doc-symbol-ratio", type=float, default=None,
+                   help="documented symbol fraction to treat a file as well-documented (default 0.5)")
+    p.add_argument("--doc-comment-ratio", type=float, default=None,
+                   help="comment-to-code ratio to treat a file as well-documented (default 0.20)")
+    p.add_argument("--sample-base-lines", type=int, default=None,
+                   help="opaque-file sampling base lines before sqrt scaling (default 30)")
+    p.add_argument("--sample-sqrt-coeff", type=float, default=None,
+                   help="opaque-file sampling sqrt(lines) coefficient (default 3.0)")
+    p.add_argument("--sample-max-lines", type=int, default=None,
+                   help="opaque-file sampling hard line ceiling (default 140)")
+    p.add_argument("--sample-strata", type=int, default=None,
+                   help="opaque-file interior positional bands to sample (default 3)")
+    p.add_argument("--no-descriptors", action="store_true",
+                   help="skip the Level 1 file-descriptor summarizer stage and classify directly from metadata")
+    p.add_argument("--summarizer-backend",
+                   choices=["claude-cli", "agy-cli", "anthropic-api", "openai", "deepseek", "gemini", "gemini-api", "openai-compat", "cmd"],
+                   help="optional separate backend for file descriptors (e.g. agy-cli, deepseek, gemini, openai, openai-compat)")
+    p.add_argument("--summarizer-model", help="model name for the file-descriptor summarizer backend")
+    p.add_argument("--summarizer-base-url", help="base URL for --summarizer-backend openai-compat")
+    p.add_argument("--summarizer-api-key-env", help="env var holding the API key for an OpenAI-compatible summarizer")
+    p.add_argument("--summarizer-cmd", help="shell command for --summarizer-backend cmd")
+    p.add_argument("--doc-verify-lines", type=int, help="code verification lines appended to documented-file packets")
+    p.add_argument("--reduce-max-cards", type=int, help="max cards for flat-leaf reduce (default 80)")
+    p.add_argument("--reduce-batch-cards", type=int, help="max cards per Pass 2 classification batch (default 35)")
+    p.add_argument("--reduce-batch-tokens", type=int, help="token budget per Pass 2 classification batch (default 10000)")
+    p.add_argument("--skeleton-max-tokens", type=int, help="input token budget for Pass 1 global skeleton (default 16000)")
+    p.add_argument("--llm-timeout", type=int, help="per-call LLM timeout in seconds (default 240)")
+    p.add_argument("--llm-max-tokens", type=int, help="max output tokens for API/OpenAI-compat backends (default 8192)")
+    p.add_argument("--llm-context-tokens", type=int, help="auto-scale batch token budgets for small-context local models (e.g. 8192)")
+    p.add_argument("--dry-run", action="store_true", help="print the exact query plan and exit without calling any LLM")
+    p.add_argument("--json", action="store_true", help="with --dry-run, print the query plan as JSON")
+    p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
+
     p = sub.add_parser("serve", help="serve the web page for an index")
     p.add_argument("--db", required=True)
     p.add_argument("--host", default="127.0.0.1")
@@ -71,9 +130,10 @@ def main(argv=None):
     p.add_argument("--commit", help="commit hash prefix to take from the index (default: the latest indexed)")
     p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
 
-    p = sub.add_parser("build", help="write one self-contained HTML file from a knowledge database")
+    p = sub.add_parser("build", help="write one self-contained HTML file (--out) or chunked folder (--dir) from a knowledge database")
     p.add_argument("--db", required=True, help="knowledge database (lantern build-db)")
-    p.add_argument("--out", required=True, help="HTML file to write")
+    p.add_argument("--out", help="single self-contained HTML file to write")
+    p.add_argument("--dir", dest="out_dir", help="output directory for a chunked offline build (index.html + data/*.js)")
     p.add_argument("--cache", help="cache directory for rendered equations (default: .lantern-cache/math next to --out)")
     p.add_argument("--dot", help="Graphviz dot binary (default: dot on PATH, then /opt/homebrew/bin/dot)")
     p.add_argument("--texbin", default="/Library/TeX/texbin", help="directory searched first for latex and dvisvgm")
@@ -172,6 +232,62 @@ def main(argv=None):
         else:
             sys.stdout.write(text)
         return 0 if r.get("pass") else 1
+    if a.cmd == "generate":
+        import json
+        from lantern.generate.driver import run_generation
+        from lantern.generate.llm import LLMError
+
+        if not os.path.isdir(a.package) or not os.path.isfile(os.path.join(a.package, "MANIFEST.json")):
+            sys.exit(f"lantern generate: {a.package!r} is not a lantern prepare package")
+        repo = a.repo
+        if not repo:
+            with open(os.path.join(a.package, "MANIFEST.json"), encoding="utf-8") as f:
+                rm = json.load(f).get("repo") or {}
+                repo = rm.get("path") or rm.get("root")
+        if not repo or not os.path.isdir(repo):
+            sys.exit("lantern generate: could not determine repository root (pass --repo)")
+        gen_overrides = {
+            "batch_tokens": a.batch_tokens,
+            "batch_files": a.batch_files,
+            "map_reduce_threshold": a.map_reduce_threshold,
+            "small_file_lines": a.small_file_lines,
+            "doc_symbol_ratio": a.doc_symbol_ratio,
+            "doc_comment_ratio": a.doc_comment_ratio,
+            "sample_base_lines": a.sample_base_lines,
+            "sample_sqrt_coeff": a.sample_sqrt_coeff,
+            "sample_max_lines": a.sample_max_lines,
+            "sample_strata": a.sample_strata,
+            "use_descriptors": False if a.no_descriptors else None,
+            "summarizer_backend": a.summarizer_backend,
+            "summarizer_model": a.summarizer_model,
+            "summarizer_base_url": a.summarizer_base_url,
+            "summarizer_api_key_env": a.summarizer_api_key_env,
+            "summarizer_cmd": a.summarizer_cmd,
+            "doc_verify_lines": a.doc_verify_lines,
+            "reduce_max_cards": a.reduce_max_cards,
+            "reduce_batch_cards": a.reduce_batch_cards,
+            "reduce_batch_tokens": a.reduce_batch_tokens,
+            "skeleton_max_tokens": a.skeleton_max_tokens,
+            "llm_timeout": a.llm_timeout,
+            "llm_max_tokens": a.llm_max_tokens,
+            "llm_context_tokens": a.llm_context_tokens,
+        }
+        try:
+            res = run_generation(
+                a.package, a.knowledge, repo, level=a.level, only=a.only,
+                backend_name="none" if a.level == 0 else a.backend,
+                model_high=a.model_high, model_fast=a.model_fast,
+                cmd=a.backend_cmd, base_url=a.base_url, cache_dir=a.cache,
+                skip_documented=a.skip_documented, audit_n=a.audit,
+                workers=a.workers, settings_overrides=gen_overrides,
+                dry_run=a.dry_run, config=a.config,
+                log=(lambda _: None) if (a.dry_run and a.json) else (lambda m: print(m, flush=True)),
+            )
+        except (LLMError, ValueError) as e:
+            sys.exit(f"lantern generate: {e}")
+        if a.dry_run and a.json:
+            print(json.dumps(res, indent=2, sort_keys=True))
+        return 0
     if a.cmd == "serve":
         from lantern.server import serve
 
@@ -191,10 +307,12 @@ def main(argv=None):
                  log=lambda m: print(m, flush=True), config=a.config)
         return 0
     if a.cmd == "build":
-        from lantern.build import build
+        from lantern.build import build, build_dir
 
         if not os.path.exists(a.db):
             sys.exit(f"no such database: {a.db}")
+        if bool(a.out) == bool(a.out_dir):
+            sys.exit("lantern build: give exactly one of --out <page.html> or --dir <outdir>")
         from lantern.export import ExportError
 
         if a.snapshot and a.snapshot_worktree:
@@ -202,8 +320,13 @@ def main(argv=None):
         kinds = [k for k, on in (("files", a.snapshot or a.snapshot_worktree), ("history", a.snapshot_git),
                                  ("database", a.embed_db)) if on]
         try:
-            build(a.db, a.out, cache_dir=a.cache, dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True),
-                  exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb, worktree=a.snapshot_worktree, keep_root=a.keep_root)
+            if a.out_dir:
+                build_dir(a.db, a.out_dir, cache_dir=a.cache, dot=a.dot, texbin=a.texbin,
+                          log=lambda m: print(m, flush=True), exports=kinds, repo=a.repo,
+                          max_mb=a.snapshot_max_mb, worktree=a.snapshot_worktree, keep_root=a.keep_root)
+            else:
+                build(a.db, a.out, cache_dir=a.cache, dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True),
+                      exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb, worktree=a.snapshot_worktree, keep_root=a.keep_root)
         except ExportError as e:
             sys.exit(f"lantern build: {e}")
         return 0

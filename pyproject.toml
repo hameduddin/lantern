@@ -13,7 +13,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["lantern", "lantern.backends", "lantern.prepare"]
+packages = ["lantern", "lantern.backends", "lantern.prepare", "lantern.generate"]
 
 [tool.setuptools.package-data]
 lantern = ["schema.sql", "knowledge_schema.sql", "static/*", "viewer/*", "data/*"]

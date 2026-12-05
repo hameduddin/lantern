@@ -2233,6 +2233,120 @@ def _math_count(math):
     return out
 
 
+def split_chunks(data, math_bucket_kb=200):
+    """Split heavy view SVGs, file texts/regions and rendered math SVGs out of page data into
+    on-demand JS chunk payloads: returns (shell_data, {rel_path: payload_dict})."""
+    import copy
+
+    shell = copy.deepcopy(data)
+    shell["_chunked"] = True
+    chunks = {}
+
+    # 1. Views: keep lightweight metadata (key, here, nodes) in shell, move heavy svg/edge/link data to chunk
+    heavy_view_keys = ("svg", "edges", "links", "xnodes", "xedges", "dot_src", "ends", "packs")
+    for vk, v in sorted((shell.get("views") or {}).items()):
+        moved = {}
+        for k in heavy_view_keys:
+            if k in v:
+                moved[k] = v.pop(k)
+        if moved:
+            h = hashlib.sha256(vk.encode("utf-8")).hexdigest()[:12]
+            rel = f"data/v_{h}.js"
+            chunks[rel] = {"kind": "view", "key": vk, "fields": moved}
+            v["_c"] = rel
+
+    # 2. Files: keep stub (path, concept, layer, plain, lines, stale, hash, math) in shell,
+    #    move heavy code/region/statement/occurrence/readability arrays to data/f_<hash>.js
+    heavy_file_keys = ("text", "regions", "bp", "smath", "stmts", "st", "occ", "sm", "fold", "gl")
+    for f in shell.get("files") or []:
+        moved = {}
+        for k in heavy_file_keys:
+            if k in f:
+                moved[k] = f.pop(k)
+        if moved:
+            h = hashlib.sha256(f["path"].encode("utf-8")).hexdigest()[:12]
+            rel = f"data/f_{h}.js"
+            chunks[rel] = {"kind": "file", "path": f["path"], "fields": moved}
+            f["_c"] = rel
+
+    # 3. Math: keep tiny metadata in shell, move rendered SVG images/pieces into ~math_bucket_kb buckets
+    heavy_math_keys = ("img", "whole", "pieces", "lines", "w", "h")
+    bucket_entries = {}
+    bucket_bytes = 0
+    bucket_idx = 0
+    limit = max(32, int(math_bucket_kb)) * 1024
+
+    def flush_math_bucket():
+        nonlocal bucket_entries, bucket_bytes, bucket_idx
+        if not bucket_entries:
+            return
+        rel = f"data/m_{bucket_idx:03d}.js"
+        chunks[rel] = {"kind": "math", "math": bucket_entries}
+        for lbl in bucket_entries:
+            shell["math"][lbl]["_c"] = rel
+        bucket_entries = {}
+        bucket_bytes = 0
+        bucket_idx += 1
+
+    for lbl in sorted(shell.get("math") or {}):
+        m = shell["math"][lbl]
+        moved = {}
+        for k in heavy_math_keys:
+            if k in m:
+                moved[k] = m.pop(k)
+        if not moved:
+            continue
+        est = len(json.dumps(moved, separators=(",", ":"), ensure_ascii=False))
+        if bucket_entries and bucket_bytes + est > limit:
+            flush_math_bucket()
+        bucket_entries[lbl] = moved
+        bucket_bytes += est
+    flush_math_bucket()
+
+    return shell, chunks
+
+
+def _escape_js_json(obj):
+    blob = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    for ch in ("<", ">", chr(0x2028), chr(0x2029)):
+        blob = blob.replace(ch, BS + "u%04x" % ord(ch))
+    return blob
+
+
+def build_dir(db_path, out_dir, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print,
+              exports=(), repo=None, max_mb=50, worktree=False, keep_root=False):
+    """Write a chunked multi-file build (index.html + data/*.js) that works offline over file://."""
+    from lantern.export import make_exports
+
+    os.makedirs(out_dir, exist_ok=True)
+    if cache_dir is None:
+        cache_dir = os.path.join(os.path.dirname(os.path.abspath(out_dir)), ".lantern-cache", "math")
+    skip = [out_dir, cache_dir, os.path.join(os.path.dirname(os.path.abspath(out_dir)), ".lantern-cache")]
+    xs = make_exports(db_path, exports, repo=repo, max_mb=max_mb, worktree=worktree, skip=skip, log=log)
+    data = page_data(db_path, cache_dir=cache_dir, dot=dot, texbin=texbin, render_math=render_math, log=log,
+                     keep_root=keep_root)
+    shell, chunks = split_chunks(data)
+    data_dir = os.path.join(out_dir, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    chunk_bytes = 0
+    for rel, payload in sorted(chunks.items()):
+        p = os.path.join(out_dir, rel)
+        js = f"window.__LANTERN_CHUNK__({json.dumps(rel)},{_escape_js_json(payload)});\n"
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(js)
+        chunk_bytes += len(js.encode("utf-8"))
+    page = render_page(shell, xs)
+    index_html = os.path.join(out_dir, "index.html")
+    with open(index_html, "w", encoding="utf-8") as f:
+        f.write(page)
+    shell_mb = len(page.encode("utf-8")) / 1e6
+    total_mb = (len(page.encode("utf-8")) + chunk_bytes) / 1e6
+    log(f"wrote {index_html} ({shell_mb:.2f} MB shell + {len(chunks)} chunks = {total_mb:.2f} MB total): "
+        f"{len(data['concepts'])} concepts, {len(data['layers'])} layers, {len(data['files'])} files, "
+        f"{len(data['views'])} views, " + _math_count(data["math"]))
+    return data
+
+
 def build(db_path, out_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print,
           exports=(), repo=None, max_mb=50, worktree=False, keep_root=False):
     """Write the page for a knowledge database to out_path and return the data embedded in it.

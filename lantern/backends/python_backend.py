@@ -65,6 +65,98 @@ class _FileIndexer:
     def key(self, qualname):
         return f"py:{self.path}:{qualname}"
 
+    def _collect_stmts(self, body, out, parent=None, depth=0):
+        """Record statements of a Python function body in source order: [start, end, kind, parent_idx, parts]."""
+        if depth > 12:
+            return
+        for idx_in_body, st in enumerate(body):
+            a = getattr(st, "lineno", None)
+            b = getattr(st, "end_lineno", None) or a
+            if a is None:
+                continue
+            # Skip leading docstring literal statement
+            if parent is None and idx_in_body == 0 and isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str):
+                continue
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # Nested definition gets its own statements entry; keep one concise decl row in outer body
+                out.append([a, b, "decl", parent, {"head": f"{type(st).__name__} {st.name}"}])
+                continue
+            if isinstance(st, (ast.For, ast.AsyncFor)):
+                head = f"for {ast.unparse(st.target)} in {ast.unparse(st.iter)}"[:120]
+                i = len(out)
+                out.append([a, b, "for", parent, {"head": head}])
+                self._collect_stmts(st.body, out, i, depth + 1)
+                if st.orelse:
+                    self._collect_stmts(st.orelse, out, i, depth + 1)
+            elif isinstance(st, ast.While):
+                head = f"while {ast.unparse(st.test)}"[:120]
+                i = len(out)
+                out.append([a, b, "while", parent, {"head": head}])
+                self._collect_stmts(st.body, out, i, depth + 1)
+                if st.orelse:
+                    self._collect_stmts(st.orelse, out, i, depth + 1)
+            elif isinstance(st, ast.If):
+                head = f"if {ast.unparse(st.test)}"[:120]
+                i = len(out)
+                out.append([a, b, "if", parent, {"head": head}])
+                self._collect_stmts(st.body, out, i, depth + 1)
+                if st.orelse:
+                    ea = st.orelse[0].lineno
+                    eb = getattr(st.orelse[-1], "end_lineno", None) or ea
+                    j = len(out)
+                    out.append([ea, eb, "else", i, {"elseif": len(st.orelse) == 1 and isinstance(st.orelse[0], ast.If)}])
+                    self._collect_stmts(st.orelse, out, j, depth + 1)
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                head = ("with " + ", ".join(ast.unparse(it) for it in st.items))[:120]
+                i = len(out)
+                out.append([a, b, "with", parent, {"head": head}])
+                self._collect_stmts(st.body, out, i, depth + 1)
+            elif isinstance(st, ast.Try):
+                i = len(out)
+                out.append([a, b, "try", parent, {}])
+                self._collect_stmts(st.body, out, i, depth + 1)
+                for h in st.handlers:
+                    ha = h.lineno
+                    hb = getattr(h, "end_lineno", None) or ha
+                    ht = ast.unparse(h.type) if h.type else ""
+                    j = len(out)
+                    out.append([ha, hb, "catch", i, {"head": f"except {ht}".strip()[:120]}])
+                    self._collect_stmts(h.body, out, j, depth + 1)
+                if st.orelse:
+                    self._collect_stmts(st.orelse, out, i, depth + 1)
+                if st.finalbody:
+                    self._collect_stmts(st.finalbody, out, i, depth + 1)
+            elif hasattr(ast, "Match") and isinstance(st, ast.Match):
+                i = len(out)
+                out.append([a, b, "switch", parent, {"head": f"match {ast.unparse(st.subject)}"[:120]}])
+                for case in st.cases:
+                    ca = getattr(case.pattern, "lineno", a)
+                    cb = getattr(case.body[-1], "end_lineno", ca) if case.body else ca
+                    j = len(out)
+                    out.append([ca, cb, "case", i, {"head": f"case {ast.unparse(case.pattern)}"[:120]}])
+                    self._collect_stmts(case.body, out, j, depth + 1)
+            elif isinstance(st, ast.Return):
+                val = ast.unparse(st.value)[:120] if st.value else ""
+                out.append([a, b, "return", parent, {"expr": val} if val else {}])
+            elif isinstance(st, ast.Raise):
+                val = ast.unparse(st.exc)[:120] if st.exc else ""
+                out.append([a, b, "throw", parent, {"expr": val} if val else {}])
+            elif isinstance(st, ast.Assert):
+                out.append([a, b, "assert", parent, {"head": ast.unparse(st.test)[:120]}])
+            elif isinstance(st, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                if isinstance(st, ast.Assign):
+                    lhs = ", ".join(ast.unparse(t) for t in st.targets)[:80]
+                else:
+                    lhs = ast.unparse(st.target)[:80]
+                out.append([a, b, "assign", parent, {"lhs": lhs}])
+            elif isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
+                callee = ast.unparse(st.value.func)[:80]
+                out.append([a, b, "call", parent, {"callee": callee}])
+            elif isinstance(st, (ast.Import, ast.ImportFrom)):
+                out.append([a, b, "decl", parent, {"head": ast.unparse(st)[:120]}])
+            else:
+                out.append([a, b, "expr", parent, {}])
+
     # ---- pass 1: definitions
     def collect(self, tree):
         def walk(body, prefix, parent_key, in_class):
@@ -96,6 +188,11 @@ class _FileIndexer:
                         display_name=f"{self.module}.{q}", signature=sig, documentation=ast.get_docstring(node)))
                     self.data.occurrences.add(OccRec(k, self.path, node.lineno, ncol, node.lineno, ncol + len(node.name),
                                                      "definition", parent_key))
+                    if not is_class:
+                        stmts = []
+                        self._collect_stmts(node.body, stmts)
+                        if stmts:
+                            self.data.statements[(self.path, k)] = stmts
                     walk(node.body, q + ".", k, is_class)
                 elif isinstance(node, (ast.If, ast.Try, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
                     # definitions under if/try/with at the same level (if __name__ == ..., try: import ...)

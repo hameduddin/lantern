@@ -3,7 +3,9 @@
 // Usage: node tests/viewer_smoke.js page.html   (prints a JSON summary; exits 1 on an error)
 "use strict";
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
+const pageDir = path.dirname(path.resolve(process.argv[2]));
 const html = fs.readFileSync(process.argv[2], "utf8");
 const dataStart = html.indexOf(">", html.indexOf('id="lantern-data"')) + 1;
 const data = html.slice(dataStart, html.indexOf("</script>", dataStart));
@@ -30,10 +32,25 @@ function el(id) {
   };
 }
 const els = {};
+let vmCtx = null;
 const body = el("body");
+const head = el("head");
+function loadScriptEl(c) {
+  if (c && c.src && vmCtx) {
+    const chunkPath = path.join(pageDir, c.src);
+    if (fs.existsSync(chunkPath)) {
+      vm.runInContext(fs.readFileSync(chunkPath, "utf8"), vmCtx);
+    } else if (typeof c.onerror === "function") {
+      c.onerror();
+    }
+  }
+}
+head.appendChild = (c) => { head._kids.push(c); loadScriptEl(c); };
+body.appendChild = (c) => { body._kids.push(c); loadScriptEl(c); };
 const document = {
   getElementById(id) { if (id === "lantern-data") return { textContent: data }; return els[id] || (els[id] = el(id)); },
-  createElement() { return el("x"); }, addEventListener(n, f) { on(listeners.document, n, f); }, body, title: "", activeElement: null,
+  createElement(tag) { const e = el("x"); e.tagName = String(tag || "DIV").toUpperCase(); return e; },
+  addEventListener(n, f) { on(listeners.document, n, f); }, body, head, title: "", activeElement: null,
 };
 const location = { hash: "" };
 const store = {};
@@ -55,7 +72,8 @@ function flush() {
   }
   timers = [];
 }
-vm.runInNewContext(js, { document, location, window, console, setTimeout, clearTimeout, Date, Math, JSON });
+vmCtx = vm.createContext({ document, location, window, console, setTimeout, clearTimeout, Date, Math, JSON });
+vm.runInContext(js, vmCtx);
 const D = JSON.parse(data);
 function html2(e) { return e.innerHTML + (e._kids || []).map(html2).join(""); }
 function fire(target, n, ev) { (target[n] || []).forEach((f) => f(ev)); }

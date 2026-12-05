@@ -21,6 +21,7 @@ import os
 import re
 import sqlite3
 
+from lantern import comments
 from lantern import knowledge as K
 from lantern.citations import (CIT, body_of, case_of_key, cite_check, cite_owner, cite_positions, index_case_rows,
                                index_resolver, lines_outside, read_cited)
@@ -39,13 +40,27 @@ def _h(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
 
-def code_lines(lines, a, b, path):
+def code_lines(lines, a, b, path, kinds=None):
     """Code lines of lines a..b (1-based) as the region rules count them: blank lines, comment-only lines (such as
-    equation tags), lone closing braces and namespace openers do not count."""
-    return sum(1 for x in lines[a - 1:b]
-               if x.strip() and not comment_only(x, path)
-               and not re.match(r"\s*(inline\s+)?namespace\b.*\{\s*$", x)
-               and not re.match(r"\s*[})\]]+[\s;,)]*$", x))
+    equation tags), lone closing braces and namespace openers do not count.
+
+    Pass precomputed ``kinds = comments.scan(lines, path)`` when calling repeatedly on the same file.
+    """
+    if not lines:
+        return 0
+    a = max(1, int(a))
+    b = min(len(lines), int(b))
+    if b < a:
+        return 0
+    if kinds is None:
+        kinds = comments.scan(lines[:b], path)
+    return sum(
+        1 for i in range(a - 1, b)
+        if lines[i].strip()
+        and (i >= len(kinds) or kinds[i] != "comment")
+        and not re.match(r"\s*(inline\s+)?namespace\b.*\{\s*$", lines[i])
+        and not re.match(r"\s*[})\]]+[\s;,)]*$", lines[i])
+    )
 
 
 FUNCTION_SECTIONS_OVER = 15  # step 11: functions over this many code lines need written sections
