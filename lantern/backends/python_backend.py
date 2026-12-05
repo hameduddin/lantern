@@ -87,14 +87,22 @@ class _FileIndexer:
                 out.append([a, b, "for", parent, {"head": head}])
                 self._collect_stmts(st.body, out, i, depth + 1)
                 if st.orelse:
-                    self._collect_stmts(st.orelse, out, i, depth + 1)
+                    ea = st.orelse[0].lineno
+                    eb = getattr(st.orelse[-1], "end_lineno", None) or ea
+                    j = len(out)
+                    out.append([ea, eb, "else", i, {"elseif": False}])
+                    self._collect_stmts(st.orelse, out, j, depth + 1)
             elif isinstance(st, ast.While):
                 head = f"while {ast.unparse(st.test)}"[:120]
                 i = len(out)
                 out.append([a, b, "while", parent, {"head": head}])
                 self._collect_stmts(st.body, out, i, depth + 1)
                 if st.orelse:
-                    self._collect_stmts(st.orelse, out, i, depth + 1)
+                    ea = st.orelse[0].lineno
+                    eb = getattr(st.orelse[-1], "end_lineno", None) or ea
+                    j = len(out)
+                    out.append([ea, eb, "else", i, {"elseif": False}])
+                    self._collect_stmts(st.orelse, out, j, depth + 1)
             elif isinstance(st, ast.If):
                 head = f"if {ast.unparse(st.test)}"[:120]
                 i = len(out)
@@ -123,9 +131,17 @@ class _FileIndexer:
                     out.append([ha, hb, "catch", i, {"head": f"except {ht}".strip()[:120]}])
                     self._collect_stmts(h.body, out, j, depth + 1)
                 if st.orelse:
-                    self._collect_stmts(st.orelse, out, i, depth + 1)
+                    ea = st.orelse[0].lineno
+                    eb = getattr(st.orelse[-1], "end_lineno", None) or ea
+                    j = len(out)
+                    out.append([ea, eb, "else", i, {"elseif": False}])
+                    self._collect_stmts(st.orelse, out, j, depth + 1)
                 if st.finalbody:
-                    self._collect_stmts(st.finalbody, out, i, depth + 1)
+                    fa = st.finalbody[0].lineno
+                    fb = getattr(st.finalbody[-1], "end_lineno", None) or fa
+                    j = len(out)
+                    out.append([fa, fb, "finally", i, {}])
+                    self._collect_stmts(st.finalbody, out, j, depth + 1)
             elif hasattr(ast, "Match") and isinstance(st, ast.Match):
                 i = len(out)
                 out.append([a, b, "switch", parent, {"head": f"match {ast.unparse(st.subject)}"[:120]}])
@@ -141,6 +157,10 @@ class _FileIndexer:
             elif isinstance(st, ast.Raise):
                 val = ast.unparse(st.exc)[:120] if st.exc else ""
                 out.append([a, b, "throw", parent, {"expr": val} if val else {}])
+            elif isinstance(st, ast.Break):
+                out.append([a, b, "break", parent, {}])
+            elif isinstance(st, ast.Continue):
+                out.append([a, b, "continue", parent, {}])
             elif isinstance(st, ast.Assert):
                 out.append([a, b, "assert", parent, {"head": ast.unparse(st.test)[:120]}])
             elif isinstance(st, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
@@ -148,9 +168,19 @@ class _FileIndexer:
                     lhs = ", ".join(ast.unparse(t) for t in st.targets)[:80]
                 else:
                     lhs = ast.unparse(st.target)[:80]
-                out.append([a, b, "assign", parent, {"lhs": lhs}])
-            elif isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
-                callee = ast.unparse(st.value.func)[:80]
+                rhs = getattr(st, "value", None)
+                if isinstance(rhs, ast.Await):
+                    rhs = rhs.value
+                parts = {"lhs": lhs}
+                if isinstance(rhs, ast.Call):
+                    parts["callee"] = ast.unparse(rhs.func)[:80]
+                out.append([a, b, "assign", parent, parts])
+            elif isinstance(st, ast.Expr) and (
+                isinstance(st.value, ast.Call)
+                or (isinstance(st.value, ast.Await) and isinstance(st.value.value, ast.Call))
+            ):
+                call_node = st.value.value if isinstance(st.value, ast.Await) else st.value
+                callee = ast.unparse(call_node.func)[:80]
                 out.append([a, b, "call", parent, {"callee": callee}])
             elif isinstance(st, (ast.Import, ast.ImportFrom)):
                 out.append([a, b, "decl", parent, {"head": ast.unparse(st)[:120]}])

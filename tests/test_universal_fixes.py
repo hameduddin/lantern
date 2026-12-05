@@ -327,6 +327,154 @@ class TestUniversalFixes(unittest.TestCase):
                              cache_dir=os.path.join(self.tmp, "l4_c2"), log=lambda _: None)
         self.assertEqual(st2["check_errors"], 0, st2.get("check_error_samples"))
 
+    def test_multiline_tex_macros_inline_mask_and_binary_split(self):
+        math_dir = os.path.join(self.tmp, "ml_math")
+        os.makedirs(math_dir)
+        with open(os.path.join(math_dir, "main.tex"), "w", encoding="utf-8") as f:
+            f.write(
+                "\\documentclass{article}\n"
+                "\\usepackage{amsmath, mathtools}\n"
+                "\\newcommand{\\tensorsym}[1]{%\n"
+                "  \\bm{#1}%\n"
+                "}\n"
+                "\\DeclarePairedDelimiter{\\norm}{\\lVert}{\\rVert}\n"
+                "\\newcommand{\\SIGMA}{\\Sigma}\n"
+                "\\newcommand{\\badref}[1]{\\ref{#1}}\n"
+                "\\begin{document}\n"
+                "\\begin{equation}\\label{e:1}\\tensorsym{A} = \\norm{x}\\end{equation}\n"
+                "\\end{document}\n"
+            )
+        macros = B.read_tex_macros(math_dir)
+        self.assertIn("\\tensorsym", macros)
+        self.assertIn("\\DeclarePairedDelimiter{\\norm}{\\lVert}{\\rVert}", macros)
+        self.assertIn("\\SIGMA", macros)
+        self.assertNotIn("\\badref", macros)
+        self.assertIn("\\providecommand{\\code}[1]{\\text{\\ttfamily #1}}", macros)
+
+        # Comment stripping must preserve \% and strip \\%
+        self.assertEqual(B._strip_comments(r"50\% ok \\% trailing comment"), r"50\% ok \\")
+
+        # INLINE_MASK skips backtick code and [[...]] links
+        masked = B.INLINE_MASK.sub(" ", "Use `$x$` and [[a$b]] and $y + 1$ here.")
+        self.assertEqual(B.INLINE_MATH.findall(masked), ["y + 1"])
+
+        # Binary split isolates 1 failing equation in O(log N) calls instead of N serial calls
+        mr = B.MathRenderer("", None, None, lambda _: None)
+        calls = []
+
+        def fake_run(bodies, wd):
+            calls.append(len(bodies))
+            if any(b == "BAD" for _, b in bodies):
+                return [None] * len(bodies)
+            return [f"<svg>{b}</svg>" for _, b in bodies]
+
+        mr._run = fake_run
+        items = [("$", f"ok{i}") for i in range(15)] + [("$", "BAD")]
+        res = mr._render_split(items, None)
+        self.assertEqual(sum(1 for x in res if x is not None), 15)
+        self.assertIsNone(res[-1])
+        self.assertLess(len(calls), 12)  # far fewer than 16 serial calls
+
+    def test_unified_statements_python_ts_and_entry_flows(self):
+        # 1. Python statements: break, continue, try/except/else/finally, await, assign callee
+        py_repo = os.path.join(self.tmp, "py_cfg_repo")
+        os.makedirs(os.path.join(py_repo, "src"))
+        with open(os.path.join(py_repo, "lantern.toml"), "w", encoding="utf-8") as f:
+            f.write('[project]\nname = "pycfg"\n[index]\nlanguages = ["python"]\n')
+        with open(os.path.join(py_repo, "src", "flow.py"), "w", encoding="utf-8") as f:
+            f.write(
+                "def helper(x):\n"
+                "    return x + 1\n\n"
+                "async def run(items):\n"
+                "    for it in items:\n"
+                "        if it < 0:\n"
+                "            continue\n"
+                "        if it == 99:\n"
+                "            break\n"
+                "        try:\n"
+                "            val = helper(it)\n"
+                "            await fetch(val)\n"
+                "        except ValueError:\n"
+                "            return -1\n"
+                "        else:\n"
+                "            helper(val)\n"
+                "        finally:\n"
+                "            cleanup()\n"
+                "    else:\n"
+                "        return 0\n"
+                "    return 1\n"
+            )
+        idx = os.path.join(self.tmp, "py_idx.sqlite")
+        pkg = os.path.join(self.tmp, "py_pkg")
+        kdir = os.path.join(self.tmp, "py_know")
+        db_out = os.path.join(self.tmp, "py.lantern.sqlite")
+        run_index(py_repo, db_path=idx, log=lambda _: None)
+        con = sqlite3.connect(idx)
+        try:
+            rows = list(con.execute(
+                "SELECT st.kind, st.parts FROM statements st JOIN symbols s ON s.id = st.symbol_id WHERE s.name = 'run' ORDER BY st.idx"
+            ))
+        finally:
+            con.close()
+        kinds = [r[0] for r in rows]
+        for expected in ("for", "if", "continue", "break", "try", "catch", "else", "finally", "assign", "call", "return"):
+            self.assertIn(expected, kinds)
+        assign_parts = [json.loads(r[1]) for r in rows if r[0] == "assign"]
+        self.assertTrue(any(p.get("callee") == "helper" for p in assign_parts))
+
+        # Check build.py entry_flows includes `run`
+        prepare(py_repo, pkg, index=idx, log=lambda _: None)
+        run_generation(pkg, kdir, py_repo, level=0, backend=MockGenerateBackend(), log=lambda _: None)
+        kdb.build_db(idx, kdir, db_out, log=lambda _: None)
+        data = B.page_data(db_out, render_math=False, log=lambda _: None)
+        self.assertTrue(data["entry_flows"])
+        ef_names = [data["symbols"][sid]["q"].split(".")[-1] for sid in data["entry_flows"]]
+        self.assertIn("run", ef_names)
+
+        # 2. TS/JS statements: if/else if/else, unbraced if, do-while, switch/case/default, try/catch/finally, decl/assign/call
+        ts_repo = os.path.join(self.tmp, "ts_cfg_repo")
+        os.makedirs(os.path.join(ts_repo, "src"))
+        with open(os.path.join(ts_repo, "lantern.toml"), "w", encoding="utf-8") as f:
+            f.write('[project]\nname = "tscfg"\n[index]\nlanguages = ["typescript"]\n')
+        with open(os.path.join(ts_repo, "src", "engine.ts"), "w", encoding="utf-8") as f:
+            f.write(
+                "export function run(mode: number): number {\n"
+                "  if (mode < 0) return -1;\n"
+                "  const base = initBase(mode);\n"
+                "  let total = base;\n"
+                "  if (mode === 1) {\n"
+                "    total += stepOne(base);\n"
+                "  } else if (mode === 2) {\n"
+                "    do {\n"
+                "      total = stepTwo(total);\n"
+                "    } while (total < 10);\n"
+                "  } else {\n"
+                "    switch (mode) {\n"
+                "      case 3:\n"
+                "        runThree();\n"
+                "        break;\n"
+                "      default:\n"
+                "        try { fallback(); } catch (e) { throw e; } finally { done(); }\n"
+                "    }\n"
+                "  }\n"
+                "  return total;\n"
+                "}\n"
+            )
+        ts_idx = os.path.join(self.tmp, "ts_idx.sqlite")
+        run_index(ts_repo, db_path=ts_idx, log=lambda _: None)
+        con = sqlite3.connect(ts_idx)
+        try:
+            trows = list(con.execute(
+                "SELECT st.kind, st.parts FROM statements st JOIN symbols s ON s.id = st.symbol_id WHERE s.name = 'run' ORDER BY st.idx"
+            ))
+        finally:
+            con.close()
+        tkinds = [r[0] for r in trows]
+        for expected in ("if", "else", "decl", "assign", "do", "switch", "case", "call", "break", "try", "catch", "finally", "throw", "return"):
+            self.assertIn(expected, tkinds, f"missing {expected} in {tkinds}")
+        if_heads = [json.loads(r[1]).get("head", "") for r in trows if r[0] == "if"]
+        self.assertTrue(any("mode < 0" in h for h in if_heads), if_heads)
+
 
 if __name__ == "__main__":
     unittest.main()

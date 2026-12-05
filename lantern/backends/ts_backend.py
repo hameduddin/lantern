@@ -357,55 +357,326 @@ def _sig_slice(lines, start_line, end_line):
     return raw[:180]
 
 
+def _tok_snippet(tokens, a, b, cap=120):
+    """Join tokens[a:b] into a readable single-line snippet."""
+    parts = []
+    for k in range(a, min(b, len(tokens))):
+        parts.append(tokens[k][1])
+    s = " ".join(parts)
+    s = re.sub(r"\s+([.,;:)\]}])", r"\1", s)
+    s = re.sub(r"([(\[{])\s+", r"\1", s)
+    s = re.sub(r"\s*\.\s*", ".", s)
+    return s.strip()[:cap]
+
+
+def _scan_simple_stmt_end(tokens, start, limit):
+    """Find the end index (exclusive) of a simple JS/TS statement (up to ';' or ASI newline boundary)."""
+    j = start
+    pdep = bdep = 0
+    while j < limit:
+        tk, tv, ln, _, _, _ = tokens[j]
+        if j > start and pdep == 0 and bdep == 0 and ln > tokens[j - 1][4]:
+            prev_tk, prev_tv = tokens[j - 1][0], tokens[j - 1][1]
+            # ASI boundary when previous token can end a statement and next token starts a new one
+            if prev_tv not in ("(", "[", "{", ",", ".", "?", ":", "+", "-", "*", "/", "=", "=>", "&&", "||", "??", "return", "throw", "await", "as", "satisfies"):
+                if (tk == "id" and tv not in ("as", "satisfies")) or tv in ("{", "}"):
+                    return j
+        if tk == "punc":
+            if tv in ("(", "["):
+                pdep += 1
+            elif tv in (")", "]"):
+                pdep = max(0, pdep - 1)
+            elif tv == "{":
+                bdep += 1
+            elif tv == "}":
+                if bdep == 0:
+                    return j
+                bdep -= 1
+            elif tv == ";" and pdep == 0 and bdep == 0:
+                return j + 1
+        j += 1
+    return j
+
+
+def _extract_call_name(tokens, a, b):
+    """Return the first top-level call target name in tokens[a:b] (skipping leading await)."""
+    k = a
+    if k < b and tokens[k][0] == "id" and tokens[k][1] in ("function", "async", "class"):
+        return ""
+    if k < b and tokens[k][0] == "id" and tokens[k][1] == "await":
+        k += 1
+    while k < b:
+        if tokens[k][0] == "punc" and tokens[k][1] == "(" and k > a:
+            # Walk back over dotted identifier chain (a.b.c)
+            end = k
+            st = end - 1
+            while st >= a:
+                if tokens[st][0] == "id":
+                    st -= 1
+                    if st >= a and tokens[st][0] == "punc" and tokens[st][1] == ".":
+                        st -= 1
+                        continue
+                    return _tok_snippet(tokens, st + 1, end, 80)
+                break
+        if tokens[k][0] == "punc" and tokens[k][1] in ("{", ";"):
+            break
+        k += 1
+    return ""
+
+
 def _collect_block_stmts(tokens, start_i, end_i):
-    """Extract control-flow statement ranges inside a brace-delimited function body."""
+    """Extract structured control-flow and straight-line statements inside a brace-delimited function body."""
     out = []
+
+    def parse_one(i, b, parent, depth, last_if_idx=None, last_try_idx=None):
+        """Parse one statement starting at tokens[i]; return (next_i, new_last_if, new_last_try)."""
+        if i >= b or depth > 10:
+            return i + 1, None, None
+        tk, tv, ln, _, _, _ = tokens[i]
+        if tk == "punc" and tv == ";":
+            return i + 1, last_if_idx, last_try_idx
+
+        # Simple jump statements
+        if tk == "id" and tv in ("return", "throw", "break", "continue"):
+            end = _scan_simple_stmt_end(tokens, i, b)
+            el = tokens[min(end - 1, b - 1)][4]
+            parts = {}
+            if tv in ("return", "throw"):
+                expr = _tok_snippet(tokens, i + 1, end - (1 if end > i and tokens[end - 1][1] == ";" else 0), 120)
+                if expr:
+                    parts["expr"] = expr
+            out.append([ln, el, tv, parent, parts])
+            return end, None, None
+
+        # if / else if / else
+        if tk == "id" and tv == "if":
+            j = i + 1
+            head_end = j
+            if j < b and tokens[j][0] == "punc" and tokens[j][1] == "(":
+                c = _matching_close(tokens, j, "(", ")")
+                if c > 0 and c < b:
+                    head_end = c + 1
+                    j = c + 1
+            head = _tok_snippet(tokens, i, head_end, 120)
+            idx = len(out)
+            out.append([ln, ln, "if", parent, {"head": head}])
+            if j < b and tokens[j][0] == "punc" and tokens[j][1] == "{":
+                c = _matching_close(tokens, j, "{", "}")
+                if c > 0 and c <= b:
+                    out[idx][1] = tokens[c][4]
+                    walk(j + 1, c, idx, depth + 1)
+                    nxt = c + 1
+                else:
+                    nxt = j + 1
+            else:
+                nxt, _, _ = parse_one(j, b, idx, depth + 1)
+                if len(out) > idx + 1:
+                    out[idx][1] = max(out[idx][1], out[-1][1])
+            # Attach immediately following else / else if to this if node
+            while nxt < b and tokens[nxt][0] == "id" and tokens[nxt][1] == "else":
+                eln = tokens[nxt][2]
+                ej = nxt + 1
+                is_elseif = ej < b and tokens[ej][0] == "id" and tokens[ej][1] == "if"
+                eidx = len(out)
+                out.append([eln, eln, "else", idx, {"elseif": is_elseif}])
+                if ej < b and tokens[ej][0] == "punc" and tokens[ej][1] == "{":
+                    ec = _matching_close(tokens, ej, "{", "}")
+                    if ec > 0 and ec <= b:
+                        out[eidx][1] = tokens[ec][4]
+                        walk(ej + 1, ec, eidx, depth + 1)
+                        nxt = ec + 1
+                    else:
+                        nxt = ej + 1
+                else:
+                    nxt, _, _ = parse_one(ej, b, eidx, depth + 1)
+                    if len(out) > eidx + 1:
+                        out[eidx][1] = max(out[eidx][1], out[-1][1])
+                out[idx][1] = max(out[idx][1], out[eidx][1])
+                break
+            return nxt, idx, None
+
+        # for / while
+        if tk == "id" and tv in ("for", "while"):
+            j = i + 1
+            if tv == "for" and j < b and tokens[j][0] == "id" and tokens[j][1] == "await":
+                j += 1
+            head_end = j
+            if j < b and tokens[j][0] == "punc" and tokens[j][1] == "(":
+                c = _matching_close(tokens, j, "(", ")")
+                if c > 0 and c < b:
+                    head_end = c + 1
+                    j = c + 1
+            head = _tok_snippet(tokens, i, head_end, 120)
+            idx = len(out)
+            out.append([ln, ln, tv, parent, {"head": head}])
+            if j < b and tokens[j][0] == "punc" and tokens[j][1] == "{":
+                c = _matching_close(tokens, j, "{", "}")
+                if c > 0 and c <= b:
+                    out[idx][1] = tokens[c][4]
+                    walk(j + 1, c, idx, depth + 1)
+                    return c + 1, None, None
+            nxt, _, _ = parse_one(j, b, idx, depth + 1)
+            if len(out) > idx + 1:
+                out[idx][1] = max(out[idx][1], out[-1][1])
+            return nxt, None, None
+
+        # do { ... } while (...)
+        if tk == "id" and tv == "do":
+            j = i + 1
+            idx = len(out)
+            out.append([ln, ln, "do", parent, {"head": "do"}])
+            if j < b and tokens[j][0] == "punc" and tokens[j][1] == "{":
+                c = _matching_close(tokens, j, "{", "}")
+                if c > 0 and c <= b:
+                    walk(j + 1, c, idx, depth + 1)
+                    nxt = c + 1
+                else:
+                    nxt = j + 1
+            else:
+                nxt, _, _ = parse_one(j, b, idx, depth + 1)
+            if nxt < b and tokens[nxt][0] == "id" and tokens[nxt][1] == "while":
+                wj = nxt + 1
+                if wj < b and tokens[wj][0] == "punc" and tokens[wj][1] == "(":
+                    wc = _matching_close(tokens, wj, "(", ")")
+                    if wc > 0 and wc < b:
+                        out[idx][4]["head"] = _tok_snippet(tokens, nxt, wc + 1, 120)
+                        out[idx][1] = tokens[wc][4]
+                        nxt = wc + 1
+                        if nxt < b and tokens[nxt][1] == ";":
+                            nxt += 1
+            return nxt, None, None
+
+        # switch (...) { case ...: default: }
+        if tk == "id" and tv == "switch":
+            j = i + 1
+            head_end = j
+            if j < b and tokens[j][0] == "punc" and tokens[j][1] == "(":
+                c = _matching_close(tokens, j, "(", ")")
+                if c > 0 and c < b:
+                    head_end = c + 1
+                    j = c + 1
+            if j < b and tokens[j][0] == "punc" and tokens[j][1] == "{":
+                c = _matching_close(tokens, j, "{", "}")
+                if c > 0 and c <= b:
+                    idx = len(out)
+                    out.append([ln, tokens[c][4], "switch", parent, {"head": _tok_snippet(tokens, i, head_end, 120)}])
+                    k = j + 1
+                    cur_case = None
+                    while k < c:
+                        if tokens[k][0] == "id" and tokens[k][1] in ("case", "default"):
+                            col = k + 1
+                            while col < c and not (tokens[col][0] == "punc" and tokens[col][1] == ":"):
+                                col += 1
+                            cidx = len(out)
+                            out.append([tokens[k][2], tokens[min(col, c - 1)][4], "case", idx,
+                                        {"head": _tok_snippet(tokens, k, min(col + 1, c), 120)}])
+                            cur_case = cidx
+                            k = col + 1
+                            continue
+                        target = cur_case if cur_case is not None else idx
+                        before = len(out)
+                        k, _, _ = parse_one(k, c, target, depth + 1)
+                        if cur_case is not None and len(out) > before:
+                            out[cur_case][1] = max(out[cur_case][1], out[-1][1])
+                    return c + 1, None, None
+
+        # try / catch / finally
+        if tk == "id" and tv == "try":
+            j = i + 1
+            if j < b and tokens[j][0] == "punc" and tokens[j][1] == "{":
+                c = _matching_close(tokens, j, "{", "}")
+                if c > 0 and c <= b:
+                    idx = len(out)
+                    out.append([ln, tokens[c][4], "try", parent, {}])
+                    walk(j + 1, c, idx, depth + 1)
+                    nxt = c + 1
+                    while nxt < b and tokens[nxt][0] == "id" and tokens[nxt][1] in ("catch", "finally"):
+                        ck = tokens[nxt][1]
+                        cln = tokens[nxt][2]
+                        cj = nxt + 1
+                        chead_end = cj
+                        if ck == "catch" and cj < b and tokens[cj][0] == "punc" and tokens[cj][1] == "(":
+                            cc = _matching_close(tokens, cj, "(", ")")
+                            if cc > 0 and cc < b:
+                                chead_end = cc + 1
+                                cj = cc + 1
+                        if cj < b and tokens[cj][0] == "punc" and tokens[cj][1] == "{":
+                            cb = _matching_close(tokens, cj, "{", "}")
+                            if cb > 0 and cb <= b:
+                                cidx = len(out)
+                                cparts = {"head": _tok_snippet(tokens, nxt, chead_end, 120)} if ck == "catch" else {}
+                                out.append([cln, tokens[cb][4], ck, idx, cparts])
+                                walk(cj + 1, cb, cidx, depth + 1)
+                                out[idx][1] = max(out[idx][1], tokens[cb][4])
+                                nxt = cb + 1
+                                continue
+                        break
+                    return nxt, None, idx
+
+        # Bare nested block
+        if tk == "punc" and tv == "{":
+            c = _matching_close(tokens, i, "{", "}")
+            if c > 0 and c <= b:
+                walk(i + 1, c, parent, depth + 1)
+                return c + 1, None, None
+            return i + 1, None, None
+
+        # Straight-line statement: decl / assign / call / expr
+        end = _scan_simple_stmt_end(tokens, i, b)
+        if end <= i:
+            return i + 1, None, None
+        el = tokens[min(end - 1, b - 1)][4]
+        stop = end - (1 if tokens[end - 1][1] == ";" else 0)
+        if tk == "id" and tv in ("const", "let", "var"):
+            lhs = tokens[i + 1][1] if i + 1 < stop and tokens[i + 1][0] == "id" else ""
+            parts = {"head": _tok_snippet(tokens, i, stop, 120)}
+            callee = _extract_call_name(tokens, i + 1, stop)
+            if lhs:
+                parts["lhs"] = lhs
+            if callee:
+                parts["callee"] = callee
+            out.append([ln, el, "decl", parent, parts])
+        else:
+            # Check for top-level assignment operator (=, +=, -=, etc.)
+            eq_pos = -1
+            pdep = bdep = 0
+            for k in range(i, stop):
+                kv = tokens[k][1]
+                if tokens[k][0] == "punc":
+                    if kv in ("(", "["):
+                        pdep += 1
+                    elif kv in (")", "]"):
+                        pdep = max(0, pdep - 1)
+                    elif kv == "{":
+                        bdep += 1
+                    elif kv == "}":
+                        bdep = max(0, bdep - 1)
+                    elif pdep == 0 and bdep == 0 and kv in ("=", "+=", "-=", "*=", "/=", "??=", "&&=", "||="):
+                        eq_pos = k
+                        break
+            if eq_pos > i:
+                parts = {"lhs": _tok_snippet(tokens, i, eq_pos, 80)}
+                callee = _extract_call_name(tokens, eq_pos + 1, stop)
+                if callee:
+                    parts["callee"] = callee
+                out.append([ln, el, "assign", parent, parts])
+            else:
+                callee = _extract_call_name(tokens, i, stop)
+                if callee:
+                    out.append([ln, el, "call", parent, {"callee": callee}])
+                else:
+                    txt = _tok_snippet(tokens, i, stop, 120)
+                    if txt:
+                        out.append([ln, el, "expr", parent, {"text": txt}])
+        return end, None, None
 
     def walk(a, b, parent, depth):
         if depth > 10:
             return
         i = a
+        last_if = last_try = None
         while i < b:
-            tk, tv, ln, _, _, _ = tokens[i]
-            if tk == "id" and tv in ("if", "for", "while", "switch", "try", "catch", "return", "throw"):
-                if tv in ("return", "throw"):
-                    j = i + 1
-                    pdep = bdep = 0
-                    while j < b:
-                        if tokens[j][0] == "punc":
-                            pv = tokens[j][1]
-                            if pv in ("(", "["):
-                                pdep += 1
-                            elif pv in (")", "]"):
-                                pdep = max(0, pdep - 1)
-                            elif pv == "{":
-                                bdep += 1
-                            elif pv == "}":
-                                if bdep == 0:
-                                    break
-                                bdep -= 1
-                            elif pv == ";" and pdep == 0 and bdep == 0:
-                                break
-                        j += 1
-                    el = tokens[min(j, b - 1)][4]
-                    out.append([ln, el, tv, parent, {}])
-                    i = j + 1
-                    continue
-                # Block-bearing statement
-                j = i + 1
-                if j < b and tokens[j][0] == "punc" and tokens[j][1] == "(":
-                    c = _matching_close(tokens, j, "(", ")")
-                    if c > 0:
-                        j = c + 1
-                if j < b and tokens[j][0] == "punc" and tokens[j][1] == "{":
-                    c = _matching_close(tokens, j, "{", "}")
-                    if c > 0 and c <= b:
-                        idx = len(out)
-                        out.append([ln, tokens[c][4], tv, parent, {"head": tv}])
-                        walk(j + 1, c, idx, depth + 1)
-                        i = c + 1
-                        continue
-            i += 1
+            i, last_if, last_try = parse_one(i, b, parent, depth, last_if, last_try)
 
     walk(start_i + 1, end_i, None, 0)
     return out

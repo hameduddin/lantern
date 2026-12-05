@@ -432,6 +432,33 @@ html.dark .codescroll::-webkit-scrollbar-thumb { border-color: var(--surface); }
    last line it annotates, or before the first line when it covers more than 30 lines; rows, notes
    and headings do not split across pages */
 table.code tr.pnote { display: none; }
+/* client-side structured control-flow diagram */
+.flowbox { margin: 0 0 var(--sp3); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+.flowbar { display: flex; align-items: center; gap: var(--sp3); padding: 6px 12px; background: var(--surface-2); border-bottom: 1px solid transparent; flex-wrap: wrap; }
+.flowbox.open .flowbar { border-bottom-color: var(--line); }
+.flowtog, .flowexp { font: var(--fs-meta) var(--font); padding: 3px 10px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface); color: var(--accent); cursor: pointer; font-weight: 600; }
+.flowtog:hover, .flowexp:hover { border-color: var(--accent); background: var(--accent-bg); }
+.flowopt { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; color: var(--text-2); cursor: pointer; }
+.flowscroll { max-height: min(460px, 42vh); overflow: auto; padding: 10px; text-align: center; background: var(--surface); }
+.flowsvg { max-width: 100%; height: auto; color: var(--text-3); }
+.cfg-edge { fill: none; stroke: currentColor; stroke-width: 1.4; }
+.cfg-edge.cfg-yes { stroke: var(--h4b); }
+.cfg-edge.cfg-no { stroke: var(--h5b); }
+.cfg-edge.cfg-back { stroke: var(--h3b); stroke-dasharray: 4 3; }
+.cfg-lbl { font: 600 10px var(--font); fill: var(--text-3); text-anchor: middle; }
+.cfg-node { cursor: pointer; }
+.cfg-node rect, .cfg-node polygon { stroke-width: 1.4; transition: filter .12s; }
+.cfg-node:hover rect, .cfg-node:hover polygon { filter: brightness(.95); stroke-width: 2; }
+.cfg-stage rect { fill: var(--h0f); stroke: var(--h0b); }
+.cfg-dec polygon { fill: var(--h2f); stroke: var(--h2b); }
+.cfg-loop polygon { fill: var(--h3f); stroke: var(--h3b); }
+.cfg-exit rect { fill: var(--h5f); stroke: var(--h5b); }
+.cfg-term rect { fill: var(--h1f); stroke: var(--h1b); }
+.cfg-fold rect { fill: var(--surface-2); stroke: var(--line); stroke-dasharray: 4 3; }
+.cfg-t { font: 600 11.5px var(--font); fill: var(--text); text-anchor: middle; }
+.cfg-s { font: 10px var(--mono); fill: var(--text-3); text-anchor: middle; }
+tr.cfg-hl td { background: var(--accent-bg) !important; }
+
 @media print {
   html, body { height: auto; background: #fff; }
   body { display: block; font-size: 11pt; }

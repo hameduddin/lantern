@@ -172,7 +172,8 @@ class Content:
 
 
 def _strip_comments(tex):
-    return re.sub(r"(?<!\\)%[^\n]*", "", tex)
+    # Preserve escaped \% (odd backslashes), strip comments after even backslashes (e.g. \\% or %)
+    return re.sub(r"(?<!\\)((?:\\\\)*)%[^\n]*", r"\1", tex)
 
 
 def read_aux(path):
@@ -233,60 +234,204 @@ def _valid_label(lab):
     return bool(lab) and "#" not in lab
 
 
-def read_tex_macros(math_dir, macros_file="macros.tex"):
-    """Read custom LaTeX macros from macros_file (root or nested), else extract math-safe preamble macros."""
+SAFE_MATH_PACKAGES = (
+    "mathtools", "mathrsfs", "stmaryrd", "braket", "esint",
+    "upgreek", "dsfont", "nicefrac", "cancel", "siunitx",
+)
+_BUILTIN_MATH_PACKAGES = {"amsmath", "amssymb", "bm", "booktabs", "array", "geometry", "fontenc", "preview"}
+_UNSAFE_MACRO_CS = re.compile(
+    r"\\(?:section|subsection|subsubsection|paragraph|chapter|label|ref|eqref|cref|Cref|autoref|pageref|"
+    r"hyperref|href|url|nolinkurl|cite|citep|citet|color|textcolor|definecolor|colorbox|"
+    r"includegraphics|tikz|usetikzlibrary|pgfplotsset|sisetup)\b(?![A-Za-z@])"
+)
+_MACRO_HEAD_RE = re.compile(
+    r"\\(?P<cmd>(?:provide)?newcommand\*?|DeclareMathOperator\*?|DeclarePairedDelimiterX?|NewDocumentCommand)\s*"
+)
+
+
+def _kpse_has(pkg, texbin="/Library/TeX/texbin"):
+    """True if LaTeX package <pkg>.sty is installed (probed via kpsewhich)."""
+    env = dict(os.environ)
+    if texbin and os.path.isdir(texbin):
+        env["PATH"] = texbin + os.pathsep + env.get("PATH", "")
+    kpse = (shutil.which("kpsewhich", path=texbin) if texbin else None) or shutil.which("kpsewhich")
+    if not kpse:
+        return False
+    try:
+        r = subprocess.run([kpse, f"{pkg}.sty"], env=env, capture_output=True, text=True, timeout=10)
+        return r.returncode == 0 and bool((r.stdout or "").strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _read_balanced(text, pos, open_ch="{", close_ch="}"):
+    """Read one balanced delimited group starting at pos; return (group_text, end_pos) or (None, pos)."""
+    n = len(text)
+    while pos < n and text[pos] in " \t\r\n":
+        pos += 1
+    if pos >= n or text[pos] != open_ch:
+        return None, pos
+    depth = 0
+    i = pos
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[pos:i + 1], i + 1
+        i += 1
+    return None, pos
+
+
+def _parse_preamble_macros(pre, seen_names):
+    """Extract multi-line balanced-brace math-safe macro declarations from a comment-stripped preamble."""
+    out = []
+    n = len(pre)
+    pos = 0
+    while pos < n:
+        m = _MACRO_HEAD_RE.search(pre, pos)
+        if not m:
+            break
+        start = m.start()
+        cmd = m.group("cmd")
+        cur = m.end()
+        # Control sequence name: either {\foo} or \foo
+        if cur < n and pre[cur] == "{":
+            grp, cur2 = _read_balanced(pre, cur, "{", "}")
+            if not grp:
+                pos = m.end()
+                continue
+            cs_m = re.match(r"^\{\s*(\\[A-Za-z@]+)\s*\}$", grp)
+            if not cs_m:
+                pos = cur2
+                continue
+            cs_name = cs_m.group(1)
+            cur = cur2
+        else:
+            cs_m = re.match(r"(\\[A-Za-z@]+)", pre[cur:])
+            if not cs_m:
+                pos = m.end()
+                continue
+            cs_name = cs_m.group(1)
+            cur += cs_m.end()
+
+        # Optional [n] and [default] brackets (e.g. \newcommand{\foo}[2][opt]{...}, \DeclarePairedDelimiterX{\f}[1]...)
+        while cur < n:
+            ws = cur
+            while ws < n and pre[ws] in " \t\r\n":
+                ws += 1
+            if ws < n and pre[ws] == "[":
+                opt, cur2 = _read_balanced(pre, ws, "[", "]")
+                if not opt:
+                    break
+                cur = cur2
+            else:
+                break
+
+        # Required brace group count by macro command
+        if cmd in ("DeclarePairedDelimiter", "DeclarePairedDelimiterX"):
+            need_groups = 3 if cmd == "DeclarePairedDelimiterX" else 2
+        elif cmd == "NewDocumentCommand":
+            need_groups = 2
+        else:
+            need_groups = 1
+
+        ok = True
+        for _ in range(need_groups):
+            grp, cur2 = _read_balanced(pre, cur, "{", "}")
+            if not grp:
+                ok = False
+                break
+            cur = cur2
+        if not ok:
+            pos = m.end()
+            continue
+
+        stmt = pre[start:cur].strip()
+        pos = cur
+        if cs_name in seen_names or _UNSAFE_MACRO_CS.search(stmt):
+            continue
+        seen_names.add(cs_name)
+        out.append(stmt)
+    return out
+
+
+def read_tex_macros(math_dir, macros_file="macros.tex", texbin="/Library/TeX/texbin"):
+    """Read custom LaTeX macros (from macros_file or multi-line preamble extraction) plus safe installed
+    math packages and the configured code_macro fallback."""
     if not math_dir or not os.path.isdir(math_dir):
         return ""
-    direct = os.path.join(math_dir, macros_file)
-    if os.path.isfile(direct):
-        with open(direct, encoding="utf-8", errors="replace") as f:
-            return f.read()
-    for root, dirs, files in os.walk(math_dir):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
-        if macros_file in files:
-            with open(os.path.join(root, macros_file), encoding="utf-8", errors="replace") as f:
-                return f.read()
-    # Fallback: collect single-line math-safe macro declarations from .tex preambles (or preamble/defs files)
-    macro_re = re.compile(
-        r"^[ \t]*(\\(?:(?:provide)?newcommand\*?|DeclareMathOperator\*?)\s*\{?(\\[A-Za-z@]+)\}?.*)$"
-    )
-    unsafe = (
-        "\\section", "\\subsection", "\\label", "\\ref", "\\cref", "\\autoref", "\\pageref",
-        "\\hyperref", "\\href", "\\url", "\\cite", "\\color", "\\textcolor",
-        "\\includegraphics", "\\tikz", "\\SI", "\\sisetup",
-    )
-    lines = []
-    seen_names = set()
+    from lantern import readability as R
+
+    # 1. Discover .tex files recursively
     tex_cands = []
     for root, dirs, files in os.walk(math_dir):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for name in sorted(files):
             if name.endswith(".tex"):
-                tex_cands.append((root == math_dir, os.path.relpath(os.path.join(root, name), math_dir), os.path.join(root, name)))
+                full = os.path.join(root, name)
+                tex_cands.append((root == math_dir, os.path.relpath(full, math_dir).replace(os.sep, "/"), full))
     tex_cands.sort(key=lambda x: (not x[0], x[1]))
+
+    # 2. Collect allowlisted math packages referenced by any preamble and verify via kpsewhich
+    req_pkgs = []
+    seen_pkgs = set()
+    pkg_re = re.compile(r"\\usepackage(?:\[[^\]]*\])?\{([^}]+)\}")
+    preambles = []
     for is_top, rel, p in tex_cands:
         with open(p, encoding="utf-8", errors="replace") as f:
             text = f.read()
         if "\\begin{document}" in text:
-            pre = text.split("\\begin{document}", 1)[0]
-        elif is_top and os.path.basename(p).lower() in ("preamble.tex", "defs.tex", "notation.tex"):
-            pre = text
+            pre = _strip_comments(text.split("\\begin{document}", 1)[0])
+        elif os.path.basename(p).lower() in ("preamble.tex", "defs.tex", "notation.tex"):
+            pre = _strip_comments(text)
         else:
             continue
-        for raw in pre.splitlines():
-            m = macro_re.match(raw)
-            if not m:
-                continue
-            stmt = _strip_comments(m.group(1)).strip()
-            cs_name = m.group(2)
-            if not stmt or cs_name in seen_names or any(u in stmt for u in unsafe):
-                continue
-            # Require balanced braces on the single-line declaration so multi-line layout macros are skipped
-            if stmt.count("{") != stmt.count("}"):
-                continue
-            seen_names.add(cs_name)
-            lines.append(stmt)
-    return "\n".join(lines) + ("\n" if lines else "")
+        preambles.append((rel, pre))
+        for m in pkg_re.finditer(pre):
+            for raw_pkg in m.group(1).split(","):
+                pkg = raw_pkg.strip()
+                if pkg in SAFE_MATH_PACKAGES and pkg not in _BUILTIN_MATH_PACKAGES and pkg not in seen_pkgs:
+                    seen_pkgs.add(pkg)
+                    req_pkgs.append(pkg)
+    installed_pkgs = [pkg for pkg in req_pkgs if _kpse_has(pkg, texbin=texbin)]
+    pkg_header = "".join(f"\\usepackage{{{pkg}}}\n" for pkg in installed_pkgs)
+
+    # 3. Read explicit macros_file if present, else parse multi-line math-safe macros from preambles
+    macros_body = ""
+    direct = os.path.join(math_dir, macros_file)
+    found_macros_path = direct if os.path.isfile(direct) else None
+    if not found_macros_path:
+        for _, _, p in tex_cands:
+            if os.path.basename(p) == macros_file:
+                found_macros_path = p
+                break
+    seen_names = set()
+    if found_macros_path:
+        with open(found_macros_path, encoding="utf-8", errors="replace") as f:
+            macros_body = f.read()
+        for m in re.finditer(r"\\(?:(?:re|provide)?newcommand\*?|DeclareMathOperator\*?|DeclarePairedDelimiterX?|NewDocumentCommand)\s*\{?(\\[A-Za-z@]+)\}?", macros_body):
+            seen_names.add(m.group(1))
+    else:
+        extracted = []
+        for _, pre in preambles:
+            extracted.extend(_parse_preamble_macros(pre, seen_names))
+        if extracted:
+            macros_body = "\n".join(extracted) + "\n"
+
+    # 4. Always provide a math-safe fallback for [math] code_macro (e.g. \code{x}) if not defined
+    cm = (R.MATH.get("code_macro") or "").strip()
+    if cm and re.match(r"^[A-Za-z]+$", cm) and f"\\{cm}" not in seen_names:
+        if macros_body and not macros_body.endswith("\n"):
+            macros_body += "\n"
+        macros_body += f"\\providecommand{{\\{cm}}}[1]{{\\text{{\\ttfamily #1}}}}\n"
+
+    return pkg_header + macros_body
 
 
 def read_tex(math_dir):
@@ -355,15 +500,29 @@ def _tex_doc(macros, bodies, inline=False):
     def page(env, body):
         return f"${body}$" if env == "$" else f"\\begin{{{env}*}}\n{body}\n\\end{{{env}*}}"
     pages = "\n\\newpage\n".join(page(env, body) for env, body in bodies)
+    # Split leading \usepackage lines outside \makeatletter so packages load cleanly
+    pkg_lines, macro_lines = [], []
+    for ln in (macros or "").splitlines():
+        if re.match(r"^[ \t]*\\usepackage\b", ln):
+            pkg_lines.append(ln)
+        else:
+            macro_lines.append(ln)
+    pkgs = ("\n".join(pkg_lines) + "\n") if pkg_lines else ""
+    mbody = "\n".join(macro_lines)
+    if "@" in mbody:
+        mbody = "\\makeatletter\n" + mbody + "\n\\makeatother"
     return ("\\documentclass[10pt]{article}\n"
             "\\usepackage[paperwidth=60cm,paperheight=80cm,margin=1cm]{geometry}\n"
             "\\usepackage[T1]{fontenc}\n\\usepackage{amsmath,amssymb,bm,booktabs,array}\n"
+            + pkgs
             + ("\\usepackage[active,tightpage,textmath]{preview}\n" if inline else "")
-            + macros + "\n\\pagestyle{empty}\n\\begin{document}\n" + pages + "\n\\end{document}\n")
+            + mbody + "\n\\pagestyle{empty}\n\\begin{document}\n" + pages + "\n\\end{document}\n")
 
 
 class MathRenderer:
     """Renders display equations to SVG with latex and dvisvgm, cached by a hash of the source."""
+
+    BATCH_SIZE = 150
 
     def __init__(self, macros, cache_dir, texbin, log):
         self.macros = macros
@@ -378,7 +537,7 @@ class MathRenderer:
             os.makedirs(cache_dir, exist_ok=True)
 
     def key(self, env, body):
-        return sha256_text("v3\n" + self.macros + "\n" + env + "\n" + body)
+        return sha256_text("v4\n" + self.macros + "\n" + env + "\n" + body)
 
     def _run(self, bodies, workdir):
         """Render a batch in one latex run; a list of svg text (or None for all on failure)."""
@@ -404,6 +563,14 @@ class MathRenderer:
             with open(os.path.join(workdir, n), encoding="utf-8") as f:
                 out.append(f.read())
         return out
+
+    def _render_split(self, bodies, wd):
+        """Render a batch; on failure binary-split so isolated bad equations do not force 1-by-1 serial runs."""
+        res = self._run(bodies, wd)
+        if not any(s is None for s in res) or len(bodies) <= 1:
+            return res
+        mid = len(bodies) // 2
+        return self._render_split(bodies[:mid], wd) + self._render_split(bodies[mid:], wd)
 
     def render(self, items):
         """items: {label: (env, body)} -> {label: svg text or None}."""
@@ -435,11 +602,19 @@ class MathRenderer:
             return {**out, **{lab: None for lab in todo}}
         self.log(f"rendering {len(todo)} equations with latex and dvisvgm")
         labels = list(todo)
-        with tempfile.TemporaryDirectory(prefix="lantern-math-") as wd:
-            res = self._run([todo[lab][:2] for lab in labels], wd)
-            if any(s is None for s in res) and len(labels) > 1:
-                self.log("the batch failed; rendering one equation at a time")
-                res = [self._run([todo[lab][:2]], wd)[0] for lab in labels]
+        chunks = [labels[i:i + self.BATCH_SIZE] for i in range(0, len(labels), self.BATCH_SIZE)]
+
+        def _do_chunk(ch_labels):
+            with tempfile.TemporaryDirectory(prefix="lantern-math-") as wd:
+                return self._render_split([todo[lab][:2] for lab in ch_labels], wd)
+
+        res = []
+        if len(chunks) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as ex:
+                for ch_res in ex.map(_do_chunk, chunks):
+                    res.extend(ch_res)
+        else:
+            res = _do_chunk(chunks[0])
         failed = 0
         for lab, svg in zip(labels, res):
             out[lab] = svg
@@ -3088,12 +3263,53 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         if sid in sym_out and d > 1:
             sym_out[sid]["nest"] = d
 
+    # Key orchestrator / entry-point functions that have structured branching/looping control flow
+    from lantern.prepare.util import DEFAULTS as _PREP_DEF, is_auxiliary_path, is_test_path
+    _ctrl_kinds = {"if", "for", "range_for", "while", "do", "switch", "try"}
+    _ep_names = {"main", "run", "execute", "step", "advance", "solve", "serve", "cli", "dispatch", "handle", "start", "init"}
+    _flow_cands = []
+    for fid, by in stmts.items():
+        fpath = B.file_by_id[fid]["path"] if fid in B.file_by_id else ""
+        if not fpath or is_test_path(fpath, _PREP_DEF) or is_auxiliary_path(fpath, _PREP_DEF):
+            continue
+        lid = C.file_layer.get(fpath)
+        if lid and C.layers.get(lid, {}).get("side"):
+            continue
+        for sid_s, lst in by.items():
+            sid = int(sid_s)
+            so = sym_out.get(sid)
+            if not so or not so.get("d"):
+                continue
+            ctrl_n = sum(1 for row in lst if row[2] in _ctrl_kinds)
+            if len(lst) < 3 or (ctrl_n < 2 and len(lst) < 5):
+                continue
+            short = (so.get("q") or "").split("::")[-1].split(".")[-1].lower()
+            is_ep = 1 if (short in _ep_names or short.startswith(("run_", "step_", "main_"))) else 0
+            fan_out = len(so.get("ce") or [])
+            score = (is_ep * 25.0) + min(fan_out, 20) * 1.8 + min(ctrl_n, 20) * 1.2 + min(nest.get(sid, 1), 6) * 1.5
+            _flow_cands.append((score, fan_out, ctrl_n, fpath, sid))
+    _flow_cands.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3], x[4]))
+    entry_flows = []
+    _seen_ep_files = {}
+    for _, _, _, fp, sid in _flow_cands:
+        if _seen_ep_files.get(fp, 0) >= 2:
+            continue
+        _seen_ep_files[fp] = _seen_ep_files.get(fp, 0) + 1
+        entry_flows.append(sid)
+        if len(entry_flows) >= 8:
+            break
+
     xref, mentions = resolve_refs(C, B, sym_out, files_out, eqs, warn)
     attach_readability(rd, C, sym_out, files_out, ref_resolver(C, B, sym_out, files_out, eqs))
     # inline math: the math symbols of code identifiers and $...$ spans of the written text
     inline = [m["tex"] for ms in rd["symmath"].values() for m in ms]
     for _, t in texts_of(C, files_out, sym_out):
-        inline += INLINE_MATH.findall(t or "")
+        masked = INLINE_MASK.sub(" ", t or "")
+        for expr in INLINE_MATH.findall(masked):
+            s = expr.strip()
+            # Skip whitespace-only or plain currency/prose spans
+            if s and not re.match(r"^\d[\d,.\s]*$", s):
+                inline.append(expr)
     imath = build_inline_math(inline, M["macros"], cache_dir, texbin, log, render_math) if M["present"] else {}
 
     # file to file links for the architecture views: [from, to, includes, calls, other references]
@@ -3117,6 +3333,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         "ext_use": {p: u for p, u in getattr(B, "ext_use", {}).items()},
         "xref": xref, "mentions": mentions, "facts": dict(C.facts),
         "folders": folders, "fdeps": fdeps, "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
+        "entry_flows": entry_flows,
     }
     st.close()
     if not keep_root:
@@ -3246,6 +3463,7 @@ def ref_resolver(C, B, sym_out, files_out, eqs):
     return resolve
 
 
+INLINE_MASK = re.compile(r"`[^`\n]*`|\[\[[^\]]+\]\]")
 INLINE_MATH = re.compile(r"(?<!\\)\$([^$\n]+)\$")
 
 

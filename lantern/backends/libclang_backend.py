@@ -579,15 +579,31 @@ class _Walker:
         elif k == "SWITCH_STMT" and ch:
             body = ch[-1]
             i = self.add_stmt(c, rel, out, parent, "switch", {"head": self.src(rel, s, body.extent.start)})
+            cur_case = None
             for cs in (body.get_children() if body.kind.name == "COMPOUND_STMT" else []):
                 if cs.kind.name in ("CASE_STMT", "DEFAULT_STMT"):
-                    sub = list(cs.get_children())
-                    j = self.add_stmt(cs, rel, out, i, "case",
-                                      {"head": self.src(rel, cs.extent.start, sub[-1].extent.start) if sub else ""})
+                    # Flatten stacked case labels (case A: case B: body) onto the inner case body
+                    heads = []
+                    node = cs
+                    while node.kind.name in ("CASE_STMT", "DEFAULT_STMT"):
+                        sub = list(node.get_children())
+                        h = self.src(rel, node.extent.start, sub[-1].extent.start) if sub else self.src(rel, node.extent.start, node.extent.end)
+                        heads.append(h.strip())
+                        if sub and sub[-1].kind.name in ("CASE_STMT", "DEFAULT_STMT"):
+                            node = sub[-1]
+                        else:
+                            break
+                    sub = list(node.get_children())
+                    j = self.add_stmt(cs, rel, out, i, "case", {"head": " ".join(heads)[:120]})
+                    cur_case = j
                     if sub:
                         self.block(sub[-1], rel, out, j, depth + 2)
                 else:
-                    self.stmt(cs, rel, out, i, depth + 1)
+                    target = cur_case if cur_case is not None else i
+                    before = len(out)
+                    self.stmt(cs, rel, out, target, depth + 1)
+                    if cur_case is not None and len(out) > before:
+                        out[cur_case][1] = max(out[cur_case][1], max(r[1] for r in out[before:]))
         elif k == "CXX_TRY_STMT":
             i = self.add_stmt(c, rel, out, parent, "try", {})
             for x in ch:

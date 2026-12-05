@@ -179,7 +179,7 @@
     if ((m = /^f\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "file", path: m[1] };
     if ((m = /^code\/(.+?)(?::(\d+))?$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +(m[2] || 0) };
     if ((m = /^raw\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "raw", path: m[1] };
-    if ((m = /^s\/(\d+)$/.exec(h)) && D.symbols[m[1]]) return { t: "symbol", id: m[1] };
+    if ((m = /^s\/(\d+)(?:\?flow=1|\/flow)?$/.exec(h)) && D.symbols[m[1]]) return { t: "symbol", id: m[1], flow: /(?:[?&]flow=1|\/flow)$/.test(h) };
     if ((m = /^d\/(.*)$/.exec(h)) && folderFiles(m[1]).length) return { t: "folder", path: m[1].replace(/\/$/, "") };
     return { t: "missing", h: h };
   }
@@ -656,7 +656,10 @@
     var h = a.getAttribute("xlink:href") || a.getAttribute("href") || "";
     if (h === "#") return "top";
     var m = /^#(c|l|f|d|s)\/(.+)$/.exec(h);
-    return m ? m[1] + ":" + decodeURIComponent(m[2]) : null;
+    if (!m) return null;
+    var arg = decodeURIComponent(m[2]);
+    if (m[1] === "s") arg = arg.replace(/(?:\?flow=1|\/flow)$/, "");
+    return m[1] + ":" + arg;
   }
   // colour what a render left behind under root
   function paint(root) {
@@ -1562,11 +1565,21 @@
     var v = D.views["c/" + id];
     if (v && v.ends && (v.ends.usedby.length || v.ends.uses.length)) h += '<h3>Outside this level</h3><div class="pends">' + endsLine(v) + "</div>";
     if (v) h += linkList(v);
+    if (SINGLE_ROOT && id === SINGLE_ROOT) h += entryFlowsPanel();
     return h || '<p class="muted small">Nothing more to show here.</p>';
+  }
+  function entryFlowsPanel() {
+    var list = (D.entry_flows || []).map(function (id) { return D.symbols[id]; }).filter(Boolean);
+    if (!list.length) return "";
+    return '<h3>Key execution flows (' + list.length + ')</h3><ul class="plain">' + list.map(function (s) {
+      var fp = D.files[s.f] ? base(D.files[s.f].path) : "";
+      return '<li><a href="#s/' + s.id + '?flow=1">' + esc(sname(s)) + '</a> <span class="small muted">' + esc(fp) + "</span>" +
+        (s.p ? '<span class="ann"><br><span class="small muted">' + esc(firstLine(s.p)) + "</span></span>" : "") + "</li>";
+    }).join("") + "</ul>";
   }
   function topPanel() {
     var v = D.views[""];
-    return (v ? linkList(v) : "") + commitInfo();
+    return entryFlowsPanel() + (v ? linkList(v) : "") + commitInfo();
   }
   function when(t) {
     var m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String(t || ""));
@@ -2693,7 +2706,445 @@
     }
     return s.sig ? s.sig.replace(/\s*\(/, " " + sname(s) + "(") : s.q;
   }
-  function renderCode(f, line, sym, raw) {
+  // ------------------------------------------------------------------ client-side control-flow SVG
+  var CFG_CTRL = { "if": 1, "for": 1, range_for: 1, "while": 1, "do": 1, "switch": 1, "try": 1 };
+  var CFG_EXIT = { "return": 1, "throw": 1, "break": 1, "continue": 1 };
+  var CFG_SKIP = { block: 1 };
+  function cfgStmts(f, sym) {
+    return (f && sym && f.st && f.st[String(sym.id)]) || null;
+  }
+  function hasFlowchart(f, sym) {
+    var st = cfgStmts(f, sym);
+    if (!st || st.length < 3) return false;
+    var ctrl = 0;
+    for (var i = 0; i < st.length; i++) if (CFG_CTRL[st[i][2]]) ctrl++;
+    return ctrl >= 2 || st.length >= 5;
+  }
+  function cfgClip(s, n) {
+    s = String(s || "").replace(/\s+/g, " ").trim();
+    return s.length > n ? s.slice(0, n - 1) + "..." : s;
+  }
+  function cfgRegionTitle(f, a, b) {
+    var regs = (f && f.regions) || [];
+    var best = null, bestSpan = 1e9;
+    for (var i = 0; i < regs.length; i++) {
+      var r = regs[i];
+      if (!r || !r.title || r.kind === "function" || r.kind === "preamble") continue;
+      if (r.a <= a && r.b >= b) {
+        var sp = r.b - r.a;
+        if (sp < bestSpan) { best = r.title; bestSpan = sp; }
+      }
+    }
+    return best;
+  }
+  function cfgStageLabel(f, group) {
+    var a = group[0][0], b = group[group.length - 1][1];
+    var rt = cfgRegionTitle(f, a, b);
+    if (rt) return cfgClip(rt, 36);
+    var calls = [], seen = {};
+    for (var i = 0; i < group.length; i++) {
+      var p = group[i][4] || {};
+      var c = p.callee || "";
+      if (c) {
+        var short = c.split("::").pop().split(".").pop();
+        if (short && !seen[short]) { seen[short] = 1; calls.push(short); }
+      }
+    }
+    if (!calls.length && f && f.occ) {
+      for (var j = 0; j < f.occ.length; j++) {
+        var o = f.occ[j];
+        if (o[0] >= a && o[0] <= b && o[4] !== "d" && o[3] && D.symbols[o[3]]) {
+          var sn = sname(D.symbols[o[3]]);
+          if (sn && !seen[sn]) { seen[sn] = 1; calls.push(sn); if (calls.length >= 2) break; }
+        }
+      }
+    }
+    if (calls.length) return cfgClip(calls.slice(0, 2).join(", ") + (calls.length > 2 ? " +" + (calls.length - 2) : ""), 36);
+    var p0 = group[0][4] || {};
+    var txt = p0.head || p0.lhs || p0.text || (p0.vars && p0.vars[0] ? p0.vars[0][0] : "");
+    return cfgClip(txt || ("Steps L" + a + (b > a ? "-" + b : "")), 36);
+  }
+  function cfgIsBp(bp, a, b) {
+    for (var i = 0; i < bp.length; i++) {
+      if ((bp[i][2] === "check" || bp[i][2] === "log") && bp[i][0] <= a && bp[i][1] >= b) return true;
+    }
+    return false;
+  }
+  function buildCfgIR(f, sym, opts) {
+    var raw = cfgStmts(f, sym) || [];
+    var bp = (!opts.showChecks && f && f.bp) ? f.bp : [];
+    var kids = {};
+    var roots = [];
+    for (var i = 0; i < raw.length; i++) {
+      var par = raw[i][3];
+      if (par == null || par < 0 || par >= raw.length) roots.push(i);
+      else (kids[par] = kids[par] || []).push(i);
+    }
+    // Normalize ungrouped switch/case siblings for older indexes
+    for (var si = 0; si < raw.length; si++) {
+      if (raw[si][2] !== "switch" || !kids[si]) continue;
+      var sk = kids[si], nk = [], curCase = -1;
+      for (var k = 0; k < sk.length; k++) {
+        var ci = sk[k];
+        if (raw[ci][2] === "case") { curCase = ci; nk.push(ci); }
+        else if (curCase >= 0) { (kids[curCase] = kids[curCase] || []).push(ci); }
+        else nk.push(ci);
+      }
+      kids[si] = nk;
+    }
+    var budget = { used: 0, max: opts.expandAll ? 140 : 28, folded: false, hiddenBp: 0 };
+    var maxDepth = opts.expandAll ? 10 : 3;
+
+    function flattenBlocks(idxs) {
+      var out = [];
+      (idxs || []).forEach(function (idx) {
+        if (raw[idx][2] === "block") out = out.concat(flattenBlocks(kids[idx] || []));
+        else out.push(idx);
+      });
+      return out;
+    }
+    function convertList(idxs, depth) {
+      idxs = flattenBlocks(idxs);
+      var nodes = [], straight = [];
+      function flush() {
+        if (!straight.length) return;
+        var a = straight[0][0], b = straight[straight.length - 1][1];
+        budget.used++;
+        nodes.push({ t: "stage", label: cfgStageLabel(f, straight), a: a, b: b, sub: "L" + a + (b > a ? "-" + b : "") });
+        straight = [];
+      }
+      for (var i = 0; i < idxs.length; i++) {
+        var idx = idxs[i], s = raw[idx], kd = s[2], p = s[4] || {};
+        if (cfgIsBp(bp, s[0], s[1])) { budget.hiddenBp++; continue; }
+        if (depth >= maxDepth || budget.used >= budget.max) {
+          flush();
+          var a0 = s[0], b0 = raw[idxs[idxs.length - 1]][1], rem = idxs.length - i;
+          budget.folded = true;
+          nodes.push({ t: "fold", label: "+ " + rem + " step" + (rem === 1 ? "" : "s"), sub: "L" + a0 + "-" + b0, a: a0, b: b0 });
+          break;
+        }
+        if (CFG_EXIT[kd]) {
+          flush();
+          budget.used++;
+          var elab = kd + (p.expr ? " " + p.expr : "");
+          nodes.push({ t: "exit", label: cfgClip(elab, 26), a: s[0], b: s[1], kind: kd });
+        } else if (kd === "if") {
+          flush();
+          var ch = kids[idx] || [], thenIds = [], elseIds = [];
+          for (var c = 0; c < ch.length; c++) {
+            if (raw[ch[c]][2] === "else") elseIds = kids[ch[c]] || [];
+            else thenIds.push(ch[c]);
+          }
+          var cond = cfgClip((p.head || "if").replace(/^if\s*/i, "").replace(/^\((.*)\)$/, "$1"), 28);
+          var flatThen = flattenBlocks(thenIds);
+          // Guard-if compression: short no-else branch (no nested control flow) ending in return/throw/break/continue
+          if (!elseIds.length && flatThen.length >= 1 && flatThen.length <= 2 &&
+              CFG_EXIT[raw[flatThen[flatThen.length - 1]][2]] &&
+              (flatThen.length === 1 || !CFG_CTRL[raw[flatThen[0]][2]])) {
+            var last = raw[flatThen[flatThen.length - 1]], lp = last[4] || {};
+            budget.used += 2;
+            nodes.push({
+              t: "guard", cond: cond || "check", a: s[0], b: s[1],
+              exitLabel: cfgClip(last[2] + (lp.expr ? " " + lp.expr : ""), 22), exitA: last[0], exitB: last[1]
+            });
+          } else {
+            budget.used++;
+            nodes.push({
+              t: "branch", cond: cond || "condition", a: s[0], b: s[1],
+              yes: convertList(thenIds, depth + 1),
+              no: elseIds.length ? convertList(elseIds, depth + 1) : []
+            });
+          }
+        } else if (kd === "for" || kd === "range_for" || kd === "while" || kd === "do") {
+          flush();
+          budget.used++;
+          var lhead = cfgClip(p.head || kd, 30);
+          var lkids = (kids[idx] || []).filter(function (ci) { return raw[ci][2] !== "else"; });
+          nodes.push({ t: "loop", cond: lhead, a: s[0], b: s[1], body: convertList(lkids, depth + 1) });
+        } else if (kd === "switch") {
+          flush();
+          budget.used++;
+          var cases = [];
+          (kids[idx] || []).forEach(function (ci) {
+            if (raw[ci][2] === "case") {
+              cases.push({
+                label: cfgClip((raw[ci][4] && raw[ci][4].head) || "case", 20),
+                a: raw[ci][0], b: raw[ci][1],
+                body: convertList(kids[ci] || [], depth + 1)
+              });
+            }
+          });
+          nodes.push({ t: "switch", cond: cfgClip(p.head || "switch", 28), a: s[0], b: s[1], cases: cases });
+        } else if (kd === "try") {
+          flush();
+          budget.used++;
+          var tBody = [], cKids = [], eKids = [], fKids = [];
+          (kids[idx] || []).forEach(function (ci) {
+            var ck = raw[ci][2];
+            if (ck === "catch") cKids.push(ci);
+            else if (ck === "finally") fKids.push(ci);
+            else if (ck === "else") eKids.push(ci);
+            else tBody.push(ci);
+          });
+          var okIds = tBody.concat(eKids.reduce(function (acc, ci) { return acc.concat(kids[ci] || []); }, []));
+          nodes.push({
+            t: "branch", cond: "try", a: s[0], b: s[1], yesLbl: "ok", noLbl: "catch",
+            yes: convertList(okIds, depth + 1),
+            no: cKids.length ? convertList(cKids.reduce(function (acc, ci) { return acc.concat(kids[ci] || []); }, []), depth + 1) : []
+          });
+          if (fKids.length) {
+            var finIds = fKids.reduce(function (acc, ci) { return acc.concat(kids[ci] || []); }, []);
+            nodes = nodes.concat(convertList(finIds, depth + 1));
+          }
+        } else if (kd === "with") {
+          straight.push(s);
+          var wk = kids[idx] || [];
+          if (wk.length) {
+            flush();
+            nodes = nodes.concat(convertList(wk, depth + 1));
+          }
+        } else {
+          straight.push(s);
+        }
+      }
+      flush();
+      return nodes;
+    }
+    var seq = convertList(roots, 0);
+    return { seq: seq, folded: budget.folded, hiddenBp: budget.hiddenBp, sym: sym };
+  }
+  function renderCfgSvg(ir, f) {
+    var NW = 196, NH = 42, DW = 186, DH = 50, PW = 148, PH = 30, VG = 24, HG = 28, LR = 26;
+    function mSeq(list) {
+      if (!list || !list.length) return { w: 40, h: 0, cx: 20, items: [] };
+      var items = list.map(mNode), w = 0, h = 0, maxL = 0, maxR = 0;
+      items.forEach(function (it, i) {
+        maxL = Math.max(maxL, it.cx);
+        maxR = Math.max(maxR, it.w - it.cx);
+        h += it.h + (i ? VG : 0);
+      });
+      w = maxL + maxR;
+      return { w: w, h: h, cx: maxL, items: items };
+    }
+    function mNode(n) {
+      if (n.t === "stage" || n.t === "fold") return { n: n, w: NW, h: NH, cx: NW / 2 };
+      if (n.t === "exit") return { n: n, w: PW, h: PH, cx: PW / 2 };
+      if (n.t === "guard") return { n: n, w: DW + HG + PW, h: DH, cx: DW / 2 };
+      if (n.t === "loop") {
+        var bm = mSeq(n.body);
+        var cx = LR + Math.max(DW / 2, bm.cx);
+        var rClear = Math.max(DW / 2 + 28, bm.w - bm.cx + 16);
+        var w = cx + rClear;
+        return { n: n, w: w, h: bm.h ? DH + VG + bm.h + 14 : DH, cx: cx, rClear: rClear, body: bm };
+      }
+      if (n.t === "branch") {
+        var ym = mSeq(n.yes), nm = mSeq(n.no);
+        // Ensure both branch arms clear the diamond tips (DW/2 + 16) so wires never reverse backwards
+        var minArm = DW / 2 + 16;
+        var lOff = Math.max(minArm, ym.w - ym.cx + HG / 2);
+        var rOff = Math.max(minArm, nm.cx + HG / 2);
+        var cx = Math.max(DW / 2, lOff + ym.cx);
+        var rightW = Math.max(DW / 2, rOff + Math.max(nm.w - nm.cx, 16));
+        var totalW = cx + rightW;
+        var bh = Math.max(ym.h, nm.h, 24);
+        return { n: n, w: totalW, h: DH + VG + bh + 18, cx: cx, yes: ym, no: nm, lOff: lOff, rOff: rOff };
+      }
+      if (n.t === "switch") {
+        var allCases = n.cases || [];
+        var shown = allCases.slice(0, 5);
+        var cms = shown.map(function (cs) { return { cs: cs, m: mSeq(cs.body) }; });
+        if (allCases.length > 5) {
+          var rest = allCases.slice(5);
+          var fNode = { t: "fold", label: "+ " + rest.length + " cases", sub: "L" + rest[0].a + "-" + rest[rest.length - 1].b, a: rest[0].a, b: rest[rest.length - 1].b };
+          cms.push({ cs: { label: "more" }, m: mSeq([fNode]) });
+        }
+        if (!cms.length) return { n: n, w: DW, h: DH, cx: DW / 2, cms: [] };
+        var tw = 0, mh = 0;
+        cms.forEach(function (c, i) {
+          c.cw = Math.max(c.m.w, 120);
+          tw += c.cw + (i ? 18 : 0);
+          mh = Math.max(mh, c.m.h + 36);
+        });
+        tw = Math.max(tw, DW);
+        return { n: n, w: tw, h: DH + VG + mh + 18, cx: tw / 2, cms: cms };
+      }
+      return { n: n, w: NW, h: NH, cx: NW / 2 };
+    }
+
+    var startM = { n: { t: "start", label: cfgClip(sname(ir.sym), 28), a: ir.sym.l, b: ir.sym.l }, w: PW + 24, h: PH, cx: (PW + 24) / 2 };
+    var endM = { n: { t: "end", label: "End", a: ir.sym.e, b: ir.sym.e }, w: 92, h: PH, cx: 46 };
+    var bodyM = mSeq(ir.seq);
+    var pad = 20;
+    var rootCx = pad + Math.max(startM.cx, bodyM.cx, endM.cx);
+    var totalW = rootCx + Math.max(startM.w - startM.cx, bodyM.w - bodyM.cx, endM.w - endM.cx) + pad;
+    var totalH = pad + startM.h + VG + bodyM.h + (bodyM.h ? VG : 0) + endM.h + pad;
+
+    var edges = [], shapes = [];
+    function arrow(d, cls) { edges.push('<path class="cfg-edge' + (cls ? " " + cls : "") + '" d="' + d + '" marker-end="url(#cfg-arr)"/>'); }
+    function lbl(x, y, t, cls) { shapes.push('<text class="cfg-lbl' + (cls ? " " + cls : "") + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '">' + esc(t) + "</text>"); }
+    function drawBox(x, y, w, h, cls, title, sub, a, b, fold) {
+      var g = '<g class="cfg-node ' + cls + '" data-a="' + (a || 0) + '" data-b="' + (b || 0) + '"' + (fold ? ' data-cfgfold="1"' : "") + '>';
+      g += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + w + '" height="' + h + '" rx="' + (cls === "cfg-exit" || cls === "cfg-term" ? h / 2 : 7) + '"/>';
+      g += '<text class="cfg-t" x="' + (x + w / 2).toFixed(1) + '" y="' + (y + (sub ? 18 : h / 2 + 4)).toFixed(1) + '">' + esc(title) + "</text>";
+      if (sub) g += '<text class="cfg-s" x="' + (x + w / 2).toFixed(1) + '" y="' + (y + 33).toFixed(1) + '">' + esc(sub) + "</text>";
+      g += "</g>";
+      shapes.push(g);
+    }
+    function drawDiamond(cx, y, w, h, title, a, b, cls) {
+      var cy = y + h / 2, pts = cx.toFixed(1) + "," + y.toFixed(1) + " " + (cx + w / 2).toFixed(1) + "," + cy.toFixed(1) + " " +
+        cx.toFixed(1) + "," + (y + h).toFixed(1) + " " + (cx - w / 2).toFixed(1) + "," + cy.toFixed(1);
+      shapes.push('<g class="cfg-node ' + (cls || "cfg-dec") + '" data-a="' + (a || 0) + '" data-b="' + (b || 0) + '">' +
+        '<polygon points="' + pts + '"/>' +
+        '<text class="cfg-t" x="' + cx.toFixed(1) + '" y="' + (cy + 4).toFixed(1) + '">' + esc(title) + "</text></g>");
+    }
+
+    function drawSeq(seqM, cx, y) {
+      var curY = y, prevExit = null;
+      for (var i = 0; i < seqM.items.length; i++) {
+        var it = seqM.items[i];
+        if (prevExit && !prevExit.term) arrow("M" + prevExit.x.toFixed(1) + " " + prevExit.y.toFixed(1) + " L" + cx.toFixed(1) + " " + curY.toFixed(1));
+        prevExit = drawNode(it, cx, curY);
+        curY += it.h + VG;
+      }
+      return prevExit || { x: cx, y: y, term: false };
+    }
+    function drawNode(it, cx, y) {
+      var n = it.n;
+      if (n.t === "stage") { drawBox(cx - NW / 2, y, NW, NH, "cfg-stage", n.label, n.sub, n.a, n.b); return { x: cx, y: y + NH, term: false }; }
+      if (n.t === "fold") { drawBox(cx - NW / 2, y, NW, NH, "cfg-fold", n.label, n.sub, n.a, n.b, true); return { x: cx, y: y + NH, term: false }; }
+      if (n.t === "exit") { drawBox(cx - PW / 2, y, PW, PH, "cfg-exit", n.label, "", n.a, n.b); return { x: cx, y: y + PH, term: true }; }
+      if (n.t === "guard") {
+        drawDiamond(cx, y, DW, DH, n.cond, n.a, n.b, "cfg-dec");
+        var gx = cx + DW / 2 + HG, gy = y + (DH - PH) / 2;
+        arrow("M" + (cx + DW / 2).toFixed(1) + " " + (y + DH / 2).toFixed(1) + " L" + gx.toFixed(1) + " " + (y + DH / 2).toFixed(1), "cfg-yes");
+        lbl(cx + DW / 2 + 12, y + DH / 2 - 5, "yes");
+        drawBox(gx, gy, PW, PH, "cfg-exit", n.exitLabel, "", n.exitA, n.exitB);
+        return { x: cx, y: y + DH, term: false };
+      }
+      if (n.t === "loop") {
+        drawDiamond(cx, y, DW, DH, n.cond, n.a, n.b, "cfg-loop");
+        var botY = y + it.h;
+        if (it.body && it.body.items.length) {
+          var by = y + DH + VG;
+          arrow("M" + cx.toFixed(1) + " " + (y + DH).toFixed(1) + " L" + cx.toFixed(1) + " " + by.toFixed(1));
+          var ex = drawSeq(it.body, cx, by);
+          var railX = cx - it.cx + 10;
+          var backY = Math.max(ex.y + 8, botY - 6);
+          if (!ex.term) {
+            arrow("M" + ex.x.toFixed(1) + " " + ex.y.toFixed(1) + " L" + ex.x.toFixed(1) + " " + backY.toFixed(1) +
+              " L" + railX.toFixed(1) + " " + backY.toFixed(1) + " L" + railX.toFixed(1) + " " + (y + DH / 2).toFixed(1) +
+              " L" + (cx - DW / 2).toFixed(1) + " " + (y + DH / 2).toFixed(1), "cfg-back");
+          }
+          // Done exit from right corner of loop diamond down to botY (clears "done" label inside reserved width)
+          var rx = cx + it.rClear - 4;
+          edges.push('<path class="cfg-edge" d="M' + (cx + DW / 2).toFixed(1) + " " + (y + DH / 2).toFixed(1) +
+            " L" + rx.toFixed(1) + " " + (y + DH / 2).toFixed(1) + " L" + rx.toFixed(1) + " " + botY.toFixed(1) +
+            " L" + cx.toFixed(1) + " " + botY.toFixed(1) + '"/>');
+          lbl(cx + DW / 2 + 14, y + DH / 2 - 6, "done");
+          return { x: cx, y: botY, term: false };
+        }
+        return { x: cx, y: y + it.h, term: false };
+      }
+      if (n.t === "branch") {
+        drawDiamond(cx, y, DW, DH, n.cond, n.a, n.b, "cfg-dec");
+        var by = y + DH + VG, botY = y + it.h;
+        var lCx = cx - it.lOff;
+        var rCx = cx + it.rOff;
+        // Left (Yes) branch
+        edges.push('<path class="cfg-edge cfg-yes" d="M' + (cx - DW / 2).toFixed(1) + " " + (y + DH / 2).toFixed(1) +
+          " L" + lCx.toFixed(1) + " " + (y + DH / 2).toFixed(1) + " L" + lCx.toFixed(1) + " " + by.toFixed(1) + '" marker-end="url(#cfg-arr)"/>');
+        lbl(cx - DW / 2 - 14, y + DH / 2 - 6, n.yesLbl || "yes");
+        var yEx = it.yes.items.length ? drawSeq(it.yes, lCx, by) : { x: lCx, y: by, term: false };
+        if (!yEx.term) edges.push('<path class="cfg-edge" d="M' + yEx.x.toFixed(1) + " " + yEx.y.toFixed(1) + " L" + yEx.x.toFixed(1) + " " + botY.toFixed(1) + " L" + cx.toFixed(1) + " " + botY.toFixed(1) + '"/>');
+        // Right (No) branch
+        edges.push('<path class="cfg-edge cfg-no" d="M' + (cx + DW / 2).toFixed(1) + " " + (y + DH / 2).toFixed(1) +
+          " L" + rCx.toFixed(1) + " " + (y + DH / 2).toFixed(1) + " L" + rCx.toFixed(1) + " " + (it.no.items.length ? by : botY).toFixed(1) +
+          (it.no.items.length ? '" marker-end="url(#cfg-arr)"/>' : " L" + cx.toFixed(1) + " " + botY.toFixed(1) + '"/>'));
+        lbl(cx + DW / 2 + 14, y + DH / 2 - 6, n.noLbl || "no");
+        var nEx = it.no.items.length ? drawSeq(it.no, rCx, by) : { x: rCx, y: botY, term: false };
+        if (it.no.items.length && !nEx.term) edges.push('<path class="cfg-edge" d="M' + nEx.x.toFixed(1) + " " + nEx.y.toFixed(1) + " L" + nEx.x.toFixed(1) + " " + botY.toFixed(1) + " L" + cx.toFixed(1) + " " + botY.toFixed(1) + '"/>');
+        return { x: cx, y: botY, term: yEx.term && nEx.term && it.no.items.length > 0 };
+      }
+      if (n.t === "switch") {
+        drawDiamond(cx, y, DW, DH, n.cond, n.a, n.b, "cfg-dec");
+        var botY = y + it.h;
+        if (!it.cms.length) return { x: cx, y: y + DH, term: false };
+        var curX = cx - it.w / 2, lblY = y + DH + 20, bodyY = y + DH + 36;
+        it.cms.forEach(function (c) {
+          var ccx = curX + (c.cw - c.m.w) / 2 + c.m.cx;
+          edges.push('<path class="cfg-edge" d="M' + cx.toFixed(1) + " " + (y + DH).toFixed(1) + " L" + cx.toFixed(1) + " " + (y + DH + 8).toFixed(1) +
+            " L" + ccx.toFixed(1) + " " + (y + DH + 8).toFixed(1) + " L" + ccx.toFixed(1) + " " + bodyY.toFixed(1) + '" marker-end="url(#cfg-arr)"/>');
+          lbl(ccx, lblY, c.cs.label);
+          var cex = c.m.items.length ? drawSeq(c.m, ccx, bodyY) : { x: ccx, y: bodyY + 8, term: false };
+          if (!cex.term) edges.push('<path class="cfg-edge" d="M' + cex.x.toFixed(1) + " " + cex.y.toFixed(1) + " L" + cex.x.toFixed(1) + " " + botY.toFixed(1) + " L" + cx.toFixed(1) + " " + botY.toFixed(1) + '"/>');
+          curX += c.cw + 18;
+        });
+        return { x: cx, y: botY, term: false };
+      }
+      return { x: cx, y: y + NH, term: false };
+    }
+
+    var sy = pad;
+    drawBox(rootCx - startM.w / 2, sy, startM.w, startM.h, "cfg-term", startM.n.label, "", ir.sym.l, ir.sym.l);
+    var bodyY = sy + startM.h + VG;
+    if (bodyM.items.length) {
+      arrow("M" + rootCx.toFixed(1) + " " + (sy + startM.h).toFixed(1) + " L" + rootCx.toFixed(1) + " " + bodyY.toFixed(1));
+      var lastEx = drawSeq(bodyM, rootCx, bodyY);
+      var endY = bodyY + bodyM.h + VG;
+      if (!lastEx.term) arrow("M" + lastEx.x.toFixed(1) + " " + lastEx.y.toFixed(1) + " L" + rootCx.toFixed(1) + " " + endY.toFixed(1));
+      drawBox(rootCx - endM.w / 2, endY, endM.w, endM.h, "cfg-term", "End", "", ir.sym.e, ir.sym.e);
+    }
+    return '<svg class="flowsvg" viewBox="0 0 ' + Math.ceil(totalW) + " " + Math.ceil(totalH) + '" width="' + Math.ceil(totalW) + '" height="' + Math.ceil(totalH) + '">' +
+      '<defs><marker id="cfg-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="currentColor"/></marker></defs>' +
+      '<g class="cfg-edges">' + edges.join("") + "</g><g class=\"cfg-shapes\">" + shapes.join("") + "</g></svg>";
+  }
+  function mountFlowBox(f, sym, openByDefault) {
+    var slot = document.getElementById("flowslot");
+    if (!slot || !sym || !hasFlowchart(f, sym)) return;
+    var state = { open: !!openByDefault, showChecks: false, expandAll: false };
+    function draw() {
+      var ir = buildCfgIR(f, sym, state);
+      var h = '<div class="flowbox' + (state.open ? " open" : "") + '"><div class="flowbar">' +
+        '<button type="button" class="flowtog" aria-expanded="' + state.open + '">' + (state.open ? "Hide flowchart" : "Show flowchart") + "</button>" +
+        '<span class="small muted">Control flow from indexed statements (click any step to jump to its lines)</span>';
+      if (state.open) {
+        if (ir.hiddenBp > 0 || state.showChecks) {
+          h += '<label class="flowopt small"><input type="checkbox" data-cfgchk="1"' + (state.showChecks ? " checked" : "") + "> Show checks/logs</label>";
+        }
+        if (ir.folded || state.expandAll) {
+          h += '<button type="button" class="flowexp" data-cfgexp="1">' + (state.expandAll ? "Compact view" : "Expand all") + "</button>";
+        }
+      }
+      h += "</div>";
+      if (state.open) h += '<div class="flowscroll">' + renderCfgSvg(ir, f) + "</div>";
+      h += "</div>";
+      slot.innerHTML = h;
+      var tog = slot.querySelector(".flowtog");
+      if (tog) tog.onclick = function () { state.open = !state.open; draw(); syncMargin(); };
+      var chk = slot.querySelector('[data-cfgchk="1"]');
+      if (chk) chk.onchange = function () { state.showChecks = !!chk.checked; draw(); syncMargin(); };
+      var exp = slot.querySelector('[data-cfgexp="1"]');
+      if (exp) exp.onclick = function () { state.expandAll = !state.expandAll; draw(); syncMargin(); };
+      Array.prototype.forEach.call(slot.querySelectorAll(".cfg-node"), function (nd) {
+        nd.onclick = function () {
+          if (nd.getAttribute("data-cfgfold") === "1" && !state.expandAll) { state.expandAll = true; draw(); syncMargin(); return; }
+          var a = +nd.getAttribute("data-a") || 0, b = +nd.getAttribute("data-b") || a;
+          if (!a) return;
+          Array.prototype.forEach.call(document.querySelectorAll("tr.cfg-hl"), function (tr) { tr.classList.remove("cfg-hl"); });
+          var first = null;
+          for (var ln = a; ln <= Math.max(a, b); ln++) {
+            var tr = document.getElementById("L" + ln);
+            if (tr) { tr.classList.add("cfg-hl"); if (!first) first = tr; }
+          }
+          var sc = $("view").querySelector(".codescroll");
+          if (sc && first && first.offsetTop != null) sc.scrollTop = Math.max(0, first.offsetTop - 48);
+        };
+      });
+    }
+    draw();
+  }
+
+  function renderCode(f, line, sym, raw, openFlow) {
     var lines = f.text == null ? [] : f.text.split("\n");
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     var h;
@@ -2762,10 +3213,11 @@
         '" tabindex="-1">' + ln + "</a></td><td>" + lineHtml(lines[k], lang, occByLine[ln], state, f) + "</td></tr>");
       if (pnotes[ln]) rows.push(pnoteRow(pnotes[ln], function (x, y) { return (x.b - x.a) - (y.b - y.a); }));
     }
-    v.innerHTML = h + '<div class="codewrap' + (SET.notes && notes.length ? "" : " nomargin") + '"><div class="codescroll"><div class="codecol"><div class="regs" aria-hidden="true"></div><div class="rng" hidden></div><div class="lrngs" aria-hidden="true"></div>' +
+    v.innerHTML = h + (sym && hasFlowchart(f, sym) ? '<div id="flowslot"></div>' : "") + '<div class="codewrap' + (SET.notes && notes.length ? "" : " nomargin") + '"><div class="codescroll"><div class="codecol"><div class="regs" aria-hidden="true"></div><div class="rng" hidden></div><div class="lrngs" aria-hidden="true"></div>' +
       '<table class="code"><tbody>' + rows.join("") + '</tbody></table></div></div><div class="margin" aria-label="Notes on the code"><div class="mi">' +
       notes.map(function (x, i) { return noteHtml(x, i); }).join("") + "</div></div></div>";
     CODE = { f: f, notes: notes, n: lines.length, folds: folds };
+    if (sym && hasFlowchart(f, sym)) mountFlowBox(f, sym, !!openFlow);
     var sc = v.querySelector(".codescroll");
     if (sc && sc.addEventListener) {
       sc.addEventListener("scroll", syncMargin);
@@ -3487,7 +3939,10 @@
       var f = FILES[h.slice(3)];
       out = (f.math || []).slice();
       (SYMS_BY_FILE[f.i] || []).forEach(function (s) { (s.m || []).forEach(function (l) { out.push(l); }); });
-    } else if (h.indexOf("#s/") === 0 && D.symbols[h.slice(3)]) out = (D.symbols[h.slice(3)].m || []).slice();
+    } else if (h.indexOf("#s/") === 0) {
+      var sid = h.slice(3).replace(/(?:\?flow=1|\/flow)$/, "");
+      if (D.symbols[sid]) out = (D.symbols[sid].m || []).slice();
+    }
     return out;
   }
   function nodeHref2(view, id) {
@@ -3526,7 +3981,7 @@
           lit(v.querySelector('.reg[data-i="' + i + '"]'), "hot");
         }
       });
-      var s = href && href.indexOf("#s/") === 0 ? D.symbols[href.slice(3)] : null;
+      var s = href && href.indexOf("#s/") === 0 ? D.symbols[href.slice(3).replace(/(?:\?flow=1|\/flow)$/, "")] : null;
       if (!ranges.length && s && D.files[s.f] === CODE.f) ranges.push({ a: s.l, b: Math.max(s.l, s.e) });
       var m = href ? /^#code\/(.+):(\d+)$/.exec(href) : null;
       if (m && FILES[m[1]] === CODE.f) ranges.push({ a: +m[2], b: +m[2] });
@@ -4297,7 +4752,7 @@
     if ((m = /^code\/(.+?):(\d+)$/.exec(x)) && FILES[m[1]]) return "n:" + m[1] + ":" + m[2];
     if ((m = /^code\/(.+)$/.exec(x)) && FILES[m[1]]) return "f:" + m[1];
     if ((m = /^raw\/(.+)$/.exec(x)) && FILES[m[1]]) return "f:" + m[1];
-    if ((m = /^s\/(\d+)$/.exec(x)) && D.symbols[m[1]]) return "s:" + m[1];
+    if ((m = /^s\/(\d+)(?:\?flow=1|\/flow)?$/.exec(x)) && D.symbols[m[1]]) return "s:" + m[1];
     if ((m = /^d\/(.+)$/.exec(x))) return "d:" + m[1];
     if ((m = /^eq\/(.+)$/.exec(x)) && D.math[m[1]]) return "eq:" + m[1];
     return null;
@@ -4976,7 +5431,7 @@
       setPanel("#f/" + r.path, filePanel(FILES[r.path]));
     } else if (r.t === "missing") renderMissing(r); else if (r.t === "symbol") {
       var s = D.symbols[r.id];
-      renderCode(D.files[s.f], 0, s);
+      renderCode(D.files[s.f], 0, s, false, !!r.flow);
       setPanel("#s/" + r.id, symbolPanel(s));
     }
     var last = c[c.length - 1];
