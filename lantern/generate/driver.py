@@ -3564,20 +3564,42 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
             rel = f"files/{p}.json"
             doc = dict(parts.get(rel) or {"path": p})
             orig_regs = doc.get("regions") or []
-            # Keep non-baseline regions that do not overlap new ranges, PLUS always keep reviewed regions,
-            # remapping parent indices cleanly so surviving children never dangle
+            # Keep reviewed regions plus non-baseline region families that do not overlap any new range.
+            # Drop overlapping non-reviewed families atomically (root + descendants) so parents never lose children.
             new_ranges = [tuple(fn["lines"]) for fn, _ in fn_list]
-            kept_idx = []
+            reviewed_idx = set()
             reviewed_ranges = []
             for idx, r in enumerate(orig_regs):
+                if _is_reviewed(r):
+                    reviewed_idx.add(idx)
+                    reviewed_ranges.append((r["lines"][0], r["lines"][1]))
+
+            def _root_of(idx):
+                cur = idx
+                seen_r = set()
+                while cur is not None and cur not in seen_r and 0 <= cur < len(orig_regs):
+                    seen_r.add(cur)
+                    par = orig_regs[cur].get("parent")
+                    if par is None or par == cur:
+                        return cur
+                    cur = par
+                return idx
+
+            bad_roots = set()
+            for idx, r in enumerate(orig_regs):
+                if idx in reviewed_idx:
+                    continue
                 if _is_baseline_or_empty(r):
+                    bad_roots.add(_root_of(idx))
                     continue
                 ra, rb = r["lines"][0], r["lines"][1]
-                if _is_reviewed(r):
-                    kept_idx.append(idx)
-                    reviewed_ranges.append((ra, rb))
-                elif not any(a <= ra and rb <= b for a, b in new_ranges):
-                    kept_idx.append(idx)
+                if any(not (rb < a or b < ra) for a, b in new_ranges):
+                    bad_roots.add(_root_of(idx))
+
+            kept_idx = [
+                idx for idx, r in enumerate(orig_regs)
+                if idx in reviewed_idx or (not _is_baseline_or_empty(r) and _root_of(idx) not in bad_roots)
+            ]
             old_to_new = {old_i: new_i for new_i, old_i in enumerate(kept_idx)}
             merged = []
             for old_i in kept_idx:

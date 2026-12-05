@@ -297,6 +297,36 @@ class TestUniversalFixes(unittest.TestCase):
         self.assertIn(("ca", "cb"), rp["transitions"])
         self.assertIn(("cb", "cc"), rp["transitions"])
 
+    def test_l4_region_merge_drops_shifted_overlapping_families_atomically(self):
+        repo = os.path.join(self.tmp, "l4_repo")
+        os.makedirs(os.path.join(repo, "src"))
+        with open(os.path.join(repo, "lantern.toml"), "w", encoding="utf-8") as f:
+            f.write('[project]\nname = "l4demo"\n[index]\nlanguages = ["python"]\n')
+        # A 35-line function so preslice_functions slices it at Level 4
+        body = ["def big_fn(x):"] + [f"    x = x + {i}" for i in range(1, 35)] + ["    return x"]
+        with open(os.path.join(repo, "src", "big.py"), "w", encoding="utf-8") as f:
+            f.write("\n".join(body) + "\n")
+
+        idx = os.path.join(self.tmp, "l4_idx.sqlite")
+        pkg = os.path.join(self.tmp, "l4_pkg")
+        kdir = os.path.join(self.tmp, "l4_know")
+        run_index(repo, db_path=idx, log=lambda _: None)
+        prepare(repo, pkg, index=idx, log=lambda _: None)
+        st1 = run_generation(pkg, kdir, repo, level=4, backend=MockGenerateBackend(),
+                             cache_dir=os.path.join(self.tmp, "l4_c1"), log=lambda _: None)
+        self.assertEqual(st1["check_errors"], 0, st1.get("check_error_samples"))
+
+        # Insert 2 leading lines so function shifts down by 2 (partial overlap with previous L4 regions!)
+        with open(os.path.join(repo, "src", "big.py"), "w", encoding="utf-8") as f:
+            f.write("# header 1\n# header 2\n" + "\n".join(body) + "\n")
+        idx2 = os.path.join(self.tmp, "l4_idx2.sqlite")
+        pkg2 = os.path.join(self.tmp, "l4_pkg2")
+        run_index(repo, db_path=idx2, log=lambda _: None)
+        prepare(repo, pkg2, index=idx2, log=lambda _: None)
+        st2 = run_generation(pkg2, kdir, repo, level=4, backend=MockGenerateBackend(),
+                             cache_dir=os.path.join(self.tmp, "l4_c2"), log=lambda _: None)
+        self.assertEqual(st2["check_errors"], 0, st2.get("check_error_samples"))
+
 
 if __name__ == "__main__":
     unittest.main()
