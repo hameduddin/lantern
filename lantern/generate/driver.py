@@ -396,7 +396,7 @@ def _validate_cluster_cards_batch(data, expected_atom_ids):
     return errs
 
 
-def _stale_files(pkg_dir, knowledge_dir, inv):
+def _stale_files(pkg_dir, knowledge_dir, inv, repo=None):
     """Determine stale files from MANIFEST.json --since info plus existing knowledge hashes."""
     stale = set()
     manifest = load_pkg(pkg_dir, "MANIFEST.json")
@@ -406,7 +406,7 @@ def _stale_files(pkg_dir, knowledge_dir, inv):
             if p in inv:
                 stale.add(p)
 
-    # Also check existing knowledge directory for missing, baseline-only, or hash-mismatched file notes
+    # Also check existing knowledge directory for missing, baseline-only, or hash-mismatched file notes/regions
     if knowledge_dir and os.path.isdir(knowledge_dir):
         parts = K.read_dir(knowledge_dir)
         for p, meta in inv.items():
@@ -415,12 +415,187 @@ def _stale_files(pkg_dir, knowledge_dir, inv):
             note = doc.get("note")
             if not note or _is_baseline_or_empty(note):
                 stale.add(p)
+                continue
             elif cur_sha and note.get("sha256") and note.get("sha256") != cur_sha:
                 stale.add(p)
+                continue
+            # Check if any existing non-baseline region hash no longer matches current source lines
+            if repo and doc.get("regions"):
+                fpath = os.path.join(repo, p)
+                if os.path.isfile(fpath):
+                    with open(fpath, "rb") as rf:
+                        flines = rf.read().decode("utf-8", "replace").split("\n")
+                    for r in doc.get("regions") or []:
+                        rsha = r.get("sha256")
+                        rng = r.get("lines") or []
+                        if rsha and len(rng) == 2 and not _is_baseline_or_empty(r):
+                            a, b = rng
+                            if a < 1 or b > len(flines) or rsha not in reanchor_mod.line_hashes(flines, a, b):
+                                stale.add(p)
+                                break
     elif not stale:
         # No knowledge dir and no --since: every indexed file needs initial notes
         stale.update(inv)
     return sorted(stale)
+
+
+def _prepare_incremental_update(pkg_dir, knowledge_dir, repo, inv, log=print):
+    """Prepare an existing knowledge directory for incremental --update regeneration.
+
+    1. Re-anchors shifted regions and refreshes comment-only edits without LLM calls.
+    2. Prunes files removed from the index from files/, concepts.json, and layers.json.
+    3. Places newly added files into the best-matching existing leaf concept and layer
+       (by neighbor edge votes, then sibling folder votes) when structure is unchanged.
+    """
+    summary = {
+        "reanchored_regions": 0,
+        "reanchored_notes": 0,
+        "pruned_files": [],
+        "placed_files": [],
+        "structure_changed": _structure_changed(pkg_dir, knowledge_dir),
+    }
+    if not knowledge_dir or not os.path.isdir(knowledge_dir):
+        return summary
+
+    index_path = os.path.join(pkg_dir, "index.sqlite")
+    # 1. Re-anchor existing notes & regions first so pure line shifts need 0 LLM calls
+    try:
+        rep = reanchor_mod.reanchor(knowledge_dir, repo, index=index_path, write=True, log=lambda _: None)
+        summary["reanchored_regions"] = (
+            rep.get("exact", 0) + rep.get("comments", 0) + rep.get("absorbed", 0) + rep.get("window", 0)
+        )
+        summary["reanchored_notes"] = rep.get("file_notes_refreshed", 0) + rep.get("symbol_notes_refreshed", 0)
+    except Exception:
+        pass
+
+    parts = K.read_dir(knowledge_dir)
+    valid_paths = set(inv)
+    pruned = set()
+
+    # 2. Prune deleted file docs from knowledge_dir/files/
+    for rel in list(parts.keys()):
+        if rel.startswith("files/") and rel.endswith(".json"):
+            p = rel[6:-5]
+            if p not in valid_paths:
+                fp = os.path.join(knowledge_dir, rel)
+                if os.path.isfile(fp):
+                    os.remove(fp)
+                parts.pop(rel, None)
+                pruned.add(p)
+
+    # Prune deleted members from concepts.json and layers.json
+    cdoc = parts.get("concepts.json")
+    cons = (cdoc or {}).get("concepts") or []
+    cons_dirty = False
+    for c in cons:
+        old_m = c.get("members") or []
+        new_m = [m for m in old_m if m in valid_paths]
+        if len(new_m) != len(old_m):
+            pruned.update(set(old_m) - set(new_m))
+            c["members"] = new_m
+            cons_dirty = True
+
+    ldoc = parts.get("layers.json")
+    lays = (ldoc or {}).get("layers") or []
+    lays_dirty = False
+    for lay in lays:
+        old_m = lay.get("members") or []
+        new_m = [m for m in old_m if m in valid_paths]
+        if len(new_m) != len(old_m):
+            pruned.update(set(old_m) - set(new_m))
+            lay["members"] = new_m
+            lays_dirty = True
+
+    summary["pruned_files"] = sorted(pruned)
+
+    # 3. Place newly added files into existing concepts & layers when structure did not change
+    if not summary["structure_changed"] and cons:
+        placed_in_concepts = {m for c in cons for m in (c.get("members") or [])}
+        placed_in_layers = {m for lay in lays for m in (lay.get("members") or [])}
+        unplaced_c = sorted(valid_paths - placed_in_concepts)
+        unplaced_l = sorted(valid_paths - placed_in_layers)
+
+        if unplaced_c or unplaced_l:
+            # Build undirected inter-file adjacency weights from index.sqlite
+            adj = {}
+            if os.path.isfile(index_path):
+                import sqlite3
+                con = sqlite3.connect(f"file:{index_path}?mode=ro", uri=True)
+                try:
+                    row = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()
+                    if row:
+                        cid = row[0]
+                        fmap = {fid: fp for fid, fp in con.execute("SELECT id, path FROM files WHERE commit_id=?", (cid,))}
+                        for fa, fb, w in con.execute(
+                            "SELECT src_file_id, dst_file_id, COUNT(*) FROM relationships "
+                            "WHERE commit_id=? AND src_file_id IS NOT NULL AND dst_file_id IS NOT NULL "
+                            "GROUP BY src_file_id, dst_file_id",
+                            (cid,),
+                        ):
+                            pa, pb = fmap.get(fa), fmap.get(fb)
+                            if pa and pb and pa != pb:
+                                adj.setdefault(pa, {})[pb] = adj.get(pa, {}).get(pb, 0) + w
+                                adj.setdefault(pb, {})[pa] = adj.get(pb, {}).get(pa, 0) + w
+                finally:
+                    con.close()
+
+            def _best_bucket(path, owner_map, fallback_id):
+                votes = {}
+                for nb, w in (adj.get(path) or {}).items():
+                    b = owner_map.get(nb)
+                    if b:
+                        votes[b] = votes.get(b, 0) + w * 10
+                d = os.path.dirname(path)
+                for other, b in owner_map.items():
+                    if os.path.dirname(other) == d:
+                        votes[b] = votes.get(b, 0) + 3
+                if not votes and d:
+                    top_d = d.split("/")[0]
+                    for other, b in owner_map.items():
+                        if other.split("/")[0] == top_d:
+                            votes[b] = votes.get(b, 0) + 1
+                if votes:
+                    return max(sorted(votes), key=lambda k: votes[k])
+                return fallback_id
+
+            if unplaced_c:
+                parent_ids = {c.get("parent") for c in cons if c.get("parent")}
+                leaves = [c for c in cons if c.get("id") not in parent_ids] or cons
+                c_owner = {m: c["id"] for c in leaves for m in (c.get("members") or [])}
+                c_by_id = {c["id"]: c for c in cons}
+                fallback_c = leaves[0]["id"]
+                for p in unplaced_c:
+                    cid = _best_bucket(p, c_owner, fallback_c)
+                    c_by_id[cid].setdefault("members", []).append(p)
+                    c_by_id[cid]["members"] = sorted(set(c_by_id[cid]["members"]))
+                    c_owner[p] = cid
+                    cons_dirty = True
+
+            if unplaced_l and lays:
+                l_owner = {m: lay["id"] for lay in lays for m in (lay.get("members") or [])}
+                l_by_id = {lay["id"]: lay for lay in lays}
+                non_side = [lay for lay in lays if not lay.get("side")]
+                fallback_l = (non_side[-1] if non_side else lays[0])["id"]
+                for p in unplaced_l:
+                    lid = _best_bucket(p, l_owner, fallback_l)
+                    l_by_id[lid].setdefault("members", []).append(p)
+                    l_by_id[lid]["members"] = sorted(set(l_by_id[lid]["members"]))
+                    l_owner[p] = lid
+                    lays_dirty = True
+
+            summary["placed_files"] = sorted(set(unplaced_c) | set(unplaced_l))
+
+    if cons_dirty and cdoc is not None:
+        with open(os.path.join(knowledge_dir, "concepts.json"), "w", encoding="utf-8") as f:
+            f.write(K.dumps(cdoc))
+    if lays_dirty and ldoc is not None:
+        with open(os.path.join(knowledge_dir, "layers.json"), "w", encoding="utf-8") as f:
+            f.write(K.dumps(ldoc))
+
+    if summary["reanchored_regions"] or summary["pruned_files"] or summary["placed_files"]:
+        log(f"incremental update: reanchored {summary['reanchored_regions']} regions / {summary['reanchored_notes']} notes, "
+            f"pruned {len(summary['pruned_files'])} deleted files, placed {len(summary['placed_files'])} new files")
+    return summary
 
 
 def _structure_changed(pkg_dir, knowledge_dir):
@@ -471,7 +646,7 @@ def _concept_subtree_files(content, concept_id):
     return out
 
 
-def select_scope(pkg_dir, knowledge_dir, only=None):
+def select_scope(pkg_dir, knowledge_dir, only=None, repo=None):
     """Resolve --only selector into a sorted list of indexed file paths.
 
     Supported forms (comma-separated, unioned):
@@ -513,7 +688,7 @@ def select_scope(pkg_dir, knowledge_dir, only=None):
         elif low == "core":
             chosen.update(p for p in all_paths if (inv[p].get("class") or "code") == "code")
         elif low == "stale":
-            chosen.update(_stale_files(pkg_dir, knowledge_dir, inv))
+            chosen.update(_stale_files(pkg_dir, knowledge_dir, inv, repo=repo))
         elif low.startswith("top:"):
             val = tok[4:].strip()
             if val.endswith("%"):
@@ -2518,10 +2693,12 @@ def plan_generation(pkg_dir, knowledge_dir, repo, level=1, only=None, skip_docum
                     audit_n=0, cache_dir=None, backend_name="claude-cli",
                     model_high=None, model_fast=None, batch_tokens=None,
                     batch_files=None, map_reduce_threshold=None,
-                    settings_overrides=None, cfg=None):
+                    settings_overrides=None, cfg=None, update=False):
     """Build the exact deterministic work plan before any LLM call (used by --dry-run and reporting)."""
     if level not in LEVELS:
         raise ValueError(f"level must be 0..4, got {level}")
+    if update and not only:
+        only = "stale"
     cfg = cfg or resolve_config(None, repo=repo, knowledge=knowledge_dir if os.path.isdir(knowledge_dir) else None)
     ov = dict(settings_overrides or {})
     if batch_tokens is not None:
@@ -2534,7 +2711,7 @@ def plan_generation(pkg_dir, knowledge_dir, repo, level=1, only=None, skip_docum
 
     inv_rows = load_pkg(pkg_dir, "skeleton/inventory.json")
     inv = {r["path"]: r for r in inv_rows}
-    selected = select_scope(pkg_dir, knowledge_dir, only=only)
+    selected = select_scope(pkg_dir, knowledge_dir, only=only, repo=repo)
     cache = ResponseCache(cache_dir) if cache_dir else ResponseCache(None)
     project_name = cfg.name or os.path.basename(os.path.abspath(repo))
     atoms_all = build_file_atoms(pkg_dir) if inv else []
@@ -2542,7 +2719,7 @@ def plan_generation(pkg_dir, knowledge_dir, repo, level=1, only=None, skip_docum
     if not core_atoms_plan:
         core_atoms_plan = [a for a in atoms_all if a["class"] != "test"] or atoms_all
     use_map_reduce = len(core_atoms_plan) > int(gs["map_reduce_threshold"])
-    stale_only = bool(only and only.strip().lower() == "stale")
+    stale_only = bool(update or (only and only.strip().lower() == "stale"))
     run_l1 = level >= 1 and bool(atoms_all) and (not stale_only or _structure_changed(pkg_dir, knowledge_dir))
 
     stages = []
@@ -2685,10 +2862,12 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
                    cmd=None, base_url=None, cache_dir=None, skip_documented=False,
                    audit_n=0, workers=1, batch_tokens=None, batch_files=None,
                    map_reduce_threshold=None, settings_overrides=None,
-                   dry_run=False, config=None, log=print, date=None):
+                   dry_run=False, config=None, log=print, date=None, update=False):
     """Run the deterministic knowledge generator at the chosen exploration level (0..4)."""
     if level not in LEVELS:
         raise ValueError(f"level must be 0..4, got {level}")
+    if update and not only:
+        only = "stale"
     date = date or datetime.date.today().isoformat()
     cfg = resolve_config(config, repo=repo, knowledge=knowledge_dir if os.path.isdir(knowledge_dir) else None)
     ov = dict(settings_overrides or {})
@@ -2708,7 +2887,7 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
             skip_documented=skip_documented, audit_n=audit_n, cache_dir=cache_dir,
             backend_name=backend.name if backend else backend_name,
             model_high=model_high, model_fast=model_fast,
-            settings_overrides=ov, cfg=cfg,
+            settings_overrides=ov, cfg=cfg, update=update,
         )
         log(f"generate plan (level {level}: {plan['level_description']})")
         log(f"  scope: {plan['scope']} ({plan['selected_files']} of {plan['indexed_files']} indexed files)")
@@ -2722,8 +2901,14 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
             f"(hard ceiling with repairs: {plan['max_possible_calls_with_repairs']} calls)")
         return plan
 
-    # Always ensure Level 0 baseline exists first (0 LLM calls, preserves non-baseline items)
+    # Incremental update: re-anchor, prune deleted files, and place new files BEFORE baseline/L1
     t_run_start = time.monotonic()
+    update_summary = None
+    if update and os.path.isdir(knowledge_dir):
+        inv_pre = {r["path"]: r for r in load_pkg(pkg_dir, "skeleton/inventory.json")}
+        update_summary = _prepare_incremental_update(pkg_dir, knowledge_dir, repo, inv_pre, log=log)
+
+    # Always ensure Level 0 baseline exists first (0 LLM calls, preserves non-baseline items)
     t_l0 = time.monotonic()
     baseline_summary = build_baseline(pkg_dir, knowledge_dir, repo, cfg=cfg, log=log, date=date)
     t_l0_secs = round(time.monotonic() - t_l0, 2)
@@ -2731,6 +2916,7 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
     stats = {
         "level": level,
         "scope": only or "all",
+        "update": update_summary,
         "settings": gs,
         "regimes": {},
         "llm_calls": 0,
@@ -2814,7 +3000,7 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
         return results
 
     # ---- Level 1: Descriptors (4-regime), Concepts, Project Summary, Layers, Glossary ----
-    stale_only = bool(only and only.strip().lower() == "stale")
+    stale_only = bool(update or (only and only.strip().lower() == "stale"))
     atoms = build_file_atoms(pkg_dir) if inv else []
     core_atoms = [a for a in atoms if a["class"] == "code"]
     test_atoms = [a for a in atoms if a["class"] == "test"]
@@ -3132,7 +3318,10 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
             elif errs_g:
                 stats["findings"].append({"query": q_gl.id, "errors": errs_g})
 
-    selected = select_scope(pkg_dir, knowledge_dir, only=only)
+    selected = select_scope(pkg_dir, knowledge_dir, only=only, repo=repo)
+    if update_summary is not None:
+        update_summary["stale_files"] = list(selected)
+        update_summary["preserved_files"] = max(0, len(inv) - len(selected))
     resolver = index_resolver(index_path, cfg, repo, set(), K.load(knowledge_dir))
 
     # ---- Level 2: File Notes (only when level == 2; skips files already populated by descriptors) ----

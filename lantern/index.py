@@ -9,8 +9,8 @@ import subprocess
 import time
 
 from lantern import backends, plugins
-from lantern.backends import python_backend
-from lantern.config import CXX, load_config
+from lantern.backends import python_backend, ts_backend
+from lantern.config import CXX, TS_JS, load_config
 from lantern.model import IndexData, RelRec
 
 SCHEMA = os.path.join(os.path.dirname(__file__), "schema.sql")
@@ -76,6 +76,11 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
     if "python" in cfg.languages:
         py = python_backend.run(repo, cfg, [p for p in files if cfg.language_of(p) == "python"], log)
         data = py if data is None else merge(data, py)
+    if any(lang in TS_JS for lang in cfg.languages):
+        ts_files = [p for p in files if cfg.language_of(p) in TS_JS]
+        if ts_files:
+            ts = ts_backend.run(repo, cfg, ts_files, log)
+            data = ts if data is None else merge(data, ts)
     if data is None:
         data = IndexData(indexer="none")
     shown = data.warnings if max_warnings is None else data.warnings[:max_warnings]

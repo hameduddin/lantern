@@ -333,7 +333,7 @@
   // Where the own name starts in a qualified name: after the last scope separator outside brackets,
   // "::" in C and C++, "." in Python (lang is the file's language); -1 when there is none
   function qualSplit(q, lang) {
-    var dot = lang === "python", depth = 0, at = -1;
+    var dot = lang === "python" || lang === "typescript" || lang === "javascript", depth = 0, at = -1;
     for (var i = 0; i < q.length; i++) {
       var c = q.charAt(i);
       if (c === "<" || c === "(" || c === "[") depth++;
@@ -2588,11 +2588,13 @@
   // ------------------------------------------------------------------ code
   var CPP_KW = words("alignas alignof asm auto bool break case catch char char8_t char16_t char32_t class concept const consteval constexpr constinit const_cast continue co_await co_return co_yield decltype default delete do double dynamic_cast else enum explicit export extern false final float for friend goto if inline int long mutable namespace new noexcept nullptr operator override private protected public register reinterpret_cast requires return short signed sizeof static static_assert static_cast struct switch template this thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t while");
   var PY_KW = words("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield self");
+  var JS_KW = words("abstract as async await break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in instanceof interface keyof let namespace new null of override private protected public readonly require return satisfies set static super switch this throw true try type typeof undefined var void while with yield");
   function words(s) { var o = {}; s.split(" ").forEach(function (w) { o[w] = 1; }); return o; }
   function langOf(path) {
     var ext = (path.split(".").pop() || "").toLowerCase();
     if (/^(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|cu|cuh|ipp|tpp)$/.test(ext)) return "c";
     if (ext === "py") return "py";
+    if (/^(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(ext)) return "js";
     if (/^(toml|sh|cmake|txt|yml|yaml)$/.test(ext) || base(path) === "CMakeLists.txt") return "hash";
     return "plain";
   }
@@ -2620,7 +2622,7 @@
     return best;
   }
   function lineHtml(text, lang, occs, state, f) {
-    var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : CPP_KW;
+    var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : lang === "js" ? JS_KW : CPP_KW;
     var at = {};
     (occs || []).forEach(function (o) { at[o[1] - 1] = o; });
     function span(cls, s) { return '<span class="' + cls + '">' + s + "</span>"; }
@@ -2635,12 +2637,13 @@
         continue;
       }
       var ch = text[i], rest = text.slice(i);
-      if (lang === "c" && rest.indexOf("//") === 0 || (lang !== "c" && ch === "#")) {
+      var cLike = lang === "c" || lang === "js";
+      if (cLike && rest.indexOf("//") === 0 || (!cLike && ch === "#")) {
         out += span("c", imLinks(esc(rest)));
         break;
       }
-      if (lang === "c" && rest.indexOf("/*") === 0) { state.block = true; out += span("c", "/*"); i += 2; continue; }
-      if (ch === '"' || ch === "'") {
+      if (cLike && rest.indexOf("/*") === 0) { state.block = true; out += span("c", "/*"); i += 2; continue; }
+      if (ch === '"' || ch === "'" || (lang === "js" && ch === "`")) {
         var k = i + 1;
         while (k < n && text[k] !== ch) k += text[k] === "\\" ? 2 : 1;
         out += span("s", esc(text.slice(i, k + 1)));

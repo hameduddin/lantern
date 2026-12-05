@@ -37,12 +37,15 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
 
 ## Commands
 
+    lantern run      <repo> (--out <page.html> | --dir <outdir>) [--level 0..4] [--only <scope>] [--update]
+                     [--backend <claude-cli|agy-cli|anthropic-api|openai|deepseek|gemini|openai-compat|cmd|none>]
+                     [--workers N] [--skip-documented] [--embed-db] [--math <dir>] [--compdb <file>] [--config lantern.toml]
     lantern index    <repo> --db <name.index.sqlite> [--compdb <compile_commands.json>] [--config lantern.toml] [--jobs N]
     lantern prepare  <repo> --out <package> [--config lantern.toml] [--since <package>] [--index <name.index.sqlite>]
     lantern packs    <package> (--knowledge <dir> | --pilot --files <a,b,...|@list>) --pack-tokens N [--style <card.md>]
     lantern checks   <package> <check> [options] [--out <result.json>]      # exit 0 pass, 1 fail
     lantern generate <package> --knowledge <repo>/docs/lantern [--repo <repo>] --level <0..4>
-                     [--only <scope>] [--backend <claude-cli|agy-cli|anthropic-api|openai-compat|gemini-api|cmd|none>]
+                     [--only <scope>] [--update] [--backend <claude-cli|agy-cli|anthropic-api|openai|deepseek|gemini|openai-compat|cmd|none>]
                      [--model-high <m>] [--model-fast <m>] [--skip-documented] [--audit N] [--workers N] [--dry-run]
     lantern build-db --index <name.index.sqlite> --knowledge <repo>/docs/lantern --math <repo>/docs/math
                      --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
@@ -59,8 +62,28 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
 
 The pipeline: `index` reads the code (the index database, rebuildable); `build-db` adds the
 knowledge files and the math notes (the knowledge database); `build` renders the page from the
-knowledge database only, without an LLM, in seconds. Both databases are generated and stay out of
-git; the knowledge files are versioned with the code they describe.
+knowledge database only, without an LLM, in seconds. `lantern run <repo> --dir out --level 1`
+runs the full six-step pipeline (`index` -> `prepare` -> `generate` -> `fill-regions` -> `build-db`
+-> `build`) in one command, and `--update` incrementally re-anchors shifted regions, prunes deleted
+files, places newly added files, and regenerates only stale items. Both databases are generated and
+stay out of git; the knowledge files are versioned with the code they describe.
+
+### Viewer highlights
+
+* **Canvas default layout (`V` toggles Panes):** diagrams fill the window with vector zoom and pan,
+  a right-side `Details` explanation sheet (`i`), collapsible level headers (`Hide info`), and
+  capped expandable folder lists.
+* **Decluttered diagrams:** tiered architectural block rows, polyline arrows snapped cleanly to
+  rounded rectangle borders, merged mutual edges, backbone pruning on dense code-only views,
+  clickable `+N more` overflow menus, and hover focus dimming.
+* **Architecture deepening layers:** color-coded `L1..LN` bands with a `Top -> Base` depth rail,
+  downward link counts and upward break badges between layers, individual and global collapse
+  toggles, and live trace badges on collapsed layers.
+* **Compact file overviews:** `Compact | List | Cards` toggle bar, live filter box, and collapsible
+  folder groups wherever files are listed.
+* **Clickable level ladder & Export menu:** every populated level in the breadcrumb ladder jumps up
+  or opens a scoped filterable picker; the top-bar Export menu always offers SVG diagram and JSON
+  overview downloads alongside any embedded database or source zip exports.
 
 For vesuvius (config and knowledge in `docs/lantern` of the vesuvius repo):
 
@@ -911,6 +934,12 @@ All produce the same records (`lantern/model.py`) and share the loader (`lantern
   files. Function and method bodies also populate `statements` (`for`, `while`, `if`, `else`, `try`,
   `catch`, `with`, `switch`, `case`, `return`, `throw`, `assert`, `assign`, `call`, `decl`). Calls
   through other objects are not resolved.
+* `lantern/backends/ts_backend.py` (languages = ["typescript", "javascript"]): stdlib-only
+  deterministic tokenizer/parser covering `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and
+  `.cjs`. Extracts functions, arrow functions, classes, constructors, methods, interfaces, type
+  aliases, enums, namespaces, JSDoc comments, ES module and CommonJS `require` imports (including
+  `.js` -> `.ts`/`.tsx` ESM resolution), cross-file calls, type uses, inheritance, and control-flow
+  `statements` for `fill-regions` and Level 4 region slicing.
 
 ## Roadmap
 

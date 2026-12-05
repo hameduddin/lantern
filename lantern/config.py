@@ -16,11 +16,15 @@ LANGUAGE_EXTENSIONS = {
     "cpp": [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h", ".ipp", ".tpp", ".inl", ".cu", ".cuh"],
     "c": [".c"],
     "python": [".py"],
+    "typescript": [".ts", ".tsx", ".mts", ".cts"],
+    "javascript": [".js", ".jsx", ".mjs", ".cjs"],
 }
 CXX = ("cpp", "c")
+TS_JS = ("typescript", "javascript")
 
 DEFAULT_EXCLUDE = [
     "third_party/**", "thirdparty/**", "external/**", "extern/**", "vendor/**",
+    "node_modules/**", "dist/**", ".next/**",
     "build/**", "build-*/**", "build_*/**", "cmake-build-*/**", ".git/**",
 ]
 

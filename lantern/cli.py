@@ -111,6 +111,8 @@ def main(argv=None):
     p.add_argument("--llm-timeout", type=int, help="per-call LLM timeout in seconds (default 240)")
     p.add_argument("--llm-max-tokens", type=int, help="max output tokens for API/OpenAI-compat backends (default 8192)")
     p.add_argument("--llm-context-tokens", type=int, help="auto-scale batch token budgets for small-context local models (e.g. 8192)")
+    p.add_argument("--update", action="store_true",
+                   help="incremental update: re-anchor shifted regions, prune deleted files, place new files, and regenerate only stale items")
     p.add_argument("--dry-run", action="store_true", help="print the exact query plan and exit without calling any LLM")
     p.add_argument("--json", action="store_true", help="with --dry-run, print the query plan as JSON")
     p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
@@ -175,7 +177,7 @@ def main(argv=None):
     p.add_argument("--math", help="directory with anchors.tsv")
     p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
 
-    p = sub.add_parser("fill-regions", help="give every uncovered line of every indexed C++ file an auto region")
+    p = sub.add_parser("fill-regions", help="give every uncovered line of every indexed source file an auto region")
     p.add_argument("--knowledge", required=True)
     p.add_argument("--index", required=True)
     p.add_argument("--repo", required=True)
@@ -184,6 +186,33 @@ def main(argv=None):
 
     p = sub.add_parser("info", help="print counts for an index")
     p.add_argument("--db", required=True)
+
+    p = sub.add_parser("run", help="one-command pipeline: index -> prepare -> generate -> fill-regions -> build-db -> build")
+    p.add_argument("repo", help="repository root")
+    p.add_argument("--out", help="single self-contained HTML file to write")
+    p.add_argument("--dir", dest="out_dir", help="output directory for a chunked offline build (index.html + data/*.js)")
+    p.add_argument("--knowledge", help="knowledge directory (default: <work>/knowledge)")
+    p.add_argument("--work", help="working directory for index, prepare package, and knowledge DB (default: .lantern-work)")
+    p.add_argument("--level", type=int, choices=[0, 1, 2, 3, 4], default=1, help="generation depth 0..4 (default 1)")
+    p.add_argument("--only", help="scope selector for Levels 2-4 (e.g. top:10%%, core, stale, globs)")
+    p.add_argument("--update", action="store_true", help="incremental update: re-anchor and regenerate only stale items")
+    p.add_argument("--backend", default="claude-cli",
+                   choices=["none", "claude-cli", "agy-cli", "anthropic-api", "openai", "deepseek",
+                            "gemini", "gemini-api", "openai-compat", "cmd"],
+                   help="LLM backend for Levels 1-4 (default claude-cli)")
+    p.add_argument("--model-high", help="model name for Level 1 architecture queries")
+    p.add_argument("--model-fast", help="model name for Levels 2-4 batch queries")
+    p.add_argument("--workers", type=int, default=4, help="parallel workers for batch queries (default 4)")
+    p.add_argument("--skip-documented", action="store_true", help="skip symbols that already have a doc comment in source")
+    p.add_argument("--no-fill", action="store_true", help="skip deterministic fill-regions step")
+    p.add_argument("--embed-db", action="store_true", help="embed the knowledge database in the Export menu")
+    p.add_argument("--snapshot", action="store_true", help="embed the indexed source files in the Export menu")
+    p.add_argument("--snapshot-max-mb", type=float, default=50, help="export size cap in MB (default 50)")
+    p.add_argument("--math", help="optional LaTeX math notes directory")
+    p.add_argument("--compdb", help="compile_commands.json (for C/C++ repos)")
+    p.add_argument("--config", help="lantern.toml path")
+    p.add_argument("--jobs", type=int, help="parallel indexing workers")
+    p.add_argument("--dot", help="Graphviz dot binary")
 
     a = ap.parse_args(argv)
     if a.cmd == "index":
@@ -280,7 +309,7 @@ def main(argv=None):
                 cmd=a.backend_cmd, base_url=a.base_url, cache_dir=a.cache,
                 skip_documented=a.skip_documented, audit_n=a.audit,
                 workers=a.workers, settings_overrides=gen_overrides,
-                dry_run=a.dry_run, config=a.config,
+                dry_run=a.dry_run, config=a.config, update=a.update,
                 log=(lambda _: None) if (a.dry_run and a.json) else (lambda m: print(m, flush=True)),
             )
         except (LLMError, ValueError) as e:
@@ -377,5 +406,61 @@ def main(argv=None):
             for r in db.execute("SELECT kind, COUNT(*) n FROM relationships WHERE commit_id=? GROUP BY kind",
                                 (c["id"],)):
                 print(f"    {r['kind']:12s}{r['n']}")
+        return 0
+    if a.cmd == "run":
+        from lantern.build import build, build_dir
+        from lantern.export import ExportError
+        from lantern.fill import run as fill_run
+        from lantern.generate.driver import run_generation
+        from lantern.generate.llm import LLMError
+        from lantern.index import run_index
+        from lantern.kdb import build_db
+        from lantern.prepare import prepare
+
+        if not os.path.isdir(a.repo):
+            sys.exit(f"no such directory: {a.repo}")
+        if bool(a.out) == bool(a.out_dir):
+            sys.exit("lantern run: give exactly one of --out <page.html> or --dir <outdir>")
+        work = os.path.abspath(a.work or os.path.join(os.path.dirname(os.path.abspath(a.out or a.out_dir)), ".lantern-work"))
+        os.makedirs(work, exist_ok=True)
+        idx_db = os.path.join(work, "index.sqlite")
+        pkg_dir = os.path.join(work, "pkg")
+        kdir = os.path.abspath(a.knowledge or os.path.join(work, "knowledge"))
+        kdb_path = os.path.join(work, "lantern.sqlite")
+        cache_dir = os.path.join(work, "llm-cache")
+        log = lambda m: print(m, flush=True)
+
+        overrides = {}
+        if a.jobs is not None:
+            overrides["jobs"] = a.jobs
+        log("==> [1/6] index")
+        run_index(a.repo, compdb=a.compdb, db_path=idx_db, config_path=a.config, log=log, overrides=overrides)
+        log("==> [2/6] prepare")
+        prepare(a.repo, pkg_dir, config_path=a.config, index=idx_db, log=log)
+        log(f"==> [3/6] generate (level {a.level}{', --update' if a.update else ''})")
+        try:
+            run_generation(
+                pkg_dir, kdir, a.repo, level=a.level, only=a.only,
+                backend_name="none" if a.level == 0 else a.backend,
+                model_high=a.model_high, model_fast=a.model_fast,
+                cache_dir=cache_dir, skip_documented=a.skip_documented,
+                workers=a.workers, config=a.config, update=a.update, log=log,
+            )
+        except (LLMError, ValueError) as e:
+            sys.exit(f"lantern run: {e}")
+        if not a.no_fill:
+            log("==> [4/6] fill-regions")
+            fill_run(kdir, idx_db, a.repo, write=True, log=log, config=a.config)
+        log("==> [5/6] build-db")
+        build_db(idx_db, kdir, kdb_path, math_dir=a.math, log=log, config=a.config)
+        log("==> [6/6] build")
+        kinds = [k for k, on in (("files", a.snapshot), ("database", a.embed_db)) if on]
+        try:
+            if a.out_dir:
+                build_dir(kdb_path, a.out_dir, dot=a.dot, log=log, exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb)
+            else:
+                build(kdb_path, a.out, dot=a.dot, log=log, exports=kinds, repo=a.repo, max_mb=a.snapshot_max_mb)
+        except ExportError as e:
+            sys.exit(f"lantern run: {e}")
         return 0
     return 1

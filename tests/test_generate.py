@@ -1211,6 +1211,69 @@ class TestGenerate(unittest.TestCase):
         self.assertLessEqual(chk["gates"]["2 size"]["numbers"]["max_children"], 9)
         self.assertLessEqual(chk["gates"]["2 size"]["numbers"]["max_files_per_group"], 40)
 
+    def test_incremental_update_reanchors_prunes_places_and_preserves(self):
+        """generate --update skips L1, prunes deleted files, places new files, and calls LLM only on stale files."""
+        import shutil
+        from lantern.index import run_index
+        from lantern.prepare import prepare
+
+        utmp = os.path.join(self.tmp, "inc_update")
+        repo = os.path.join(utmp, "repo")
+        os.makedirs(os.path.join(repo, "src"), exist_ok=True)
+        with open(os.path.join(repo, "lantern.toml"), "w", encoding="utf-8") as f:
+            f.write('[project]\nname = "incdemo"\n[index]\nlanguages = ["python"]\n')
+        with open(os.path.join(repo, "src", "alpha.py"), "w", encoding="utf-8") as f:
+            f.write("def alpha_fn(x):\n    return x + 1\n")
+        with open(os.path.join(repo, "src", "beta.py"), "w", encoding="utf-8") as f:
+            f.write("from src.alpha import alpha_fn\n\ndef beta_fn(x):\n    return alpha_fn(x) * 2\n")
+        with open(os.path.join(repo, "src", "obsolete.py"), "w", encoding="utf-8") as f:
+            f.write("def old_fn():\n    return 0\n")
+
+        idx1 = os.path.join(utmp, "idx1.sqlite")
+        pkg1 = os.path.join(utmp, "pkg1")
+        kdir = os.path.join(utmp, "knowledge")
+        run_index(repo, db_path=idx1, log=lambda _: None)
+        prepare(repo, pkg1, index=idx1, log=lambda _: None)
+
+        be1 = MockGenerateBackend()
+        st1 = run_generation(
+            pkg1, kdir, repo, level=3, backend=be1,
+            cache_dir=os.path.join(utmp, "cache"), log=lambda _: None,
+        )
+        self.assertEqual(st1["check_errors"], 0, st1.get("check_error_samples"))
+
+        # Mutate repo: modify alpha.py, add gamma.py (importing beta), delete obsolete.py; leave beta.py untouched
+        with open(os.path.join(repo, "src", "alpha.py"), "w", encoding="utf-8") as f:
+            f.write("def alpha_fn(x):\n    return x + 42\n")
+        with open(os.path.join(repo, "src", "gamma.py"), "w", encoding="utf-8") as f:
+            f.write("from src.beta import beta_fn\n\ndef gamma_fn(x):\n    return beta_fn(x) - 1\n")
+        os.remove(os.path.join(repo, "src", "obsolete.py"))
+
+        idx2 = os.path.join(utmp, "idx2.sqlite")
+        pkg2 = os.path.join(utmp, "pkg2")
+        run_index(repo, db_path=idx2, log=lambda _: None)
+        prepare(repo, pkg2, index=idx2, log=lambda _: None)
+
+        be2 = MockGenerateBackend()
+        st2 = run_generation(
+            pkg2, kdir, repo, level=3, backend=be2, update=True,
+            cache_dir=os.path.join(utmp, "cache2"), log=lambda _: None,
+        )
+        self.assertEqual(st2["check_errors"], 0, st2.get("check_error_samples"))
+        upd = st2["update"]
+        self.assertIsNotNone(upd)
+        self.assertIn("src/obsolete.py", upd["pruned_files"])
+        self.assertIn("src/gamma.py", upd["placed_files"])
+        self.assertIn("src/alpha.py", upd["stale_files"])
+        self.assertIn("src/gamma.py", upd["stale_files"])
+        self.assertNotIn("src/beta.py", upd["stale_files"])
+        self.assertEqual(upd["preserved_files"], 1)
+        # L1 did not re-run (only L3 batches for the 2 stale/new files, far fewer calls than full run)
+        self.assertLess(st2["llm_calls"], st1["llm_calls"])
+        self.assertLessEqual(st2["llm_calls"], 2)
+        self.assertFalse(os.path.exists(os.path.join(kdir, "files", "src", "obsolete.py.json")))
+        self.assertTrue(os.path.exists(os.path.join(kdir, "files", "src", "gamma.py.json")))
+
 
 if __name__ == "__main__":
     unittest.main()

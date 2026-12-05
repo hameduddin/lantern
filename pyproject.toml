@@ -1,7 +1,8 @@
 [project]
 name = "lantern"
-version = "0.1.0"
-description = "Index a code base into SQLite and explore and audit it on one web page"
+version = "0.2.0"
+description = "Index a code base into SQLite and explore and audit it in an offline HTML viewer"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 

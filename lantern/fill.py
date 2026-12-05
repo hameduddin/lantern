@@ -734,7 +734,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     paths = [(r[0], r[1] or "cpp") for r in con.execute(
-        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python') ORDER BY path", (cid,))]
+        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python', 'typescript', 'javascript') ORDER BY path", (cid,))]
     cfg = resolve_config(config, repo=repo, knowledge=knowledge)
     s = settings(cfg)
     comments.configure(cfg.comments, cfg.comment_labels)
