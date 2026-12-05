@@ -43,9 +43,9 @@
   function save(k, v) { try { if (STORE) STORE.setItem("lantern." + k, JSON.stringify(v)); } catch (e) { /* private mode */ } }
   var SET = load("prefs", {});
   [["notes", true], ["outline", true], ["log", true], ["imlabels", false], ["panel", true]].forEach(function (x) { if (typeof SET[x[0]] !== "boolean") SET[x[0]] = x[1]; });
-  // two layouts over the same data and routes: "panes" (three panes) or "canvas" (the diagram fills
-  // the window, the explanation opens in a side sheet)
-  if (SET.layout !== "canvas") SET.layout = "panes";
+  // two layouts over the same data and routes: "canvas" (default: the diagram fills the window,
+  // the explanation opens in a right-side sheet) or "panes" (three panes)
+  if (SET.layout !== "panes") SET.layout = "canvas";
   function savePrefs() { save("prefs", SET); }
 
   function $(id) { return document.getElementById(id); }
@@ -259,15 +259,21 @@
     c.children.forEach(function (k) { out = out.concat(filesOfConcept(k)); });
     return out;
   }
-  // the folders a set of files sits in, as links, most files first
+  // the folders a set of files sits in, as links, most files first (capped to top 3 with expandable toggle)
   function foldersLine(paths) {
-    var n = {};
-    paths.forEach(function (p) { if (FILES[p]) { var d = dirOf(p) || "."; n[d] = (n[d] || 0) + 1; } });
+    var n = {}, total = 0;
+    paths.forEach(function (p) { if (FILES[p]) { var d = dirOf(p) || "."; n[d] = (n[d] || 0) + 1; total++; } });
     var ds = Object.keys(n).sort(function (a, b) { return n[b] - n[a] || (a < b ? -1 : 1); });
     if (!ds.length) return "";
-    return "In " + ds.map(function (d) {
+    function fmt(d) {
       return (d === "." ? "the top folder" : '<a class="locd" href="#d/' + esc(d) + '">' + esc(d) + "/</a>") + ' <span class="locn">(' + plural(n[d], "file") + ")</span>";
-    }).join(", ");
+    }
+    var CAP = 3;
+    if (ds.length <= CAP) return "In " + ds.map(fmt).join(", ");
+    var restN = ds.length - CAP;
+    return "In " + ds.slice(0, CAP).map(fmt).join(", ") +
+      '<span class="locrest" hidden>, ' + ds.slice(CAP).map(fmt).join(", ") + "</span> " +
+      '<button type="button" class="locmore" data-locmore="1" data-more-label="+' + restN + " more " + (restN === 1 ? "folder" : "folders") + " (" + plural(total, "file") + ')" aria-expanded="false">+' + restN + " more " + (restN === 1 ? "folder" : "folders") + " (" + plural(total, "file") + ")</button>";
   }
   // one quiet line under the title: where the item lives
   function locLine(r) {
@@ -293,9 +299,10 @@
     var title = path ? path + "/" : D.project.title;
     var loc = path ? locLine({ t: "folder", path: path }) : "";
     var text = meta.description || meta.summary || (path ? "" : D.project.plain);
-    var sub = "";
-    var h = head(lvl, title, "file", meta.title && path ? '<span class="hsub">' + esc(meta.title) + "</span>" : "") + loc + lede(text, null);
-    if (isCanvas() && v && v.svg) cvShow(lvl, "file", title, sub + loc + lede(text, null), v);
+    var extra = meta.title && path ? '<span class="hsub">' + esc(meta.title) + "</span>" : "";
+    var body = lede(text, null) + loc;
+    var h = levelHead(lvl, title, "file", extra, body);
+    if (isCanvas() && v && v.svg) cvShow(lvl, "file", title, body, v);
     else if (v) showView(h + diagram(v, HINT), v);
     else showView(h, null);
     setPanel("#d/" + path, folderPanel(path));
@@ -560,7 +567,7 @@
   // A concept the knowledge marks "kind": "program" holds a program: its level is "Program" and its
   // children are the stages. Without such a concept the page has no Program level.
   function isProgram(id) { var c = D.concepts[id]; return !!c && c.kind === "program"; }
-  var HAS_PROGRAM = Object.keys(D.concepts).some(isProgram);
+  var HAS_PROGRAM = Object.keys(D.concepts).some(function (id) { return id !== SINGLE_ROOT && isProgram(id); });
   function conceptLevel(id) { return id === SINGLE_ROOT ? "Overview" : isProgram(id) ? "Program" : (D.concepts[id].children.length ? "Stage" : "Group"); }
   function tag(name, cls) { return '<span class="level' + (cls ? " " + cls : "") + '">' + esc(name) + "</span>"; }
   var SHEET_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><line x1="10" y1="3" x2="10" y2="13" stroke="currentColor"/></svg>';
@@ -667,8 +674,14 @@
       if (h < 0) return;
       Array.prototype.forEach.call(g.querySelectorAll("polygon, path"), function (s) { s.setAttribute("fill", "var(--g-white)"); s.setAttribute("stroke", HUES[h][1]); });
     });
+    Array.prototype.forEach.call(root.querySelectorAll("svg g.node.allg"), function (g) {
+      var a = g.querySelector("a"), h = hueOf(a && linkKey(a));
+      g.classList.add("painted");
+      if (h < 0) return;
+      Array.prototype.forEach.call(g.querySelectorAll("polygon, path"), function (s) { s.setAttribute("fill", "var(--g-white)"); s.setAttribute("stroke", HUES[h][1]); });
+    });
     Array.prototype.forEach.call(root.querySelectorAll("svg g.node"), function (g) {
-      if (g.classList.contains("allf")) return;
+      if (g.classList.contains("allf") || g.classList.contains("allg")) return;
       var a = g.querySelector("a"), k = a && linkKey(a), h = hueOf(k);
       if (h < 0 || g.classList.contains("stub")) return;
       var esc1 = g.classList.contains("esc");
@@ -678,8 +691,8 @@
         s.setAttribute("stroke", HUES[h][1]);
       });
     });
-    // rows of lists: a dot in the item's colour before the link that starts the row
-    Array.prototype.forEach.call(root.querySelectorAll("li > a:first-child, summary > a:first-child, .lkul a.lkl, .cr"), function (a) {
+    // rows of lists, flow endpoints and crumbs: give each named item link its colour
+    Array.prototype.forEach.call(root.querySelectorAll("li > a:first-child, li[data-ef] > a, p.ends a, summary > a:first-child, .lkul a.lkl, .cr"), function (a) {
       if (a.closest && a.closest("svg")) return;
       var k = a.classList.contains("cur") ? routeKey() : linkKey(a);
       if (!k || (k === "top" && !a.classList.contains("cr")) || /^s:/.test(k) && !a.classList.contains("cr")) return;
@@ -731,8 +744,9 @@
       get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
     { g: "Code", id: "imlabels", label: "Equation labels", choices: ONOFF, dflt: "off",
       get: function () { return SET.imlabels ? "on" : "off"; }, set: function (v) { setLabels(v === "on"); } },
-    { g: "Layout", id: "layout", label: "Layout", choices: [["panes", "Panes"], ["canvas", "Canvas"]], dflt: "panes",
+    { g: "Layout", id: "layout", label: "Layout", choices: [["panes", "Panes"], ["canvas", "Canvas"]], dflt: "canvas",
       get: function () { return isCanvas() ? "canvas" : "panes"; }, set: function (v) { setLayout(v); } },
+    { g: "Layout", id: "fileView", label: "File lists", choices: [["auto", "auto"], ["compact", "compact"], ["list", "list"], ["cards", "cards"]], dflt: "auto" },
     { g: "Layout", id: "panel", label: "Right pane", choices: [["on", "open"], ["off", "closed"]], dflt: "on", when: function () { return !isCanvas(); },
       get: function () { return SET.panel === false ? "off" : "on"; }, set: function (v) { if ((v === "on") !== (SET.panel !== false)) togglePanel(); } }
   ];
@@ -838,13 +852,16 @@
   }
   function xpInit() {
     var xs = xpList(), box = document.querySelector ? document.querySelector(".xport") : null;
-    if (!box || !xs.length) return;
+    if (!box) return;
     var c = (D.project.commit || "").slice(0, 12) || "(none)";
-    $("xmenu").innerHTML = xs.map(function (s, i) {
+    var rows = xs.map(function (s, i) {
       var k = s.getAttribute("data-kind"), t = XP[k] || [k, ""], mb = (+s.getAttribute("data-size") / 1e6);
       return '<button type="button" role="menuitem" data-xp="' + i + '"><b>' + esc(t[0]) + '</b><span class="xpsz">zip, ' +
         (mb < 0.1 ? "under 0.1" : mb.toFixed(1)) + " MB</span><span class=\"xpd\">" + esc(t[1].replace("{c}", c)) + "</span></button>";
-    }).join("");
+    });
+    rows.push('<button type="button" role="menuitem" data-xp="svg"><b>Export current diagram</b><span class="xpsz">SVG</span><span class="xpd">Download the diagram currently in view as a standalone SVG file.</span></button>');
+    rows.push('<button type="button" role="menuitem" data-xp="json"><b>Export overview JSON</b><span class="xpsz">JSON</span><span class="xpd">Download the project concepts, layers, flows, and file metadata as JSON.</span></button>');
+    $("xmenu").innerHTML = rows.join("");
     box.hidden = false;
   }
   function xpToggle(on) {
@@ -854,16 +871,39 @@
     m.hidden = !on;
     b.setAttribute("aria-expanded", on ? "true" : "false");
   }
-  function xpSave(i) {
-    var s = xpList()[i];
+  function xpDownload(blob, name) {
+    var url = URL.createObjectURL(blob), el = document.createElement("a");
+    el.href = url;
+    el.download = name;
+    document.body.appendChild(el); el.click(); document.body.removeChild(el);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+  }
+  function xpSave(kind) {
+    if (kind === "svg") {
+      var svg = $("view") && $("view").querySelector ? $("view").querySelector(".diagram svg") : null;
+      if (!svg) { xpToggle(false); return; }
+      var clone = svg.cloneNode(true);
+      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      var slug = (location.hash || "overview").replace(/^#/, "").replace(/[^A-Za-z0-9._-]+/g, "_") || "overview";
+      xpDownload(new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" }), slug + ".svg");
+      logEv("export", "svg");
+      xpToggle(false);
+      return;
+    }
+    if (kind === "json") {
+      var out = { project: D.project, roots: D.roots, concepts: D.concepts, flows: D.flows, layers: D.layers, layer_order: D.layer_order, layer_breaks: D.layer_breaks,
+        files: D.files.map(function (f) { return { path: f.path, lang: f.lang, lines: lineCount(f), concept: f.concept, layer: f.layer, plain: f.plain }; }) };
+      var baseName = (D.project.title || "lantern").toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-overview.json";
+      xpDownload(new Blob([JSON.stringify(out, null, 2)], { type: "application/json" }), baseName);
+      logEv("export", "json");
+      xpToggle(false);
+      return;
+    }
+    var s = xpList()[+kind];
     if (!s) return;
     var bin = atob(s.textContent.trim()), n = bin.length, a = new Uint8Array(n);
     for (var j = 0; j < n; j++) a[j] = bin.charCodeAt(j);
-    var url = URL.createObjectURL(new Blob([a], { type: "application/zip" })), el = document.createElement("a");
-    el.href = url;
-    el.download = s.getAttribute("data-name");
-    document.body.appendChild(el); el.click(); document.body.removeChild(el);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+    xpDownload(new Blob([a], { type: "application/zip" }), s.getAttribute("data-name"));
     logEv("export", s.getAttribute("data-kind"));
     xpToggle(false);
   }
@@ -919,6 +959,198 @@
     var b = $("crumbs").querySelector ? $("crumbs").querySelector(".crmore") : null;
     if (b) b.setAttribute("aria-expanded", "false");
   }
+  function closeMoreMenu() {
+    var m = $("moremenu");
+    if (m && m.parentNode) m.parentNode.removeChild(m);
+  }
+  function openMoreMenu(title, items, rect) {
+    closeMoreMenu();
+    if (!items || !items.length) return;
+    var m = document.createElement("div");
+    m.id = "moremenu";
+    m.setAttribute("role", "menu");
+    m.innerHTML = '<div class="morehd"><span>' + esc(title) + '</span><button type="button" class="morex" data-moreclose="1" aria-label="Close">&times;</button></div>' +
+      (items.length > 8 ? '<div class="ladsearch"><input type="search" class="ladq" placeholder="Filter (' + items.length + ')..." aria-label="Filter items"></div>' : "") +
+      '<div class="ladlist"></div>';
+    function draw(q) {
+      var tok = String(q || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+      var hit = !tok.length ? items : items.filter(function (x) {
+        var hay = (x.label + " " + (x.sub || "")).toLowerCase();
+        for (var i = 0; i < tok.length; i++) if (hay.indexOf(tok[i]) < 0) return false;
+        return true;
+      });
+      var listEl = m.querySelector(".ladlist");
+      if (!listEl) return;
+      listEl.innerHTML = hit.map(function (x) {
+        return '<a role="menuitem" href="' + esc(x.href) + '"><span class="ladl">' + esc(x.label) + "</span>" +
+          (x.sub ? '<span class="lads">' + esc(x.sub) + "</span>" : "") + "</a>";
+      }).join("") || '<div class="ladmore">No matching items</div>';
+    }
+    draw("");
+    document.body.appendChild(m);
+    var mw = 290, vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
+    var left = Math.max(8, Math.min(vw - mw - 8, (rect ? rect.left : vw / 2 - mw / 2)));
+    var top = rect ? rect.bottom + 6 : vh / 3;
+    if (top + 260 > vh && rect && rect.top > 240) top = Math.max(8, rect.top - Math.min(320, m.offsetHeight || 240) - 6);
+    m.style.left = left + "px";
+    m.style.top = top + "px";
+    var inp = m.querySelector && m.querySelector(".ladq");
+    if (inp && inp.addEventListener) {
+      inp.addEventListener("input", function () { draw(inp.value); });
+      inp.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMoreMenu(); } });
+      inp.focus();
+    }
+  }
+  function closeLadderMenu() {
+    var m = $("ladmenu");
+    if (m && m.parentNode) m.parentNode.removeChild(m);
+    Array.prototype.forEach.call(($("crumbs").querySelectorAll ? $("crumbs").querySelectorAll(".ladbtn[aria-expanded='true']") : []), function (b) {
+      b.setAttribute("aria-expanded", "false");
+    });
+  }
+  // items reachable at a given ladder step from route r (scoped to the current place)
+  function ladderItems(step, r, c) {
+    var mode = modeOf(r);
+    var curFile = (r.t === "file" || r.t === "code" || r.t === "raw") ? r.path : (r.t === "symbol" && D.symbols[r.id] ? D.files[D.symbols[r.id].f].path : "");
+    var curCid = r.t === "concept" ? r.id : (curFile && FILES[curFile] ? FILES[curFile].concept : (SINGLE_ROOT || null));
+    var curLid = r.t === "layer" ? r.id : (curFile && FILES[curFile] ? FILES[curFile].layer : null);
+    function symsForPaths(paths) {
+      var out = [], seen = {};
+      paths.forEach(function (p) {
+        var f = FILES[p];
+        if (!f || seen[f.i]) return;
+        seen[f.i] = 1;
+        (SYMS_BY_FILE[f.i] || []).forEach(function (s) {
+          if (paths.length === 1 || s.p || s.o) {
+            out.push({ label: sname(s), sub: (paths.length > 1 ? base(f.path) + " · " : "") + kindName(s) + " · L" + s.l, href: "#s/" + s.id, cur: r.t === "symbol" && String(r.id) === String(s.id), _ord: paths.length === 1 ? s.l : sname(s).toLowerCase() });
+          }
+        });
+      });
+      if (paths.length === 1) out.sort(function (a, b) { return a._ord - b._ord; });
+      else out.sort(function (a, b) { return a._ord < b._ord ? -1 : a._ord > b._ord ? 1 : 0; });
+      return out;
+    }
+    function filesItems(paths) {
+      var seen = {}, list = [];
+      paths.forEach(function (p) { if (FILES[p] && !seen[p]) { seen[p] = 1; list.push(p); } });
+      list.sort();
+      return list.map(function (p) { return { label: base(p), sub: dirOf(p) || ".", href: "#f/" + p, cur: curFile === p }; });
+    }
+    if (mode === "build") {
+      if (step === "Layers") return [{ label: "Architecture", sub: plural(D.layer_order.length, "layer"), href: "#L", cur: r.t === "layers" }];
+      if (step === "Layer") {
+        var mi = 0;
+        return D.layer_order.map(function (lid) {
+          var l = D.layers[lid], pre = l.side ? "" : "L" + (++mi) + " · ";
+          return { label: pre + l.title, sub: l.members.length ? plural(l.members.length, "file") : "outside code", href: "#l/" + lid, cur: curLid === lid };
+        });
+      }
+      if (step === "File") {
+        var lf = curLid && D.layers[curLid] ? D.layers[curLid].members : D.files.map(function (f) { return f.path; });
+        return filesItems(lf);
+      }
+      var sf = curFile ? [curFile] : (curLid && D.layers[curLid] ? D.layers[curLid].members : D.files.map(function (f) { return f.path; }));
+      return symsForPaths(sf);
+    }
+    if (mode === "files") {
+      var curDir = r.t === "folder" ? r.path : (curFile ? dirOf(curFile) : "");
+      if (step === "Root") return [{ label: D.project.title, sub: plural(D.files.length, "file"), href: "#d/", cur: r.t === "folder" && !r.path }];
+      if (step === "Folder") {
+        var allDirs = Object.keys(D.views).filter(function (k) { return /^d\/./.test(k); }).map(function (k) { return k.slice(2); }).sort();
+        var sub = curDir ? allDirs.filter(function (d) { return d.indexOf(curDir + "/") === 0; }) : allDirs;
+        var pick = sub.length ? sub : allDirs;
+        return pick.map(function (d) { return { label: d + "/", sub: plural(folderFiles(d).length, "file"), href: "#d/" + d, cur: curDir === d }; });
+      }
+      if (step === "File") return filesItems(folderFiles(curDir).map(function (f) { return f.path; }));
+      var ff = curFile ? [curFile] : folderFiles(curDir).map(function (f) { return f.path; });
+      return symsForPaths(ff);
+    }
+    // flow (Concepts) mode
+    if (step === "Overview") return [{ label: D.project.title, sub: plural(D.files.length, "file"), href: SINGLE_ROOT ? "#c/" + SINGLE_ROOT : "#", cur: r.t === "top" || (r.t === "concept" && r.id === SINGLE_ROOT) }];
+    function collectByLevel(rootId, lvl, out) {
+      var kids = rootId ? (D.concepts[rootId] ? D.concepts[rootId].children : []) : D.roots;
+      kids.forEach(function (k) {
+        if (conceptLevel(k) === lvl) out.push(k);
+        collectByLevel(k, lvl, out);
+      });
+    }
+    if (step === "Program" || step === "Stage" || step === "Group") {
+      var scope = null;
+      if (step === "Stage" && curCid && isProgram(curCid)) scope = curCid;
+      else if (step === "Group" && curCid) {
+        var curLvl = conceptLevel(curCid);
+        scope = (curLvl === "Group" && D.concepts[curCid].parent) ? D.concepts[curCid].parent : curCid;
+      }
+      var ids = [];
+      collectByLevel(scope, step, ids);
+      if (!ids.length && scope) collectByLevel(null, step, ids);
+      return ids.map(function (id) {
+        var cx = D.concepts[id], par = cx.parent && cx.parent !== SINGLE_ROOT && D.concepts[cx.parent] ? D.concepts[cx.parent].title : "";
+        return { label: cx.title, sub: (par && step === "Group" ? par + " · " : "") + plural(filesOfConcept(id).length, "file"), href: "#c/" + id, cur: curCid === id };
+      });
+    }
+    if (step === "File") {
+      var cf = curCid && curCid !== SINGLE_ROOT ? filesOfConcept(curCid) : D.files.map(function (f) { return f.path; });
+      return filesItems(cf);
+    }
+    var sp = curFile ? [curFile] : (curCid && curCid !== SINGLE_ROOT ? filesOfConcept(curCid) : D.files.map(function (f) { return f.path; }));
+    return symsForPaths(sp);
+  }
+  function ladderMenu(btn) {
+    var step = btn.getAttribute("data-ladder");
+    var was = btn.getAttribute("aria-expanded") === "true";
+    closeCrumbMenu();
+    closeLadderMenu();
+    if (was) return;
+    var r = parse(location.hash), c = chain(r);
+    var items = ladderItems(step, r, c);
+    if (!items.length) return;
+    var m = document.createElement("div");
+    m.id = "ladmenu";
+    m.setAttribute("role", "menu");
+    var CAP = 80;
+    function renderItems(q) {
+      var tok = String(q || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+      var hit = !tok.length ? items : items.filter(function (x) {
+        var hay = (x.label + " " + (x.sub || "")).toLowerCase();
+        for (var i = 0; i < tok.length; i++) if (hay.indexOf(tok[i]) < 0) return false;
+        return true;
+      });
+      var shown = hit.slice(0, CAP);
+      var listEl = m.querySelector(".ladlist");
+      if (!listEl) return;
+      listEl.innerHTML = shown.map(function (x) {
+        return '<a role="menuitem" href="' + esc(x.href) + '"' + (x.cur ? ' class="cur"' : "") + '>' +
+          '<span class="ladl">' + esc(x.label) + "</span>" + (x.sub ? '<span class="lads">' + esc(x.sub) + "</span>" : "") + "</a>";
+      }).join("") + (hit.length > CAP ? '<div class="ladmore">Showing ' + CAP + " of " + hit.length + ", type to filter</div>" :
+        !hit.length ? '<div class="ladmore">No matching items</div>' : "");
+    }
+    m.innerHTML = (items.length > 10 ? '<div class="ladsearch"><input type="search" class="ladq" placeholder="Filter ' + esc(step.toLowerCase()) + 's (' + items.length + ')..." aria-label="Filter ' + esc(step) + '"></div>' : "") +
+      '<div class="ladlist"></div>';
+    renderItems("");
+    var br = btn.getBoundingClientRect(), cr = $("crumbs").getBoundingClientRect();
+    var left = br.left - cr.left;
+    if (cr.width && left + 290 > cr.width - 8) left = Math.max(8, br.right - cr.left - 290);
+    m.style.left = left + "px";
+    m.style.top = (br.bottom - cr.top + 4) + "px";
+    $("crumbs").appendChild(m);
+    btn.setAttribute("aria-expanded", "true");
+    var inp = m.querySelector && m.querySelector(".ladq");
+    if (inp && inp.addEventListener) {
+      inp.addEventListener("input", function () { renderItems(inp.value); });
+      inp.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeLadderMenu(); btn.focus(); }
+        else if (e.key === "Enter") {
+          var first = m.querySelector(".ladlist a");
+          if (first) { e.preventDefault(); go(first.getAttribute("href")); closeLadderMenu(); }
+        }
+      });
+      inp.focus();
+    } else {
+      var first = m.querySelector && m.querySelector(".ladlist a");
+      if (first) first.focus();
+    }
+  }
   function crumbMenu() {
     if ($("crmenu") && $("crmenu").parentNode) { closeCrumbMenu(); return; }
     var b = $("crumbs").querySelector ? $("crumbs").querySelector(".crmore") : null;
@@ -955,13 +1187,20 @@
     var at = {};
     c.slice(0, -1).forEach(function (x) { at[stepOf(x)] = x.href; });
     if (r.t === "file" || r.t === "code" || r.t === "raw" || r.t === "symbol") delete at[here];
-    html += '<div class="ladder" title="The levels of this view; the current one is marked">' + steps.map(function (n) {
-      if (n === here) return '<span class="on">' + esc(n) + "</span>";
+    html += '<div class="ladder" title="The levels of this view; click any level to jump there">' + steps.map(function (n) {
+      if (n === here) {
+        var sibs = ladderItems(n, r, c);
+        if (sibs.length > 1) return '<button type="button" class="ladbtn on" data-ladder="' + esc(n) + '" aria-haspopup="menu" aria-expanded="false" title="Switch ' + esc(n.toLowerCase()) + ' (' + sibs.length + ')">' + esc(n) + " &#9662;</button>";
+        return '<span class="on">' + esc(n) + "</span>";
+      }
       if (at[n]) return '<a href="' + esc(at[n]) + '" title="Up to this ' + esc(n.toLowerCase()) + '">' + esc(n) + "</a>";
+      var items = ladderItems(n, r, c);
+      if (items.length === 1) return '<a href="' + esc(items[0].href) + '" title="Go to ' + esc(items[0].label) + '">' + esc(n) + "</a>";
+      if (items.length > 1) return '<button type="button" class="ladbtn" data-ladder="' + esc(n) + '" aria-haspopup="menu" aria-expanded="false" title="Jump to a ' + esc(n.toLowerCase()) + ' (' + items.length + ')">' + esc(n) + "</button>";
       return '<span class="off">' + esc(n) + "</span>";
     }).join("<i>&rsaquo;</i>") + "</div>";
-    if (isCanvas()) html += '<button type="button" id="sheet-btn" data-sheet="1" aria-controls="lookup" aria-pressed="' + (LK.open && lkCur() === routeKey() ? "true" : "false") +
-      '" title="The details of this place in the lookup pane (i)">' + SHEET_ICON + "<span>Details</span></button>";
+    if (isCanvas()) html += '<button type="button" id="sheet-btn" data-sheet="1" aria-controls="side" aria-pressed="' + (SHEET ? "true" : "false") +
+      '" title="' + (SHEET ? "Hide" : "Show") + ' the details (i)">' + SHEET_ICON + "<span>Details</span></button>";
     $("crumbs").innerHTML = html;
     fitCrumbs();
   }
@@ -1561,9 +1800,20 @@
       if (!(id in boxes)) { var g = svg.querySelector("g#" + id); boxes[id] = g ? shapeBox(g) : null; }
       return boxes[id];
     }
-    function exit(b, cx, cy, dx, dy) {  // where the ray from the box centre along (dx, dy) leaves the box
+    function exit(b, cx, cy, dx, dy) {  // where the ray from the box centre along (dx, dy) leaves the rounded box
       var t = Math.min(dx ? (dx > 0 ? b.x1 - cx : b.x0 - cx) / dx : 1e9, dy ? (dy > 0 ? b.y1 - cy : b.y0 - cy) / dy : 1e9);
-      return [cx + dx * t, cy + dy * t];
+      var px = cx + dx * t, py = cy + dy * t;
+      var r = Math.min(12, (b.x1 - b.x0) / 2, (b.y1 - b.y0) / 2);
+      if (r > 1 && (px < b.x0 + r || px > b.x1 - r) && (py < b.y0 + r || py > b.y1 - r)) {
+        var rcx = px < b.x0 + r ? b.x0 + r : b.x1 - r;
+        var rcy = py < b.y0 + r ? b.y0 + r : b.y1 - r;
+        var ox = cx - rcx, oy = cy - rcy, B = ox * dx + oy * dy, C = ox * ox + oy * oy - r * r, D2 = B * B - C;
+        if (D2 >= 0) {
+          var tr = -B + Math.sqrt(D2);
+          if (tr > 0 && tr < t) return [cx + dx * tr, cy + dy * tr];
+        }
+      }
+      return [px, py];
     }
     (view.edges || []).forEach(function (e, i) {
       if (!e.ka) return;
@@ -1724,10 +1974,12 @@
       var q = s === "t" ? [cl(ix, c.x + 10, c.x + c.w - 10), c.y + c.h] : s === "b" ? [cl(ix, c.x + 10, c.x + c.w - 10), c.y] :
         s === "l" ? [c.x + c.w, cl(iy, c.y + 6, c.y + c.h - 6)] : [c.x, cl(iy, c.y + 6, c.y + c.h - 6)];
       // the inner box's end: the edge that reaches the connector with the fewest boxes in the way, then the shortest
+      // clamp away from Graphviz's 12pt rounded corners so every arrow touches the straight side cleanly
+      var rx = Math.min(14, b.w / 3), ry = Math.min(14, b.h / 3);
       var best = null;
       ["t", "b", "l", "r"].forEach(function (es) {
-        var p = es === "t" ? [cl(q[0], b.x + 10, b.x + b.w - 10), b.y] : es === "b" ? [cl(q[0], b.x + 10, b.x + b.w - 10), b.y + b.h] :
-          es === "l" ? [b.x, cl(q[1], b.y + 8, b.y + b.h - 8)] : [b.x + b.w, cl(q[1], b.y + 8, b.y + b.h - 8)];
+        var p = es === "t" ? [cl(q[0], b.x + rx, b.x + b.w - rx), b.y] : es === "b" ? [cl(q[0], b.x + rx, b.x + b.w - rx), b.y + b.h] :
+          es === "l" ? [b.x, cl(q[1], b.y + ry, b.y + b.h - ry)] : [b.x + b.w, cl(q[1], b.y + ry, b.y + b.h - ry)];
         var n1 = N[es], away = (q[0] - p[0]) * n1[0] + (q[1] - p[1]) * n1[1];
         if (away < 0) return; // this edge faces away from the connector
         var hits = 0;
@@ -1784,14 +2036,16 @@
         '<button type="button" class="ib" data-zoom="1.25" aria-label="Zoom in" title="Zoom in (+). Zooming into a box opens it.">+</button></div>';
       h += '<div class="diagram' + (showCode ? "" : " hidecode") + '"><div class="zoomer">' + vsvg(view) + '<div class="labels" aria-hidden="true"></div></div></div>';
     } else {
+      var fv = fileViewMode(nodes.length);
       h += view.big
-        ? '<div class="nolay">This level has ' + view.big + " boxes, too many to draw, so it is a list.</div>"
-        : '<div class="nolay">Graphviz was not available when this page was built, so this level is a list. ' +
+        ? '<div class="nolay">This level has ' + view.big + " boxes, too many to draw, so it is shown as a list.</div>"
+        : '<div class="nolay">Graphviz was not available when this page was built, so this level is shown as a list. ' +
           "Install it (<code>brew install graphviz</code>) and build again to get the diagram.</div>";
-      h += '<div class="cards">' + nodes.map(function (n) {
-        return '<a class="card" href="' + esc(n.href) + '"><b>' + esc(n.label) + '</b><span class="small muted">' + esc(n.sub || "") +
-          '</span><span class="small">' + esc(n.tip || "") + "</span></a>";
-      }).join("") + "</div>";
+      h += fileBar(nodes.length, "item", fv) + '<div class="fgrid fg-' + fv + '"><div class="tiles">' + nodes.map(function (n) {
+        return '<a class="tile" href="' + esc(n.href) + '" data-node="' + esc(n.id) + '" data-fsearch="' + esc((n.label + " " + (n.sub || "") + " " + (n.tip || "")).toLowerCase()) + '"><span class="tn">' + esc(n.label) + "</span>" +
+          (n.tip ? '<span class="td">' + esc(n.tip) + "</span>" : "") +
+          (n.sub ? '<span class="tm">' + esc(n.sub) + "</span>" : "") + "</a>";
+      }).join("") + "</div></div>";
     }
     return h + (escOn(view) ? "" : endsLine(view));
   }
@@ -1831,8 +2085,22 @@
     }
     return one(e.usedby, "Used by") + one(e.uses, "Uses");
   }
-  // the files of a group or a layer: a grid grouped by folder, no diagram; hovering a file marks the
-  // files it uses and the files that use it
+  function fileViewMode(count) {
+    var pref = vopt("fileView") || "auto";
+    if (pref === "compact" || pref === "list" || pref === "cards") return pref;
+    return count > 24 ? "compact" : count > 8 ? "list" : "cards";
+  }
+  function fileBar(count, noun, mode) {
+    return '<div class="fbar">' +
+      '<span class="fcount" data-fcount="' + count + '" data-fnoun="' + esc(noun) + '">' + plural(count, noun) + "</span>" +
+      (count >= 6 ? '<input type="search" class="ffilter" data-ffilter="1" placeholder="Filter ' + esc(noun) + 's..." aria-label="Filter ' + esc(noun) + 's">' : "") +
+      '<div class="seg fviews" role="group" aria-label="File view">' +
+      [["compact", "Compact"], ["list", "List"], ["cards", "Cards"]].map(function (m) {
+        return '<button type="button" data-fview="' + m[0] + '" aria-pressed="' + (mode === m[0] ? "true" : "false") + '">' + m[1] + "</button>";
+      }).join("") + "</div></div>";
+  }
+  // the files of a group or a layer: compact overview, scannable list, or cards grouped by folder;
+  // hovering a file marks the files it uses and the files that use it
   function fileGrid(view, layerId) {
     if (!view) return "";
     var nodes = view.nodes.filter(function (n) { return n.style !== "stub" && n.href; });
@@ -1846,26 +2114,34 @@
     order.sort();
     var brk = {};
     if (layerId) D.layer_breaks.forEach(function (b) { if (b.lfrom === layerId) (brk[b.from] = brk[b.from] || []).push(b); });
-    var h = '<p class="hint">' + plural(nodes.length, nodes.length && !/^#f\//.test(nodes[0].href) ? "part" : "file") +
-      ". Click one to read it; hover to see which of the others it uses and which use it.</p>";
-    h += '<div class="fgrid">';
+    var noun = nodes.length && !/^#f\//.test(nodes[0].href) ? "part" : "file";
+    var fv = fileViewMode(nodes.length);
+    var h = '<p class="hint">Click a ' + noun + " to read it; hover to see its summary and which others it uses or is used by.</p>";
+    h += fileBar(nodes.length, noun, fv);
+    h += '<div class="fgrid fg-' + fv + '">';
     order.forEach(function (g) {
-      if (g && order.length > 1) h += '<h3 class="fdir">' + esc(g) + "</h3>";
+      h += '<div class="fgrp">';
+      if (g && order.length > 1) {
+        h += '<button type="button" class="fdir" data-fdir="1" aria-expanded="true"><span class="fdir-chev">&#9662;</span> <span class="fdir-name">' + esc(g) + '</span> <span class="fdir-cnt">(' + plural(groups[g].length, noun) + ")</span></button>";
+      }
       h += '<div class="tiles">' + groups[g].map(function (x) {
         var f = x.p ? FILES[x.p] : null;
         var desc = f ? firstLine(f.plain, 600) : flat(x.n.sub || "");
-        var meta = [];
+        var meta = [], cmeta = "";
         if (f) {
-          meta.push(plural(lineCount(f), "line"));  // as the file's header counts
+          var lc = lineCount(f);
+          meta.push(plural(lc, "line"));  // as the file's header counts
+          cmeta = lc + "L";
           var nd = (SYMS_BY_FILE[f.i] || []).filter(function (s) { return s.o || s.p; }).length;
           if (nd) meta.push(plural(nd, "definition"));
         }
         var b = x.p && brk[x.p] ? '<span class="brk">layer break: uses ' + esc(base(brk[x.p][0].to)) +
           (brk[x.p].length > 1 ? " and " + (brk[x.p].length - 1) + " more" : "") + "</span>" : "";
-        return '<a class="tile" href="' + esc(x.n.href) + '" data-node="' + esc(x.n.id) + '"><span class="tn">' + esc(x.n.label) + staleTag(f) + "</span>" +
+        var search = ((x.p || x.n.label) + " " + desc).toLowerCase();
+        return '<a class="tile' + (b ? " hasbrk" : "") + '" href="' + esc(x.n.href) + '" data-node="' + esc(x.n.id) + '" data-fsearch="' + esc(search) + '"><span class="tn">' + esc(x.n.label) + staleTag(f) + "</span>" +
           (desc ? '<span class="td">' + esc(desc) + "</span>" : "") +
-          (meta.length || b ? '<span class="tm">' + esc(meta.join(", ")) + (meta.length && b ? " &middot; " : "") + b + "</span>" : "") + "</a>";
-      }).join("") + "</div>";
+          (meta.length || b ? '<span class="tm"><span class="tml">' + esc(meta.join(", ")) + (meta.length && b ? " &middot; " : "") + b + '</span><span class="tmc">' + esc(cmeta) + (b ? ' <span class="brk">!</span>' : "") + "</span></span>" : "") + "</a>";
+      }).join("") + "</div></div>";
     });
     return h + "</div>" + endsLine(view);
   }
@@ -1874,6 +2150,16 @@
 
   function head(level, title, cls, extra) {
     return '<div class="vh">' + (level ? tag(level, cls) : "") + "<h1>" + esc(title) + "</h1>" + (extra || "") + "</div>";
+  }
+  function headFoldBtn() {
+    var open = SET.headOpen !== false;
+    return '<button type="button" class="hfold" data-headfold="1" aria-expanded="' + (open ? "true" : "false") +
+      '" title="' + (open ? "Collapse" : "Expand") + ' level description and file locations">' +
+      (open ? "&#9662; Hide info" : "&#9656; Show info") + "</button>";
+  }
+  function levelHead(level, title, cls, extra, bodyHtml) {
+    if (!bodyHtml) return head(level, title, cls, extra);
+    return head(level, title, cls, (extra || "") + headFoldBtn()) + '<div class="headbody">' + bodyHtml + "</div>";
   }
   // the description of a place, shown once, here in the middle; analogies are never shown (owner rule:
   // plain technical language, no analogies), even if a knowledge file still has one
@@ -1890,7 +2176,7 @@
   // three views of the layers: bands of module or file chips (no arrows until a chip is pointed at),
   // a dependency structure matrix, and one layer or module with its direct neighbours. About nine
   // chips per band at most: a larger layer shows its folders as modules instead of its files.
-  var ARCH = { sel: "", open: {}, units: null, byFile: null, fdata: null };
+  var ARCH = { sel: "", open: {}, folded: {}, units: null, byFile: null, fdata: null };
   var ARCH_BUDGET = 9;
   function archUnits() {
     if (ARCH.units) return ARCH.units;
@@ -1986,40 +2272,101 @@
   }
   function archBands() {
     var units = archUnits();
-    function band(lid, side) {
+    var mainIds = D.layer_order.filter(function (id) { return !archSide(id); });
+    var side = D.layer_order.filter(archSide);
+    var ldeps = archDeps(archLayerOfFile);
+    function band(lid, isSide, idx, total) {
       var l = D.layers[lid];
       var ext = l.external || [];
+      var folded = !!ARCH.folded[lid];
       var chips = (l._units || []).map(function (id) { return archChip(units[id]); }).join("") +
         (!l.members.length && ext.length ? ext.slice(0, 12).map(function (x) { return '<span class="achip ext"><span class="acn">' + esc(typeof x === "string" ? x : (x.name || x.id || "")) + "</span></span>"; }).join("") : "");
-      return '<div class="aband' + (side ? " side" : "") + '" data-al="' + esc(lid) + '"><div class="abl"><a href="#l/' + esc(lid) + '">' + esc(l.title) + '</a><span class="muted small">' +
-        (l.members.length ? plural(l.members.length, "file") : "outside code") + '</span></div><div class="abc">' + (chips || '<span class="muted small">No files</span>') + "</div></div>";
+      var hu = !isSide ? layerHue(lid) : -1;
+      var role = !isSide && total > 1 ? (idx === 0 ? "Top" : idx === total - 1 ? "Foundation" : "") : "";
+      var fbtn = '<button type="button" class="afoldbtn" data-afold="' + esc(lid) + '" aria-expanded="' + (!folded ? "true" : "false") +
+        '" title="' + (folded ? "Expand" : "Collapse") + ' this layer">' + (folded ? "&#9656;" : "&#9662;") + "</button>";
+      var meta = '<div class="abmeta">' + fbtn + (!isSide ? '<span class="lbadge">L' + (idx + 1) + "</span>" + (role ? '<span class="lrole">' + role + "</span>" : "") : "") + "</div>";
+      var nUnits = (l._units || []).length;
+      var hasBrk = D.layer_breaks.some(function (b) { return b.lfrom === lid || b.lto === lid; });
+      var sum = '<div class="absum" data-afold="' + esc(lid) + '" title="Click to expand this layer">' +
+        '<span class="muted small">' + (nUnits ? plural(nUnits, l.members.length <= ARCH_BUDGET ? "file" : "module") : (ext.length ? plural(ext.length, "external") : "empty")) + "</span>" +
+        (hasBrk ? '<span class="absum-brk">break</span>' : "") + '<span class="afold-trace"></span></div>';
+      return '<div class="aband' + (isSide ? " side" : " hu-band") + (folded ? " folded" : "") + '" data-al="' + esc(lid) + '"' + (hu >= 0 ? ' style="' + huVars(hu) + '"' : "") + '>' +
+        '<div class="abl">' + meta + '<a href="#l/' + esc(lid) + '">' + esc(l.title) + '</a><span class="muted small">' +
+        (l.members.length ? plural(l.members.length, "file") : "outside code") + '</span></div>' + sum + '<div class="abc">' + (chips || '<span class="muted small">No files</span>') + "</div></div>";
     }
-    var main = D.layer_order.filter(function (id) { return !archSide(id); }).map(function (id) { return band(id, false); }).join("");
-    var side = D.layer_order.filter(archSide);
-    var strip = vopt("archout") !== "off" && side.length ? '<div class="astrip"><div class="ast">Outside the layers</div>' + side.map(function (id) { return band(id, true); }).join("") + "</div>" : "";
-    return '<p class="hint">Point at a chip to see what it uses (marked ↓) and what uses it (marked ↑), with the number of links; click to keep it selected and look it up.</p>' +
-      '<div class="abands">' + main + "</div>" + strip;
+    function sep(idx) {
+      var downCross = 0, downHere = 0, upCross = 0;
+      var lid = mainIds[idx];
+      for (var i = 0; i <= idx; i++) {
+        for (var j = idx + 1; j < mainIds.length; j++) {
+          var dk = "l:" + mainIds[i] + ">l:" + mainIds[j];
+          var uk = "l:" + mainIds[j] + ">l:" + mainIds[i];
+          if (ldeps[dk]) { var dn = depN(ldeps[dk]); downCross += dn; if (i === idx) downHere += dn; }
+          if (ldeps[uk]) upCross += depN(ldeps[uk]);
+        }
+      }
+      var tip = downHere ? (plural(downHere, "link") + " from " + D.layers[lid].title + " into deeper layers (" + downCross + " total crossing this boundary)") : "Higher layers depend downward on deeper layers";
+      return '<div class="absep" title="' + esc(tip) + '">' +
+        '<span class="absep-arr" aria-hidden="true">&#8595;</span>' +
+        '<span class="absep-txt">' + (downCross ? plural(downCross, "downward link") : "builds on deeper layers") + "</span>" +
+        (upCross ? '<span class="absep-brk" title="Upward dependency crossing this layer boundary">&#8593; ' + plural(upCross, "layer break") + "</span>" : "") +
+        "</div>";
+    }
+    var main = mainIds.map(function (id, idx) {
+      return band(id, false, idx, mainIds.length) + (idx < mainIds.length - 1 ? sep(idx) : "");
+    }).join("");
+    var depthRail = mainIds.length > 1
+      ? '<div class="adepth" aria-hidden="true"><span class="adepth-lbl">Top</span><div class="adepth-line"><span class="adepth-shaft"></span><svg width="12" height="10" viewBox="0 0 12 10"><path d="M6 10L0.5 1.5h11z" fill="currentColor"/></svg></div><span class="adepth-lbl">Base</span></div>'
+      : "";
+    var allFolded = mainIds.length > 0 && mainIds.every(function (id) { return !!ARCH.folded[id]; });
+    var legend = '<div class="alegend">' +
+      '<span class="aleg-dir"><b>&#8595; Deepening layers:</b> higher layers may use layers below them</span>' +
+      '<span class="aleg-keys"><span class="aleg-k uses">&#8595; uses</span><span class="aleg-k usedby">&#8593; used by</span><span class="aleg-k brk">&#8593; break</span>' +
+      '<button type="button" class="afoldall" data-afoldall="1">' + (allFolded ? "&#9656; Expand all layers" : "&#9662; Collapse all layers") + "</button></span>" +
+      "</div>";
+    var strip = vopt("archout") !== "off" && side.length ? '<div class="astrip"><div class="ast">Outside the layers</div>' + side.map(function (id) { return band(id, true, 0, 0); }).join("") + "</div>" : "";
+    return '<p class="hint">Point at a chip to see what it uses (marked &#8595;) and what uses it (marked &#8593;), with the number of links; click to keep it selected and look it up.</p>' +
+      legend + '<div class="astack">' + depthRail + '<div class="abands">' + main + "</div></div>" + strip;
   }
-  // the chips related to unit id: uses and used by, with counts
+  // the chips and collapsed bands related to unit id: uses and used by, with counts
   function archRelate(id, on) {
     var view = $("view");
     if (!view.querySelectorAll) return;
     Array.prototype.forEach.call(view.querySelectorAll(".achip"), function (c) { c.classList.remove("hot", "uses", "usedby", "brkhot"); var cc = c.querySelector(".acc"); if (cc) cc.textContent = ""; });
+    Array.prototype.forEach.call(view.querySelectorAll(".aband"), function (b) { b.classList.remove("fuses", "fusedby", "fbrk"); var ft = b.querySelector(".afold-trace"); if (ft) ft.innerHTML = ""; });
     view.classList.toggle("atrace", !!(on && id));
     if (!on || !id) return;
     var deps = archDeps(archUnitOfFile);
     var me = view.querySelector('.achip[data-au="' + cssq(id) + '"]');
     if (me) me.classList.add("hot");
+    var byLayer = {};
     Object.keys(deps).forEach(function (k) {
       var p = k.split(">"), n = depN(deps[k]);
       if (p[0] !== id && p[1] !== id) return;
       var other = p[0] === id ? p[1] : p[0], cls = p[0] === id ? "uses" : "usedby";
+      var isBrk = archUp(p[0], p[1]);
+      var ou = archUnit(other);
+      if (ou && ou.layer) {
+        var st = byLayer[ou.layer] || (byLayer[ou.layer] = { uses: 0, usedby: 0, brk: 0 });
+        st[cls] += n;
+        if (isBrk) st.brk += n;
+      }
       var c = view.querySelector('.achip[data-au="' + cssq(other) + '"]');
       if (!c) return;
       c.classList.add(cls);
       var cc = c.querySelector(".acc");
       if (cc) cc.textContent = (cls === "uses" ? "↓ " : "↑ ") + n;
-      if (archUp(p[0], p[1])) c.classList.add("brkhot");
+      if (isBrk) c.classList.add("brkhot");
+    });
+    Object.keys(byLayer).forEach(function (lid) {
+      var b = view.querySelector('.aband[data-al="' + cssq(lid) + '"]');
+      if (!b) return;
+      var st = byLayer[lid], ft = b.querySelector(".afold-trace"), parts = [];
+      if (st.uses) { b.classList.add("fuses"); parts.push('<span class="aleg-k uses">&#8595; ' + st.uses + " uses</span>"); }
+      if (st.usedby) { b.classList.add("fusedby"); parts.push('<span class="aleg-k usedby">&#8593; ' + st.usedby + " used by</span>"); }
+      if (st.brk) { b.classList.add("fbrk"); parts.push('<span class="aleg-k brk">&#8593; ' + st.brk + " break</span>"); }
+      if (ft) ft.innerHTML = parts.join(" ");
     });
   }
   function archHook() {
@@ -2062,10 +2409,13 @@
       '<div class="amx"><table class="dsm"><thead><tr><th class="dcorner">uses →</th>' + rows.map(function (r, j) {
         return '<th class="dcol' + (r.unit ? " unit" : "") + '" title="' + esc(r.label) + '">' + (j + 1) + "</th>";
       }).join("") + "</tr></thead><tbody>";
+    var mainOrder = D.layer_order.filter(function (id) { return !archSide(id); });
     rows.forEach(function (r, i) {
       var btn = !r.unit ? '<button type="button" class="dexp" data-aopen="' + esc(r.layer) + '" title="Open into its modules">+</button>' :
         r.first ? '<button type="button" class="dexp" data-aopen="' + esc(r.layer) + '" title="Close back into one layer">&minus;</button>' : '<span class="dexp none"></span>';
-      h += '<tr class="' + (r.unit ? "unit" : "") + '"><th class="drow">' + btn + '<span class="dnum">' + (i + 1) + '</span><span class="dlab" title="' + esc(r.label) + '">' + esc(r.label) + "</span></th>";
+      var lidx = mainOrder.indexOf(r.layer);
+      var ltag = !r.unit && lidx >= 0 ? '<span class="lbadge sm" style="' + huVars(layerHue(r.layer)) + '">L' + (lidx + 1) + "</span> " : "";
+      h += '<tr class="' + (r.unit ? "unit" : "") + '"><th class="drow">' + btn + '<span class="dnum">' + (i + 1) + '</span>' + ltag + '<span class="dlab" title="' + esc(r.label) + '">' + esc(r.label) + "</span></th>";
       rows.forEach(function (c, j) {
         if (i === j) { h += '<td class="diag"></td>'; return; }
         var x = deps[r.id + ">" + c.id];
@@ -2118,7 +2468,7 @@
       if (list.length <= ARCH_BUDGET) return list;
       var keep = list.slice(0, ARCH_BUDGET - 1), rest = list.slice(ARCH_BUDGET - 1), t = [0, 0, 0];
       rest.forEach(function (r) { t[0] += r.x[0]; t[1] += r.x[1]; t[2] += r.x[2]; });
-      keep.push({ id: "", x: t, label: plural(rest.length, "more") });
+      keep.push({ id: "", x: t, label: plural(rest.length, "more"), rest: rest });
       return keep;
     }
     ins = cap(ins); outs = cap(outs);
@@ -2127,15 +2477,29 @@
       return '<option value="l:' + esc(l) + '"' + (u.id === "l:" + l ? " selected" : "") + ">" + esc(D.layers[l].title) + "</option>" +
         (D.layers[l]._units || []).map(function (x) { var un = archUnits()[x]; return '<option value="' + esc(x) + '"' + (u.id === x ? " selected" : "") + ">&nbsp;&nbsp;&nbsp;" + esc(un.label) + "</option>"; }).join("");
     }).join("") + "</select></label>";
-    function box(r) {
-      var un = r.id ? archUnit(r.id) : null;
-      return '<a class="afb nb' + (r.up ? " brk" : "") + '"' + (un ? ' href="#L/focus/' + encodeURIComponent(r.id) + '" title="' + esc(un.tip || un.label) + '"' : "") + ">" +
-        '<span class="acn">' + esc(un ? un.label : r.label) + "</span>" + (un && !/^l:/.test(un.id) ? '<span class="acs">' + esc(D.layers[un.layer].title) + "</span>" : "") + "</a>";
+    var mainOrd = D.layer_order.filter(function (id) { return !archSide(id); });
+    function layerTag(lid) {
+      var i = mainOrd.indexOf(lid);
+      return i >= 0 ? "L" + (i + 1) + " · " + D.layers[lid].title : D.layers[lid].title;
     }
+    function box(side) {
+      return function (r) {
+        var un = r.id ? archUnit(r.id) : null;
+        var hu = un && !archSide(un.layer) ? layerHue(un.layer) : -1;
+        if (!un && r.rest) {
+          return '<button type="button" class="afb nb afmore" data-afmore="' + side + '" title="Click to browse all ' + r.rest.length + ' items">' +
+            '<span class="acn">+' + esc(r.label) + '</span><span class="acs">Click to browse</span></button>';
+        }
+        return '<a class="afb nb' + (r.up ? " brk" : "") + (hu >= 0 ? " hu-afb" : "") + '"' + (hu >= 0 ? ' style="' + huVars(hu) + '"' : "") +
+          (un ? ' href="#L/focus/' + encodeURIComponent(r.id) + '" title="' + esc(un.tip || un.label) + '"' : "") + ">" +
+          '<span class="acn">' + esc(un ? un.label : r.label) + "</span>" + (un ? '<span class="acs">' + esc(/^l:/.test(un.id) ? (mainOrd.indexOf(un.layer) >= 0 ? "L" + (mainOrd.indexOf(un.layer) + 1) + " · " : "") + plural(un.files.length, "file") : layerTag(un.layer)) + "</span>" : "") + "</a>";
+      };
+    }
+    var meHu = !archSide(u.layer) ? layerHue(u.layer) : -1;
     return '<div class="afbar">' + pick + '<span class="muted small">Each arrow carries its number of links; red ones break the layering.</span></div>' +
-      '<div class="afocus" id="afocus"><div class="afcol in"><div class="afh">Used by (' + ins.length + ")</div>" + (ins.map(box).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
-      '<div class="afcol mid"><div class="afb me"><span class="acn">' + esc(u.label) + '</span><span class="acs">' + esc(/^l:/.test(u.id) ? plural(u.files.length, "file") : D.layers[u.layer].title) + "</span></div></div>" +
-      '<div class="afcol out"><div class="afh">Uses (' + outs.length + ")</div>" + (outs.map(box).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
+      '<div class="afocus" id="afocus"><div class="afcol in"><div class="afh">Used by (' + ins.length + ")</div>" + (ins.map(box("in")).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
+      '<div class="afcol mid"><div class="afb me' + (meHu >= 0 ? " hu-afb" : "") + '"' + (meHu >= 0 ? ' style="' + huVars(meHu) + '"' : "") + '><span class="acn">' + esc(u.label) + '</span><span class="acs">' + esc(/^l:/.test(u.id) ? (mainOrd.indexOf(u.layer) >= 0 ? "L" + (mainOrd.indexOf(u.layer) + 1) + " · " : "") + plural(u.files.length, "file") : layerTag(u.layer)) + "</span></div></div>" +
+      '<div class="afcol out"><div class="afh">Uses (' + outs.length + ")</div>" + (outs.map(box("out")).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
       '<svg class="afsvg" aria-hidden="true"></svg></div>';
   }
   function archFocusDraw() {
@@ -2162,7 +2526,7 @@
   }
   function renderLayer(id) {
     var l = D.layers[id];
-    var h = head("Layer", l.title, "layer") + locLine({ t: "layer", id: id }) + lede(l.plain, l.gl);
+    var h = levelHead("Layer", l.title, "layer", "", lede(l.plain, l.gl) + locLine({ t: "layer", id: id }));
     var v = D.views["l/" + id];
     var nfiles = v ? v.nodes.filter(function (n) { return n.style !== "stub" && n.href; }).length : 0;
     showView(h + (nfiles ? fileGrid(v, id) : emptyLine(null)), null);
@@ -2170,7 +2534,8 @@
   }
   function renderTop() {
     var v = vopt("everything") === "on" && D.views["*"] && (D.views["*"].svg || (D.views["*"].nodes && D.views["*"].nodes.length)) ? D.views["*"] : D.views[""];
-    var h = head("Overview", D.project.title) + lede(D.project.plain, D.project_gl);
+    var desc = lede(D.project.plain, D.project_gl);
+    var h = levelHead("Overview", D.project.title, "", "", desc);
     if (isCanvas() && v && v.svg) cvShow("Overview", "", D.project.title, ledeMore(D.project.plain, D.project_gl && D.project_gl.plain), v);
     else showView(h + diagram(v, HINT), v);
     setPanel("#", topPanel());
@@ -2188,10 +2553,12 @@
     var leaf = !c.children.length;
     var top = id === SINGLE_ROOT && D.project.plain, cgl = top ? D.project_gl : c.gl;
     var loc = id === SINGLE_ROOT ? "" : locLine({ t: "concept", id: id });
-    var h = head(conceptLevel(id), c.title) + loc + lede(top ? D.project.plain : c.plain, cgl);
+    var desc = lede(top ? D.project.plain : c.plain, cgl);
+    var descCv = ledeMore(top ? D.project.plain : c.plain, cgl && cgl.plain);
+    var h = levelHead(conceptLevel(id), c.title, "", "", desc + loc);
     if (leaf && c.members.length) showView(h + fileGrid(v, null), null);
     else if (leaf) showView(h + emptyLine(c), null);
-    else if (isCanvas() && v && v.svg) cvShow(conceptLevel(id), "", c.title, loc + ledeMore(top ? D.project.plain : c.plain, cgl && cgl.plain), v);
+    else if (isCanvas() && v && v.svg) cvShow(conceptLevel(id), "", c.title, descCv + loc, v);
     else showView(h + diagram(v, HINT), v);
     setPanel("#c/" + id, conceptPanel(id));
   }
@@ -2331,15 +2698,14 @@
       (f.text == null ? "" : '<a href="' + esc(raw ? "#f/" + f.path : "#raw/" + f.path) + '">' + (raw ? "Show the annotated code" : "Show the raw file") + "</a>") +
       (wc ? '<a href="' + esc(wc) + '" target="_blank">Open the working copy</a>' : "") + "</div>";
     if (sym) {
-      h = head(kindName(sym), sname(sym), "code", staleTag(sym)) + locLine({ t: "symbol", id: sym.id });
-      h += '<pre class="sig">' + esc(signature(sym, lines)) + "</pre>";
-      if (sym.p) h += ledeMore(sym.p, sym.gl && sym.gl.plain);
+      var sbody = (sym.p ? ledeMore(sym.p, sym.gl && sym.gl.plain) : "") + locLine({ t: "symbol", id: sym.id }) + '<pre class="sig">' + esc(signature(sym, lines)) + "</pre>";
+      h = levelHead(kindName(sym), sname(sym), "code", staleTag(sym), sbody);
     } else {
-      h = head("File", base(f.path), "file", staleTag(f)) + locLine({ t: "file", path: f.path });
-      if (f.plain) h += ledeMore(f.plain, f.gl && f.gl.plain);
+      var fbody = (f.plain ? ledeMore(f.plain, f.gl && f.gl.plain) : "") + locLine({ t: "file", path: f.path });
+      h = levelHead("File", base(f.path), "file", staleTag(f), fbody);
     }
     h += bar;
-    if (isCanvas()) h = h.replace(/(<\/h1>[^]*?<\/div>)/, "$1" + CV_UPHINT);
+    if (isCanvas()) h = h.replace(/(<div class="headbody">)/, "$1" + CV_UPHINT);
     var v = $("view");
     if (v.classList) { v.classList.add("codemode"); v.classList.remove("dmode", "cvdoc", "compact"); }
     DG = null;
@@ -2954,7 +3320,18 @@
       }
       // a box that cannot hold its name at that size tries the smaller ones
       if (!n.fit) for (var j = Math.max(first, 0) + 1; j < FITS.length && !n.fit; j++) { if (FITS[j][0] !== size && !(FITS[j][1] && !n.data.sub) && (DG.tight || !/tight/.test(FITS[j][0]))) n.fit = tryFit(n, j); }
-      if (!n.fit) n.el.innerHTML = "";
+      if (!n.fit) {
+        if (n.el.clientWidth >= 30 && n.el.clientHeight >= 14) {
+          n.el.className = "nl t12 tight" + (n.data.style === "stub" ? " stub" : "") + (n.data.esc ? " esc" : "");
+          n.el.innerHTML = labelHtml(n, false);
+          n.el.style.fontSize = Math.max(8, Math.round(11 * Math.min(1, Z.s))) + "px";
+        } else {
+          n.el.style.fontSize = "";
+          n.el.innerHTML = "";
+        }
+      } else {
+        n.el.style.fontSize = "";
+      }
     });
   }
 
@@ -3263,6 +3640,9 @@
     g.classList.toggle("hot", on);
     var id = g.getAttribute("id");
     DG.d.classList.toggle("tracing", on);
+    DG.nodes.forEach(function (n) {
+      if (n.data.id === id && n.el && n.el.classList) n.el.classList.toggle("hot", on);
+    });
     Array.prototype.forEach.call(DG.svg.querySelectorAll("g.edge"), function (eg) {
       var e = edgeById(DG.view, eg.getAttribute("id"));
       // arrows hidden behind "Show more links" stay out of it
@@ -3275,7 +3655,12 @@
     g.classList.toggle("hot", on);
     var e = edgeById(DG.view, g.getAttribute("id"));
     if (!e) return;
-    DG.nodes.forEach(function (n) { if (n.data.id === e.from || n.data.id === e.to) n.g.classList.toggle("ends", on); });
+    DG.nodes.forEach(function (n) {
+      if (n.data.id === e.from || n.data.id === e.to) {
+        n.g.classList.toggle("ends", on);
+        if (n.el && n.el.classList) n.el.classList.toggle("ends", on);
+      }
+    });
   }
   // "Show everything": the pointer on a cluster shows its arrows to the clusters beside it
   var CLHOT = null;
@@ -3322,7 +3707,10 @@
     }
     var u = names(dep.uses.filter(function (id) { return !/^stub_/.test(id); }));
     var b = names(dep.usedBy.filter(function (id) { return !/^stub_/.test(id); }));
+    var tdEl = tile.querySelector(".td");
+    var desc = tdEl && (grid.classList.contains("fg-compact") || grid.classList.contains("fg-list")) ? tdEl.textContent : "";
     return '<div class="tt">' + esc(tile.querySelector(".tn") ? tile.querySelector(".tn").textContent : "") + "</div>" +
+      (desc ? '<div class="tdtip">' + esc(desc) + "</div>" : "") +
       "<div><span class=\"key uses\"></span>Uses here: " + (u.length ? esc(u.join(", ")) : "none") + "</div>" +
       "<div><span class=\"key usedby\"></span>Used here by: " + (b.length ? esc(b.join(", ")) : "none") + "</div>";
   }
@@ -3382,13 +3770,17 @@
     var s = $("side");
     if (s && s.setAttribute) { if (isCanvas()) s.setAttribute("aria-hidden", on ? "false" : "true"); else s.removeAttribute("aria-hidden"); }
   }
-  // Details in the canvas: the lookup pane on the current place (it replaced the side sheet)
+  // Details in the canvas: slides the explanation sheet in from the right
   function toggleSheet(on) {
     if (!isCanvas()) return;
-    var k = routeKey(), showing = LK.open && lkCur() === k;
+    var next = on == null ? !SHEET : !!on;
+    if (next === SHEET) return;
+    SHEET = next;
     tipHide();
-    if (on === false || (on == null && showing)) lkShow(false); else lkOpen(k, false);
-    logEv("toggle", "details", { on: LK.open });
+    applySheet();
+    if (SHEET) eqFit($("panel"));
+    cvSheetMoved();
+    logEv("toggle", "details", { on: SHEET });
   }
   function sheetWidth() { var s = $("side"); return SHEET && s ? s.offsetWidth || 0 : 0; }
 
@@ -3401,8 +3793,9 @@
       '<button type="button" class="ib" data-zoom="0.8" aria-label="Zoom out" title="Zoom out (-). Zooming out past the whole level goes up one level.">&minus;</button>' +
       '<button type="button" class="ib" data-zoom="1.25" aria-label="Zoom in" title="Zoom in (+). A box that fills 40 percent of the view opens.">+</button>' +
       '<button type="button" data-fit="1" title="Show the whole level (0)">Fit</button>';
-    v.innerHTML = '<div class="cvhead"><div class="cvt">' + head(level, title, cls) + ledeHtml +
-      '<p class="hint">Scroll or pinch to zoom, drag to move. Zoom into a box, or click it, to open it; zoom out to go up a level.</p></div>' +
+    v.innerHTML = '<div class="cvhead"><div class="cvt">' + head(level, title, cls, headFoldBtn()) +
+      '<div class="headbody">' + ledeHtml +
+      '<p class="hint">Scroll or pinch to zoom, drag to move. Zoom into a box, or click it, to open it; zoom out to go up a level.</p></div></div>' +
       '<div class="cvtools">' + tools + "</div></div>" +
       '<div class="diagram cvstage' + (view.all ? "" : " htmltext") + (showCode ? "" : " hidecode") + '">' + vsvg(view) + '<div class="cvlabels" aria-hidden="true"></div></div>';
     CODE = null;
@@ -3467,7 +3860,14 @@
       var g = e.target.closest ? e.target.closest("g.node") : null;
       var n = g && CV.nodes.filter(function (x) { return x.g === g; })[0];
       if (e.metaKey || e.ctrlKey) return; // the page's click handler looks it up
-      if (n && n.data.esc) { e.preventDefault(); if (n.href) { tipHide(); go(n.href); } return; }
+      if (n && n.data.esc) {
+        e.preventDefault();
+        if (n.data.more && n.data.items && n.data.items.length) {
+          tipHide();
+          openMoreMenu(n.data.esc === "in" ? "Also used by" : "Also uses", n.data.items, g.getBoundingClientRect());
+        } else if (n.href) { tipHide(); go(n.href); }
+        return;
+      }
       if (n && n.href && n.href.charAt(0) === "#") { e.preventDefault(); cvDive(n); }
     });
     cvFitNow();
@@ -3659,9 +4059,23 @@
     var el = n.el, d = n.data, t = '<span class="nt">' + esc(d.label) + "</span>";
     n.show = 0;
     n.fit = false;
-    if (n.cw - 2 * CV_PAD < 24 || n.ch - 2 * CV_PAD < 12) { el.innerHTML = ""; return; }
+    el.style.fontSize = "";
+    el.classList.remove("cvscale");
+    if (n.cw < 28 || n.ch < 14) { el.innerHTML = ""; return; }
     el.innerHTML = '<div class="cvi">' + t + "</div>";
-    if (!cvFits(el, n)) { el.innerHTML = ""; return; }
+    if (!cvFits(el, n)) {
+      // keep titles readable when zoomed out instead of wiping boxes blank
+      el.classList.add("cvscale");
+      var fitted = false;
+      for (var fs = Math.min(CV.size - 1, 11); fs >= 8; fs--) {
+        el.style.fontSize = fs + "px";
+        var i0 = el.firstChild;
+        if (i0 && i0.scrollWidth <= i0.clientWidth + 1 && i0.offsetHeight <= n.ch - 4) { fitted = true; break; }
+      }
+      if (!fitted) el.style.fontSize = "8px";
+      n.show = 1;
+      return;
+    }
     n.show = 1;
     // the one-line summary (the first sentence of the explanation) when it fits, else the counts
     var tries = [cvSummary(d), d.sub].filter(Boolean);
@@ -3690,10 +4104,11 @@
   function cvAnimate(to, ms, done) {
     var me = CV, from = CV.vb, t0 = Date.now();
     var fx = from.x + from.w / 2, fy = from.y + from.h / 2, tx = to.x + to.w / 2, ty = to.y + to.w * from.h / from.w / 2;
+    var gen = (CV.animGen = (CV.animGen || 0) + 1);
     CV.anim = true;
     CV.lab.classList.add("moving");
     (function step() {
-      if (CV !== me) return;
+      if (CV !== me || CV.animGen !== gen) return;
       var t = ms > 0 ? Math.min(1, (Date.now() - t0) / ms) : 1;
       var e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
       // the scale moves geometrically, so a large zoom feels even
@@ -3736,7 +4151,7 @@
     var r = CV.st.getBoundingClientRect(), a = cvAvail();
     var px = cx == null ? a.w / 2 : cx - r.left, py = cy == null ? a.h / 2 : cy - r.top;
     var hasUp = chain(parse(location.hash)).length > 1;
-    var nk = Math.min(CV.kfit * 12, Math.max(CV.kfit / (hasUp ? 1.6 : 1.15), CV.k * f));
+    var nk = Math.min(CV.kfit * 12, Math.max(CV.kfit / (hasUp ? 1.6 : 1.08), CV.k * f));
     var ux = CV.vb.x + px / CV.k, uy = CV.vb.y + py / CV.k;
     cvSet({ x: ux - px / nk, y: uy - py / nk, w: a.W / nk });
     CV.atFit = false;
@@ -3783,29 +4198,35 @@
     CV.kfit = CV.st.clientWidth / cvFitVB().w;
   }
   // the sheet came or went: a level shown whole is fitted to the free part; otherwise the view moves
-  // just enough that the selected box (or the box nearest the middle) stays clear of the sheet
+  // or refits so visible boxes stay clear of the sheet
   function cvSheetMoved() {
-    if (!CV || CV.busy) return;
+    if (!CV) return;
     var f = cvFitVB();
-    if (CV.atFit) {
+    if (CV.atFit || CV.busy) {
       CV.busy = true;
       cvAnimate(f, reducedMotion() ? 0 : 220, function () { CV.kfit = CV.k; cvSettled(); cvChooseSize(); });
       return;
     }
     CV.kfit = (CV.st.clientWidth || 1) / f.w;
     if (!SHEET) return;
-    var a = cvAvail(), n = CV.sel;
-    if (!n) {
-      var best = Infinity;
-      CV.nodes.forEach(function (m) {
-        var d = Math.abs(m.x + m.w / 2 - a.W / 2) + Math.abs(m.y + m.h / 2 - a.H / 2);
-        if (d < best) { best = d; n = m; }
-      });
+    var a = cvAvail();
+    var minX = Infinity, maxR = -Infinity;
+    CV.nodes.forEach(function (m) {
+      if (m.x + m.w > 0 && m.x < a.W && m.y + m.h > 0 && m.y < a.H) {
+        minX = Math.min(minX, m.x);
+        maxR = Math.max(maxR, m.x + m.w);
+      }
+    });
+    if (maxR > a.w - 16) {
+      var dx = maxR - (a.w - 16);
+      if (minX - dx >= 16) {
+        CV.busy = true;
+        cvAnimate({ x: CV.vb.x + dx / CV.k, y: CV.vb.y, w: CV.vb.w }, reducedMotion() ? 0 : 220, function () { CV.busy = false; });
+      } else {
+        CV.busy = true;
+        cvAnimate(f, reducedMotion() ? 0 : 220, function () { CV.kfit = CV.k; cvSettled(); cvChooseSize(); });
+      }
     }
-    if (!n) return;
-    var dx = n.x + n.w - (a.w - 24);
-    if (dx > 0) dx = Math.min(dx, Math.max(0, n.x - 24));
-    if (dx > 0) { CV.busy = true; cvAnimate({ x: CV.vb.x + dx / CV.k, y: CV.vb.y, w: CV.vb.w }, reducedMotion() ? 0 : 220, function () { CV.busy = false; }); }
   }
   // for checks from outside (the screenshot scripts): where each box is and how much it fills
   window.LanternCanvas = {
@@ -4173,8 +4594,6 @@
     if (LK.open && (!cur || !lkValid(cur))) { LK.open = false; }
     p.hidden = !LK.open;
     if (document.body && document.body.classList) document.body.classList.toggle("lkopen", LK.open);
-    var sb = $("sheet-btn");
-    if (sb && sb.setAttribute) sb.setAttribute("aria-pressed", LK.open && cur === routeKey() ? "true" : "false");
     if (!LK.open) { p.innerHTML = ""; return; }
     p.style.height = lkHeight() + "px";
     var pin = LK.pin && lkValid(LK.pin) && LK.pin !== cur ? LK.pin : null;
@@ -4544,8 +4963,7 @@
     paintView();
     paint($("crumbs"));
     paint($("outline"));
-    var sb = $("sheet-btn");
-    if (sb && sb.setAttribute) sb.setAttribute("aria-pressed", LK.open && lkCur() === routeKey() ? "true" : "false");
+    applySheet();
     logEv("view", location.hash || "#", { level: levelName(r) });
   }
 
@@ -4661,12 +5079,13 @@
       if (gc && DG && DG.view && DG.view.all && !t.closest(".diagram g.node")) { clusterHot(gc, true); return; }
       var gn = t.closest(".diagram g.node");
       if (gn && DG) {
+        if (DG.view && DG.view.all && gn.classList.contains("allg")) { clusterHot(gn, true); return; }
         var n = DG.nodes.filter(function (x) { return x.g === gn; })[0];
         nodeHot(gn, true);
         linkedClear();
         markPanel([hrefOf(gn)], eqsOfHref(hrefOf(gn)), null);
         if (n && n.data.esc) tipShow('<div class="tt">' + esc(n.data.label) + '</div><div>' + esc(flat(n.data.tip || "")) + "</div>" +
-          '<div class="muted">' + (n.data.href ? "Click to go there; " + MOD + "-click to look it up here." : "") + "</div>", gn.getBoundingClientRect());
+          '<div class="muted">' + (n.data.more && n.data.items ? "Click to browse all " + n.data.items.length + " items." : n.data.href ? "Click to go there; " + MOD + "-click to look it up here." : "") + "</div>", gn.getBoundingClientRect());
         else if (n && !n.fit) tipShow('<div class="tt">' + esc(n.data.label) + "</div>" + (n.data.sub ? "<div>" + esc(n.data.sub) + "</div>" : ""), gn.getBoundingClientRect());
         return;
       }
@@ -4685,7 +5104,7 @@
       if (LKH.el && to && LKH.el.contains(t) && !LKH.el.contains(to)) lkHoverSoon();
       if (left("#panel a[href], #panel li[data-ef], #panel .eq[data-eq]")) linkedClear();
       if (left(".diagram g.edge")) { edgeHot(t.closest("g.edge"), false); tipHide(); linkedClear(); }
-      else if (left(".diagram g.node")) { nodeHot(t.closest("g.node"), false); tipHide(); linkedClear(); }
+      else if (left(".diagram g.node")) { var gno = t.closest("g.node"); if (DG && DG.view && DG.view.all && gno.classList.contains("allg")) clusterHot(null, false); else nodeHot(gno, false); tipHide(); linkedClear(); }
       else if (left(".diagram g.cluster")) clusterHot(null, false);
       else if (left(".tile")) { tileHot(t.closest(".tile"), false); tipHide(); linkedClear(); }
       if (left(".codewrap")) noteHot(null);
@@ -4705,6 +5124,7 @@
     if (document.body && document.body.classList) {
       document.body.classList.toggle("bare", !SET.notes);
       document.body.classList.toggle("imlabels", !!SET.imlabels);
+      document.body.classList.toggle("head-folded", SET.headOpen === false);
     }
     buildSearch();
     initInput();
@@ -4736,15 +5156,55 @@
       }
     });
     $("hits").addEventListener("click", function () { $("hits").hidden = true; });
+    document.addEventListener("input", function (e) {
+      var t = e.target;
+      if (!t || !t.hasAttribute || !t.hasAttribute("data-ffilter")) return;
+      var q = String(t.value || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+      var bar = t.closest && t.closest(".fbar");
+      var grid = bar && bar.nextElementSibling && bar.nextElementSibling.classList && bar.nextElementSibling.classList.contains("fgrid") ? bar.nextElementSibling : null;
+      if (!grid || !grid.querySelectorAll) return;
+      var shown = 0;
+      Array.prototype.forEach.call(grid.querySelectorAll(".tile"), function (tile) {
+        var hay = tile.getAttribute("data-fsearch") || tile.textContent.toLowerCase();
+        var ok = true;
+        for (var i = 0; i < q.length; i++) if (hay.indexOf(q[i]) < 0) { ok = false; break; }
+        tile.hidden = !ok;
+        if (ok) shown++;
+      });
+      Array.prototype.forEach.call(grid.querySelectorAll(".fgrp"), function (grp) {
+        var vis = grp.querySelectorAll(".tile:not([hidden])").length;
+        grp.hidden = vis === 0;
+        var cnt = grp.querySelector(".fdir-cnt");
+        if (cnt) cnt.textContent = "(" + plural(vis, (bar.querySelector(".fcount") && bar.querySelector(".fcount").getAttribute("data-fnoun")) || "file") + ")";
+      });
+      var fc = bar.querySelector(".fcount");
+      if (fc) {
+        var tot = +fc.getAttribute("data-fcount") || 0, noun = fc.getAttribute("data-fnoun") || "file";
+        fc.textContent = q.length ? (shown + " of " + plural(tot, noun)) : plural(tot, noun);
+      }
+    });
     document.addEventListener("click", function (e) {
       var t = e.target;
       if (!t.closest) return;
       if (!$("hits").contains(t) && t !== $("q")) $("hits").hidden = true;
       if (!t.closest("#crmenu,[data-crumbs]")) closeCrumbMenu();
+      if (!t.closest("#ladmenu,[data-ladder]")) closeLadderMenu();
+      if (t.closest("#ladmenu a")) closeLadderMenu();
+      if (t.closest("[data-moreclose]") || t.closest("#moremenu a")) { closeMoreMenu(); if (t.closest("[data-moreclose]")) { e.preventDefault(); return; } }
+      else if (!t.closest("#moremenu, g.node.esc.more, [data-afmore]")) closeMoreMenu();
       var lb = t.closest("[data-lkb]");
       if (lb) { e.preventDefault(); lkButton(lb); return; }
       // a box or connector of a diagram: a click goes there, Cmd or Ctrl and click looks it up here
       var dgn = t.closest(".diagram g.node");
+      if (dgn && dgn.classList.contains("more") && DG && !DG.cv) {
+        var mn0 = DG.nodes.filter(function (x) { return x.g === dgn; })[0];
+        if (mn0 && mn0.data && mn0.data.items && mn0.data.items.length) {
+          e.preventDefault();
+          tipHide();
+          openMoreMenu(mn0.data.esc === "in" ? "Also used by" : "Also uses", mn0.data.items, dgn.getBoundingClientRect());
+          return;
+        }
+      }
       if (dgn && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         if (e.stopPropagation) e.stopPropagation();
@@ -4778,14 +5238,108 @@
       if (vo) { e.preventDefault(); voptSet(vo.getAttribute("data-vopt"), vo.getAttribute("data-v")); return; }
       if (t.closest("#export-btn")) { e.preventDefault(); xpToggle(); return; }
       var xb = t.closest("[data-xp]");
-      if (xb) { e.preventDefault(); xpSave(+xb.getAttribute("data-xp")); return; }
+      if (xb) { e.preventDefault(); xpSave(xb.getAttribute("data-xp")); return; }
       if (!t.closest("#xmenu")) xpToggle(false);
       if (t.closest("#vopt-btn")) { e.preventDefault(); voptToggle(); return; }
       if (!t.closest("#vopt")) voptToggle(false);
       var rh = t.closest("[data-rawhl]");
       if (rh) { e.preventDefault(); SET.rawhl = SET.rawhl === false; savePrefs(); logEv("toggle", "raw-colours", { on: SET.rawhl }); render(); return; }
-      var a = t.closest("[data-more],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind],[data-au],[data-ax],[data-aopen],[data-fold],[data-focus]");
+      var a = t.closest("[data-more],[data-headfold],[data-locmore],[data-ladder],[data-fview],[data-fdir],[data-afold],[data-afoldall],[data-afmore],[data-crumbs],[data-panel],[data-eq],[data-imlabels],[data-code],[data-close],[data-zoom],[data-mode],[data-outline],[data-log],[data-act],[data-layout],[data-sheet],[data-fit],[data-ixkind],[data-au],[data-ax],[data-aopen],[data-fold],[data-focus]");
       if (!a) return;
+      if (a.hasAttribute("data-afold")) {
+        e.preventDefault();
+        var lid = a.getAttribute("data-afold");
+        ARCH.folded[lid] = !ARCH.folded[lid];
+        var band = a.closest && a.closest(".aband");
+        if (band) {
+          var fl = !!ARCH.folded[lid];
+          band.classList.toggle("folded", fl);
+          var fb = band.querySelector(".afoldbtn");
+          if (fb) { fb.setAttribute("aria-expanded", !fl ? "true" : "false"); fb.innerHTML = fl ? "&#9656;" : "&#9662;"; fb.title = (fl ? "Expand" : "Collapse") + " this layer"; }
+        }
+        var mainIds0 = D.layer_order.filter(function (x) { return !archSide(x); });
+        var allF = mainIds0.length > 0 && mainIds0.every(function (x) { return !!ARCH.folded[x]; });
+        var faBtn = document.querySelector && document.querySelector("[data-afoldall]");
+        if (faBtn) faBtn.innerHTML = allF ? "&#9656; Expand all layers" : "&#9662; Collapse all layers";
+        return;
+      }
+      if (a.hasAttribute("data-afoldall")) {
+        e.preventDefault();
+        var mainIds1 = D.layer_order.filter(function (x) { return !archSide(x); });
+        var collapse = !mainIds1.every(function (x) { return !!ARCH.folded[x]; });
+        mainIds1.forEach(function (x) { ARCH.folded[x] = collapse; });
+        renderLayers();
+        return;
+      }
+      if (a.hasAttribute("data-afmore") && ARCH.fdata) {
+        e.preventDefault();
+        var side0 = a.getAttribute("data-afmore");
+        var list0 = side0 === "in" ? ARCH.fdata.ins : ARCH.fdata.outs;
+        var last0 = list0[list0.length - 1];
+        if (last0 && last0.rest) {
+          openMoreMenu(side0 === "in" ? "More callers" : "More dependencies", last0.rest.map(function (r) {
+            var un = archUnit(r.id);
+            return { label: un ? un.label : r.id, sub: depWords(r.x) + (r.up ? " (layer break)" : ""), href: "#L/focus/" + encodeURIComponent(r.id) };
+          }), a.getBoundingClientRect());
+        }
+        return;
+      }
+      if (a.hasAttribute("data-ladder")) { e.preventDefault(); ladderMenu(a); return; }
+      if (a.hasAttribute("data-fview")) {
+        e.preventDefault();
+        var mode = a.getAttribute("data-fview");
+        SET.fileView = mode;
+        savePrefs();
+        var bar = a.closest && a.closest(".fbar");
+        var grid = bar && bar.nextElementSibling && bar.nextElementSibling.classList && bar.nextElementSibling.classList.contains("fgrid") ? bar.nextElementSibling : null;
+        if (grid) {
+          grid.classList.remove("fg-compact", "fg-list", "fg-cards");
+          grid.classList.add("fg-" + mode);
+        }
+        if (bar && bar.querySelectorAll) {
+          Array.prototype.forEach.call(bar.querySelectorAll("[data-fview]"), function (b) {
+            b.setAttribute("aria-pressed", b.getAttribute("data-fview") === mode ? "true" : "false");
+          });
+        }
+        return;
+      }
+      if (a.hasAttribute("data-fdir")) {
+        e.preventDefault();
+        var tilesEl = a.nextElementSibling;
+        if (tilesEl) {
+          var nextOpen = tilesEl.hidden;
+          tilesEl.hidden = !nextOpen;
+          a.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+          var ch = a.querySelector(".fdir-chev");
+          if (ch) ch.innerHTML = nextOpen ? "&#9662;" : "&#9656;";
+        }
+        return;
+      }
+      if (a.hasAttribute("data-headfold")) {
+        e.preventDefault();
+        SET.headOpen = SET.headOpen === false;
+        savePrefs();
+        var open = SET.headOpen !== false;
+        if (document.body && document.body.classList) document.body.classList.toggle("head-folded", !open);
+        a.setAttribute("aria-expanded", open ? "true" : "false");
+        a.innerHTML = open ? "&#9662; Hide info" : "&#9656; Show info";
+        a.title = (open ? "Collapse" : "Expand") + " level description and file locations";
+        if (CODE) { placeNotes(); syncMargin(); }
+        if (CV) cvResize(); else if (DG && !DG.cv) setupDiagram(DG.view);
+        return;
+      }
+      if (a.hasAttribute("data-locmore")) {
+        e.preventDefault();
+        var lr = a.parentNode && a.parentNode.querySelector(".locrest");
+        if (lr) {
+          var showing = lr.hidden;
+          lr.hidden = !showing;
+          a.setAttribute("aria-expanded", showing ? "true" : "false");
+          a.textContent = showing ? "Show fewer" : (a.getAttribute("data-more-label") || "Show more");
+          if (CV) cvResize(); else if (DG && !DG.cv) setupDiagram(DG.view);
+        }
+        return;
+      }
       if (a.hasAttribute("data-layout")) { e.preventDefault(); setLayout(a.getAttribute("data-layout")); return; }
       if (a.hasAttribute("data-sheet")) { e.preventDefault(); toggleSheet(); return; }
       if (a.hasAttribute("data-fit")) { e.preventDefault(); if (CV && !CV.busy) { CV.busy = true; cvAnimate(cvFitVB(), 220, cvSettled); } return; }
@@ -4844,6 +5398,8 @@
         e.preventDefault();
         if ($("xmenu") && !$("xmenu").hidden) xpToggle(false);
         else if (FOCUS) setFocus(false);
+        else if ($("moremenu") && $("moremenu").parentNode) closeMoreMenu();
+        else if ($("ladmenu") && $("ladmenu").parentNode) closeLadderMenu();
         else if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu();
         else if (LK.open) { lkShow(false); logEv("escape", "lookup"); }
         else if (cv && SHEET) { toggleSheet(false); logEv("escape", "details"); }

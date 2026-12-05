@@ -122,8 +122,12 @@ try {
   checks.margin = /class="margin/.test(html2(els.view));
   const sym = Object.keys(D.symbols).find((s) => D.symbols[s].p) || Object.keys(D.symbols)[0];
   if (sym) { visit("#s/" + sym); checks.symbolCode = /class="code/.test(html2(els.view)); }
-  // O hides and shows the outline; A hides and shows the notes
+  // Canvas is the default layout; switch to Panes to verify outline and right-pane toggles
   visit("#");
+  checks.defaultCanvas = body.classList.contains("canvas");
+  key("v");
+  checks.panesSwitch = !body.classList.contains("canvas") && /"layout":"panes"/.test(store["lantern.prefs"] || "");
+  // O hides and shows the outline; A hides and shows the notes
   key("o"); const hidden = body.classList.contains("no-outline");
   key("o"); checks.outlineToggle = hidden && !body.classList.contains("no-outline");
   key("a"); const bare = body.classList.contains("bare");
@@ -136,7 +140,7 @@ try {
   checks.help = els.panel.innerHTML.includes("How to read");
   key("Escape");
 } catch (e) { errors.push("checks: " + (e.stack || e).toString().split("\n").slice(0, 4).join(" | ")); }
-// the canvas layout: V switches and is kept, every route renders again, i and Esc open and close the details
+// the canvas layout: V switches back and is kept, every route renders again, i and Esc open and close the details
 const cvEmpty = [];
 try {
   visit("#");
@@ -147,9 +151,9 @@ try {
     if (!html2(els.view) || !els.crumbs.innerHTML || !els.panel.innerHTML) cvEmpty.push(r);
   }
   visit("#c/" + Object.keys(D.concepts)[0]);
-  // Details (i) opens the lookup pane on the current place; Esc closes it
-  key("i"); const opened = body.classList.contains("lkopen") && !els.lookup.hidden;
-  key("Escape"); checks.canvasDetails = opened && !body.classList.contains("lkopen") && els.lookup.hidden;
+  // Details (i) slides in the right-side explanation sheet; Esc closes it
+  key("i"); const opened = body.classList.contains("sheet");
+  key("Escape"); checks.canvasDetails = opened && !body.classList.contains("sheet");
   key("v"); checks.panesBack = !body.classList.contains("canvas");
 } catch (e) { errors.push("canvas: " + (e.stack || e).toString().split("\n").slice(0, 4).join(" | ")); }
 empty.push(...cvEmpty.map((r) => "canvas " + r));

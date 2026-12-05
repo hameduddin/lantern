@@ -812,7 +812,191 @@ def run_dot(dot, src, engine=None, extra=()):
     svg = re.sub(r"<!--.*?-->", "", svg, flags=re.S)
     svg = re.sub(r"<title>[^<]*</title>", "", svg)  # node ids
     svg = re.sub(r'\sxlink:title="[^"]*"', "", svg)  # the page shows its own cards instead of tooltips
+    svg = _snap_rounded_edges(svg)
     return re.sub(r">\s+<", "><", svg), None
+
+
+def _snap_rounded_edges(svg):
+    """Graphviz clips edges to a node's sharp bounding box even when style=rounded cuts away a
+    corner arc (radius ~12pt), leaving a visible gap on arrows entering/leaving rounded corners.
+    Extend any edge start or arrowhead tip sitting outside a rounded corner arc collinearly onto
+    the arc so every arrow touches its box cleanly."""
+    if 'class="edge' not in svg or 'class="node' not in svg:
+        return svg
+    rboxes = []  # (x0, y0, x1, y1, r)
+    for m in re.finditer(r'<g id="([^"]+)" class="node[^"]*">', svg):
+        span = _svg_group(svg, m.group(1))
+        if not span:
+            continue
+        frag = svg[span[0]:span[1]]
+        pm = re.search(r'<path[^>]*?\sd="([^"]*)"', frag)
+        if not pm or "C" not in pm.group(1):
+            continue
+        nums = [float(x) for x in _NUM.findall(pm.group(1))]
+        if len(nums) < 8:
+            continue
+        xs, ys = nums[0::2], nums[1::2]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        mx, my = xs[0], ys[0]
+        r = 0.0
+        if abs(my - y0) < 0.5 or abs(my - y1) < 0.5:
+            r = min(mx - x0, x1 - mx)
+        elif abs(mx - x0) < 0.5 or abs(mx - x1) < 0.5:
+            r = min(my - y0, y1 - my)
+        r = min(r if r > 1.0 else 12.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0)
+        if r > 1.5:
+            rboxes.append((x0, y0, x1, y1, r))
+    if not rboxes:
+        return svg
+
+    def corner_shift(px, py, ux, uy):
+        for x0, y0, x1, y1, r in rboxes:
+            if not (x0 - 4.5 <= px <= x1 + 4.5 and y0 - 4.5 <= py <= y1 + 4.5):
+                continue
+            if px < x0 + r:
+                cx = x0 + r
+            elif px > x1 - r:
+                cx = x1 - r
+            else:
+                continue
+            if py < y0 + r:
+                cy = y0 + r
+            elif py > y1 - r:
+                cy = y1 - r
+            else:
+                continue
+            ox, oy = px - cx, py - cy
+            dist = math.hypot(ox, oy)
+            if dist <= r - 0.15:
+                return 0.0, 0.0
+            r_in = max(1.0, r - 0.6)
+            if ux or uy:
+                b = ox * ux + oy * uy
+                c = ox * ox + oy * oy - r_in * r_in
+                disc = b * b - c
+                if b < 0 and disc >= 0:
+                    t = -b - math.sqrt(disc)
+                    if 0.0 < t <= r * 1.6:
+                        return t * ux, t * uy
+            scale = r_in / dist
+            return (cx + ox * scale) - px, (cy + oy * scale) - py
+        return 0.0, 0.0
+
+    def fmt(v):
+        return f"{v:.2f}".rstrip("0").rstrip(".") or "0"
+
+    def shift_poly(poly_str, dx, dy):
+        nums = _NUM.findall(poly_str)
+        out = [fmt(float(v) + (dx if i % 2 == 0 else dy)) for i, v in enumerate(nums)]
+        it = iter(_NUM.split(poly_str))
+        s = next(it)
+        for o, sep in zip(out, it):
+            s += o + sep
+        return s
+
+    out_parts, pos = [], 0
+    for m in re.finditer(r'<g id="([^"]+)" class="edge[^"]*">', svg):
+        span = _svg_group(svg, m.group(1))
+        if not span or span[0] < pos:
+            continue
+        frag = svg[span[0]:span[1]]
+        pm = re.search(r'(<path[^>]*?\sd=")([^"]*)(")', frag)
+        if not pm:
+            continue
+        pnums = [float(x) for x in _NUM.findall(pm.group(2))]
+        if len(pnums) < 4:
+            continue
+        pts = [(pnums[i], pnums[i + 1]) for i in range(0, len(pnums), 2)]
+        polys = list(re.finditer(r'(<polygon[^>]*?\spoints=")([^"]*)(")', frag))
+        poly_info = []
+        for pm2 in polys:
+            pn = [float(x) for x in _NUM.findall(pm2.group(2))]
+            ppts = [(pn[i], pn[i + 1]) for i in range(0, len(pn), 2)]
+            poly_info.append((pm2, ppts))
+
+        def match_poly(end_pt):
+            best, bd = None, 14.0
+            for idx, (pm2, ppts) in enumerate(poly_info):
+                if not ppts:
+                    continue
+                dmin = min(math.hypot(x - end_pt[0], y - end_pt[1]) for x, y in ppts)
+                if dmin < bd:
+                    bd, best = dmin, idx
+            return best
+
+        p_tail = match_poly(pts[0])
+        p_head = match_poly(pts[-1])
+        if p_head == p_tail:
+            p_tail = None
+        new_start = None
+        new_end = None
+        poly_shifts = {}
+
+        # Start of edge
+        if p_tail is not None:
+            ppts = poly_info[p_tail][1]
+            tip = max(ppts, key=lambda q: math.hypot(q[0] - pts[0][0], q[1] - pts[0][1]))
+            vx, vy = tip[0] - pts[0][0], tip[1] - pts[0][1]
+            vl = math.hypot(vx, vy) or 1.0
+            dx, dy = corner_shift(tip[0], tip[1], vx / vl, vy / vl)
+            if dx or dy:
+                poly_shifts[p_tail] = (dx, dy)
+                new_start = (pts[0][0] + dx, pts[0][1] + dy)
+        else:
+            nxt = next((q for q in pts[1:] if math.hypot(q[0] - pts[0][0], q[1] - pts[0][1]) > 0.5), pts[-1])
+            vx, vy = pts[0][0] - nxt[0], pts[0][1] - nxt[1]
+            vl = math.hypot(vx, vy) or 1.0
+            dx, dy = corner_shift(pts[0][0], pts[0][1], vx / vl, vy / vl)
+            if dx or dy:
+                new_start = (pts[0][0] + dx, pts[0][1] + dy)
+
+        # End of edge
+        if p_head is not None:
+            ppts = poly_info[p_head][1]
+            tip = max(ppts, key=lambda q: math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]))
+            vx, vy = tip[0] - pts[-1][0], tip[1] - pts[-1][1]
+            vl = math.hypot(vx, vy) or 1.0
+            dx, dy = corner_shift(tip[0], tip[1], vx / vl, vy / vl)
+            if dx or dy:
+                poly_shifts[p_head] = (dx, dy)
+                new_end = (pts[-1][0] + dx, pts[-1][1] + dy)
+        else:
+            prv = next((q for q in reversed(pts[:-1]) if math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]) > 0.5), pts[0])
+            vx, vy = pts[-1][0] - prv[0], pts[-1][1] - prv[1]
+            vl = math.hypot(vx, vy) or 1.0
+            dx, dy = corner_shift(pts[-1][0], pts[-1][1], vx / vl, vy / vl)
+            if dx or dy:
+                new_end = (pts[-1][0] + dx, pts[-1][1] + dy)
+
+        if not new_start and not new_end and not poly_shifts:
+            continue
+        new_frag = frag
+        # Apply replacements from back to front so spans stay valid
+        edits = []
+        if new_start or new_end:
+            pstr = pm.group(2)
+            raw_nums = _NUM.findall(pstr)
+            if new_start:
+                raw_nums[0], raw_nums[1] = fmt(new_start[0]), fmt(new_start[1])
+            if new_end:
+                raw_nums[-2], raw_nums[-1] = fmt(new_end[0]), fmt(new_end[1])
+            it = iter(_NUM.split(pstr))
+            rebuilt = next(it)
+            for o, sep in zip(raw_nums, it):
+                rebuilt += o + sep
+            edits.append((pm.start(2), pm.end(2), rebuilt))
+        for idx, (dx, dy) in poly_shifts.items():
+            pm2 = poly_info[idx][0]
+            edits.append((pm2.start(2), pm2.end(2), shift_poly(pm2.group(2), dx, dy)))
+        for s0, s1, rep in sorted(edits, reverse=True):
+            new_frag = new_frag[:s0] + rep + new_frag[s1:]
+        out_parts.append(svg[pos:span[0]])
+        out_parts.append(new_frag)
+        pos = span[1]
+    if not out_parts:
+        return svg
+    out_parts.append(svg[pos:])
+    return "".join(out_parts)
 
 
 # Diagram colours: the light value of each --g-* token. The DOT sources name these colours; once
@@ -963,14 +1147,31 @@ def pack_chips(svg, packs, cols, gap_x=8.0, gap_y=7.0, pad=8.0):
             chips.append((n, b))
         if not cb or not ty or len(chips) != len(nids):
             continue
+        avail = cb[2] - cb[0] - 2 * pad
+        if avail <= 10:
+            continue
         rows = [chips[i:i + cols] for i in range(0, len(chips), cols)]
         ncol = max(len(r) for r in rows)
         colw = [max(r[j][1][2] - r[j][1][0] for r in rows if j < len(r)) for j in range(ncol)]
         width = sum(colw) + gap_x * (ncol - 1)
-        aligned = width <= cb[2] - cb[0] - 2 * pad
-        top = float(ty.group(1)) + 7
+        aligned = width <= avail
+        if not aligned:
+            # Greedily re-wrap chips into rows that actually fit inside the cluster box
+            rows, cur, curw = [], [], 0.0
+            for n, b in chips:
+                w = b[2] - b[0]
+                if cur and curw + gap_x + w > avail:
+                    rows.append(cur)
+                    cur, curw = [(n, b)], w
+                else:
+                    curw = w if not cur else curw + gap_x + w
+                    cur.append((n, b))
+            if cur:
+                rows.append(cur)
+        top = float(ty.group(1)) + 9
         moves = {}
         y = top
+        overflow = False
         for r in rows:
             h = max(b[3] - b[1] for _, b in r)
             if aligned:
@@ -980,14 +1181,17 @@ def pack_chips(svg, packs, cols, gap_x=8.0, gap_y=7.0, pad=8.0):
                     moves[n] = (cx - (b[0] + b[2]) / 2, y + h / 2 - (b[1] + b[3]) / 2)
             else:
                 rw = sum(b[2] - b[0] for _, b in r) + gap_x * (len(r) - 1)
+                if rw > avail + 0.5:
+                    overflow = True
+                    break
                 x = (cb[0] + cb[2]) / 2 - rw / 2
                 for n, b in r:
                     moves[n] = (x - b[0], y + h / 2 - (b[1] + b[3]) / 2)
                     x += b[2] - b[0] + gap_x
             y += h + gap_y
         bottom = y - gap_y + pad
-        if bottom > cb[3] + 0.5:
-            continue  # never grow a box
+        if overflow or bottom > cb[3] + 0.5:
+            continue  # never overflow or grow a box
         for n, (dx, dy) in moves.items():
             a, b = _svg_group(svg, n)
             svg = svg[:a] + _shift(svg[a:b], dx, dy) + svg[b:]
@@ -1183,8 +1387,8 @@ def escape_sides(views, C):
 
 def view_dot(view):
     """Graphviz source for one view. Nodes link to '#...' routes, so the SVG is clickable."""
-    out = [f"digraph G {{ graph [rankdir={view.get('rankdir', 'LR')}, splines=spline, nodesep=0.3, ranksep=0.5, "
-           "bgcolor=\"transparent\", fontname=\"Helvetica\", pad=0.2];",
+    out = [f"digraph G {{ graph [rankdir={view.get('rankdir', 'LR')}, splines=polyline, concentrate=true, nodesep=0.5, ranksep=0.75, "
+           "bgcolor=\"transparent\", fontname=\"Helvetica\", pad=0.25];",
            " node [fontname=\"Helvetica\", fontsize=13, shape=box, style=\"rounded,filled\", "
            "color=\"#7a8699\", fillcolor=\"#ffffff\", margin=\"0.22,0.16\"];",
            " edge [fontname=\"Helvetica\", fontsize=9, color=\"#8a94a6\", fontcolor=\"#4a5568\", arrowsize=0.7];"]
@@ -1253,6 +1457,8 @@ def view_dot(view):
             out.append(f" {{ rank={rank}; " + "; ".join(q(i) for i in ids) + "; }")
     for ids in view.get("same", []):
         out.append(" { rank=same; " + "; ".join(q(i) for i in ids) + "; }")
+    for a, b in view.get("tier_edges", []):
+        out.append(f"  {q(a)} -> {q(b)} [style=invis, weight=4];")
     if view.get("wrapcols"):
         # boxes with no drawn link would all sit in one rank as wide as the page: stack them in rows
         linked = {x for e in view["edges"] if not e.get("codelink") for x in (e["from"], e["to"])}
@@ -1301,6 +1507,8 @@ def view_dot(view):
             attrs.update(style="dashed")
             if e.get("count"):
                 attrs["penwidth"] = f"{min(3.5, 0.8 + 0.5 * (e['count'] ** 0.35)):.2f}"
+        if e.get("both"):
+            attrs["dir"] = "both"
         a = ", ".join(f"{k}={q(v)}" for k, v in attrs.items())
         out.append(f"  {q(e['from'])} -> {q(e['to'])} [{a}];")
     out.append("}")
@@ -1533,23 +1741,55 @@ class Builder:
                 if e["from"] in side or e["to"] in side:
                     e["codelink"] = True
             v["codelinks"] = sum(1 for e in v["edges"] if e.get("codelink"))
+        # Arrange non-side child concepts into clean architectural rows by median layer rank (max 4 per row)
+        core_kids = [i for i in items if not i.startswith("file:") and nid[i] not in side]
+        if len(core_kids) >= 4 and v.get("rankdir") == "TB":
+            layer_rank = {lid: idx for idx, lid in enumerate(C.layer_order) if not C.layers[lid].get("side")}
+            def _tier_key(cid_i):
+                fs = self.files_under(cid_i)
+                ranks = sorted(layer_rank[C.file_layer[p]] for p in fs if C.file_layer.get(p) in layer_rank)
+                med = ranks[len(ranks) // 2] if ranks else 999
+                return (med, C.concepts[cid_i].get("order", 0), cid_i)
+            ordered = sorted(core_kids, key=_tier_key)
+            # Group into rows of at most 3 (for <=6) or 4 (for 7+) boxes preserving tier order
+            per_row = 3 if len(ordered) <= 6 else 4
+            rows = [ordered[i:i + per_row] for i in range(0, len(ordered), per_row)]
+            if len(rows) >= 2:
+                v["same"] = [[nid[x] for x in row] for row in rows]
+                v["tier_edges"] = [(nid[r1[0]], nid[r2[0]]) for r1, r2 in zip(rows, rows[1:])]
         return v
 
     def all_view(self, by="concept"):
         """'Show everything': the whole hierarchy in one drawing, as nested clusters (stages holding
         groups holding files; or layers holding files), with the code links between groups (or
-        layers) aggregated into one arrow each, between the clusters. Files sit in rows of FCOLS and
-        sibling clusters in rows of KCOLS (invisible edges), so the drawing stays near square."""
+        layers) aggregated into one arrow each, between the clusters. On large repos (> 120 files),
+        leaf groups/folders render as clean summary boxes instead of hundreds of microscopic file chips."""
         C = self.C
-        FCOLS, KCOLS = 4, 3
+        total_files = len(self.file_by_id)
+        compact_leaves = total_files > 120
+        FCOLS = 3 if compact_leaves else 4
+        KCOLS = 3
         nodes, lines, owner, anchors, span, packs = [], [], {}, {}, {}, {}
+        is_cluster = set()
 
         def file_node(p, ind):
             nid = "a_" + _safe("file:" + p)
-            nodes.append({"id": nid, "label": os.path.basename(p), "href": "#f/" + p, "tip": p, "nolabel": True})
-            lines.append(f'{ind}{q(nid)} [label={q(os.path.basename(p))}, URL={q("#f/" + p)}, id={q(nid)}, tooltip={q(p)}, '
-                         'shape=box, style="rounded,filled", fillcolor="#ffffff", color="#9aa5b5", fontsize=10, '
-                         'margin="0.14,0.05", height=0.3, target="_self", class="allf"];')
+            bn = os.path.basename(p)
+            lab = bn if len(bn) <= 28 else bn[:25] + "..."
+            nodes.append({"id": nid, "label": bn, "href": "#f/" + p, "tip": p, "nolabel": True})
+            lines.append(f'{ind}{q(nid)} [label={q(lab)}, URL={q("#f/" + p)}, id={q(nid)}, tooltip={q(p)}, '
+                         'shape=box, style="rounded,filled", fillcolor="#ffffff", color="#9aa5b5", fontsize=9.5, '
+                         'margin="0.22,0.08", height=0.34, target="_self", class="allf"];')
+            return nid
+
+        def group_node(key, title, href, tip, nfiles, ind):
+            nid = "a_" + _safe(key)
+            wtitle = "\n".join(wrap(title, 22))
+            lab = f"{wtitle}\n({nfiles} {'file' if nfiles == 1 else 'files'})" if nfiles else wtitle
+            nodes.append({"id": nid, "label": title, "href": href, "tip": tip, "nolabel": True})
+            lines.append(f'{ind}{q(nid)} [label={q(lab)}, URL={q(href)}, id={q(nid)}, tooltip={q(tip)}, '
+                         'shape=box, style="rounded,filled", fillcolor="#ffffff", color="#8fa3c4", fontsize=10, '
+                         'margin="0.24,0.10", height=0.45, target="_self", class="allg"];')
             return nid
 
         def grid(ind, ends, cols):
@@ -1559,9 +1799,11 @@ class Builder:
 
         def cluster(key, title, href, tip, depth, kids, files):
             ind = "  " * depth
-            lines.append(f'{ind}subgraph {q("cluster_" + _safe(key))} {{ label={q(title)}; id={q("k_" + _safe(key))}; '
-                         f'URL={q(href)}; tooltip={q(tip)}; fontsize={max(11, 17 - 2 * depth)}; target="_self"; '
-                         'fontname="Helvetica-Bold"; style="rounded,filled"; fillcolor="#f3f6fb"; color="#8fa3c4"; margin=12;')
+            is_cluster.add(key)
+            wtitle = "\n".join(wrap(title, 24))
+            lines.append(f'{ind}subgraph {q("cluster_" + _safe(key))} {{ label={q(wtitle)}; id={q("k_" + _safe(key))}; '
+                         f'URL={q(href)}; tooltip={q(tip)}; fontsize={max(11, 15 - 2 * depth)}; target="_self"; '
+                         'fontname="Helvetica-Bold"; style="rounded,filled"; fillcolor="#f3f6fb"; color="#8fa3c4"; margin=18;')
             ends = []
             for k in kids:
                 e = concept(k, depth + 1)
@@ -1569,15 +1811,28 @@ class Builder:
                     ends.append(e)
             grid(ind + "  ", ends, KCOLS)
             fe = []
-            for m in files:
-                n = file_node(m, ind + "  ")
-                owner[m] = key
-                fe.append((n, n))
+            if compact_leaves and not kids and len(files) > 0:
+                by_dir = defaultdict(list)
+                for m in files:
+                    by_dir[os.path.dirname(m) or "."].append(m)
+                for d in sorted(by_dir):
+                    dfiles = by_dir[d]
+                    dkey = f"{key}|dir:{d}"
+                    dlabel = (d + "/") if d != "." else "top folder"
+                    n = group_node(dkey, dlabel, "#d/" + ("" if d == "." else d), f"{dlabel}: {len(dfiles)} files", len(dfiles), ind + "  ")
+                    for m in dfiles:
+                        owner[m] = key
+                    fe.append((n, n))
+            else:
+                for m in files:
+                    n = file_node(m, ind + "  ")
+                    owner[m] = key
+                    fe.append((n, n))
             grid(ind + "  ", fe, FCOLS)
-            if fe and not ends:  # a cluster of files only: its chips are packed into an even grid after layout
+            if fe and not ends:  # a cluster of chips only: pack into an even grid after layout
                 packs["k_" + _safe(key)] = [n for n, _ in fe]
             allends = ends + fe
-            if fe:  # the bottom end: the first box of the last row of files, so the next one sits straight under
+            if fe:  # the bottom end: the first box of the last row, so the next one sits straight under
                 allends = allends[:-1] + [(allends[-1][0], fe[(len(fe) - 1) // FCOLS * FCOLS][1])]
             if not allends:
                 nid = "a_" + _safe(key)
@@ -1590,6 +1845,15 @@ class Builder:
 
         def concept(cid, depth):
             c = C.concepts[cid]
+            # On large repos, draw leaf concepts as clean summary nodes inside their parent stage cluster
+            if compact_leaves and not c["children"] and depth >= 2:
+                ind = "  " * depth
+                nid = group_node(cid, c["title"], "#c/" + cid, short(c["plain"]) or c["title"], len(c["members"]), ind)
+                for m in c["members"]:
+                    owner[m] = cid
+                anchors[cid] = nid
+                span[cid] = (nid, nid)
+                return span[cid]
             return cluster(cid, c["title"], "#c/" + cid, short(c["plain"]) or c["title"], depth, c["children"], c["members"])
 
         if by == "layer":
@@ -1603,7 +1867,9 @@ class Builder:
                 lines.append(f"  {q(ends[i][1])} -> {q(ends[i + 1][0])} [style=invis, weight=4];")
         else:
             name = lambda x: C.concepts[x]["title"]
-            ends = [concept(r, 1) for r in C.roots]
+            # Unwrap a single top-level root when it has children so stages are the top-level clusters
+            top_ids = C.concepts[C.roots[0]]["children"] if len(C.roots) == 1 and C.concepts[C.roots[0]]["children"] else C.roots
+            ends = [concept(r, 1) for r in top_ids]
             grid("  ", [e for e in ends if e], KCOLS)
         # arrows between sibling clusters, the code links summed: one thin line per pair (both ways in
         # one line), drawn at rest only between the top-level clusters; the page shows the others when
@@ -1627,6 +1893,8 @@ class Builder:
             if i >= len(pa) or i >= len(pb):
                 continue  # one holds the other: not an arrow between clusters
             x, y = pa[i], pb[i]
+            if x not in anchors or y not in anchors:
+                continue
             k = (x, y) if x < y else (y, x)
             d = agg[k]
             o = 0 if k[0] == x else 2
@@ -1644,17 +1912,21 @@ class Builder:
                 parts.append(f"{name(b)} to {name(a)}: " + _count_text(c2, o2))
             tip = "; ".join(parts)
             rest = (depth[(a, b)] == 0 and brk) if by == "layer" else depth[(a, b)] <= 1  # stages count as top level
-            ka, kb = "k_" + _safe(a), "k_" + _safe(b)
+            ka = ("k_" if a in is_cluster else "a_") + _safe(a)
+            kb = ("k_" if b in is_cluster else "a_") + _safe(b)
             fwd, back = bool(c1 + o1), bool(c2 + o2)
             src, dst = (a, b) if fwd else (b, a)
+            ks = ("k_" if src in is_cluster else "a_") + _safe(src)
             edges.append({"from": anchors[src], "to": anchors[dst], "count": n, "calls": c1 + c2, "other": o1 + o2, "flow": False,
-                          "tip": tip, "ka": ka, "kb": kb, "ks": "k_" + _safe(src), "rest": rest, "both": fwd and back, "brk": brk})
-            lines.append(f'  {q(anchors[src])} -> {q(anchors[dst])} [ltail={q("cluster_" + _safe(src))}, lhead={q("cluster_" + _safe(dst))}, '
+                          "tip": tip, "ka": ka, "kb": kb, "ks": ks, "rest": rest, "both": fwd and back, "brk": brk})
+            tail_attr = f'ltail={q("cluster_" + _safe(src))}, ' if src in is_cluster else ""
+            head_attr = f'lhead={q("cluster_" + _safe(dst))}, ' if dst in is_cluster else ""
+            lines.append(f'  {q(anchors[src])} -> {q(anchors[dst])} [{tail_attr}{head_attr}'
                          f'id="e{len(edges) - 1}", class={q("allx" + ("" if rest else " later") + (" brk" if brk else ""))}, tooltip={q(tip)}, '
                          f'color={q("#c0392b" if brk else "#7d8796")}, arrowsize=0.5, penwidth=0.8, constraint=false'
                          + (', dir=both' if fwd and back else '') + '];')
-        src = ('digraph G { graph [compound=true, rankdir=TB, nodesep=0.15, ranksep=0.25, bgcolor="transparent", '
-               'fontname="Helvetica", pad=0.3]; node [fontname="Helvetica"]; edge [fontname="Helvetica"];\n'
+        src = ('digraph G { graph [compound=true, rankdir=TB, splines=polyline, nodesep=0.25, ranksep=0.35, bgcolor="transparent", '
+               'fontname="Helvetica", pad=0.35]; node [fontname="Helvetica"]; edge [fontname="Helvetica"];\n'
                + "\n".join(lines) + "\n}\n")
         return {"key": "*" if by != "layer" else "L*", "nodes": nodes, "edges": edges, "links": [], "dot_src": src,
                 "rankdir": "TB", "codelinks": 0, "all": True, "packs": packs, "fcols": FCOLS}
@@ -1678,15 +1950,41 @@ class Builder:
 
     def _assemble(self, key, nodes, nid, edges, stubs, title_of):
         out_edges, links = [], []
+        # Record all directed links for the side panel
         for (a, b), e in sorted(edges.items()):
+            links.append({"from": a, "to": b, "flows": e["flows"], "calls": e["calls"], "other": e["other"]})
+        # Merge mutual non-flow pairs (A->B and B->A) into one edge (dominant direction, or dir=both when balanced)
+        handled = set()
+        for (a, b), e in sorted(edges.items()):
+            if (a, b) in handled:
+                continue
+            rev = edges.get((b, a))
             n = e["calls"] + e["other"]
             flows = "; ".join(e["flows"])
+            if rev and not flows and not rev["flows"]:
+                handled.add((a, b))
+                handled.add((b, a))
+                n_rev = rev["calls"] + rev["other"]
+                if n_rev > n:
+                    a, b, e, rev, n, n_rev = b, a, rev, e, n_rev, n
+                both = n > 0 and n_rev * 100 >= n * 35
+                cnt = _count_text(e["calls"], e["other"])
+                rcnt = _count_text(rev["calls"], rev["other"])
+                tip = f"{title_of(a)} to {title_of(b)}: {cnt}; {title_of(b)} to {title_of(a)}: {rcnt}"
+                tot = n + n_rev
+                row = {"from": nid[a], "to": nid[b], "label": str(tot) if tot > 1 else "", "flow": False, "count": tot,
+                       "tip": tip, "calls": e["calls"] + rev["calls"], "other": e["other"] + rev["other"],
+                       "top": self.top_links((e.get("pairs") or set()) | (rev.get("pairs") or set()))}
+                if both:
+                    row["both"] = True
+                out_edges.append(row)
+                continue
+            handled.add((a, b))
             cnt = _count_text(e["calls"], e["other"])
             label = (flows + (f"\n({n} code links)" if n else "")) if flows else (str(n) if n > 1 else "")
             out_edges.append({"from": nid[a], "to": nid[b], "label": label, "flow": bool(flows), "count": n,
                               "tip": f"{title_of(a)} to {title_of(b)}: " + (flows + "; " if flows else "") + cnt,
                               "calls": e["calls"], "other": e["other"], "top": self.top_links(e.get("pairs"))})
-            links.append({"from": a, "to": b, "flows": e["flows"], "calls": e["calls"], "other": e["other"]})
         # links that leave this level are not drawn: the page lists them in one line under the
         # diagram ("Used by: ...", "Uses: ..."), strongest first
         ext = {}
@@ -1703,18 +2001,42 @@ class Builder:
             ends["uses" if d == "out" else "usedby"].append(s)
         for k in ends:
             ends[k].sort(key=lambda s: (-(s["calls"] + s["other"]), s["title"]))
-        if any(e["flow"] for e in out_edges):
+        flows = any(e["flow"] for e in out_edges)
+        if flows:
             inner_ids = set(nid.values())
             for e in out_edges:
                 if not e["flow"] and e["from"] in inner_ids and e["to"] in inner_ids:
                     e["codelink"] = True
-        flows = any(e["flow"] for e in out_edges)
+        elif len(out_edges) > max(8, int(len(nodes) * 1.6)):
+            # Dense code-only view (e.g. folder diagram): keep strongest backbone per node + top weighted edges
+            cap = max(8, int(len(nodes) * 1.6))
+            keep_idx = set()
+            best_out, best_in = {}, {}
+            for idx, e in enumerate(out_edges):
+                w = e["calls"] * 2 + e["other"]
+                u, v2 = e["from"], e["to"]
+                if u not in best_out or w > best_out[u][0]:
+                    best_out[u] = (w, idx)
+                if v2 not in best_in or w > best_in[v2][0]:
+                    best_in[v2] = (w, idx)
+            for _, idx in best_out.values():
+                keep_idx.add(idx)
+            for _, idx in best_in.values():
+                keep_idx.add(idx)
+            ranked = sorted(range(len(out_edges)), key=lambda i: (-(out_edges[i]["calls"] * 2 + out_edges[i]["other"]), i))
+            for idx in ranked:
+                if len(keep_idx) >= cap:
+                    break
+                keep_idx.add(idx)
+            for idx, e in enumerate(out_edges):
+                if idx not in keep_idx:
+                    e["codelink"] = True
         xnodes, xedges = self._escapes(stubs, nid, title_of)
         return {"key": key, "nodes": nodes, "edges": out_edges, "links": links, "rankdir": "TB" if flows else "LR",
                 "codelinks": sum(1 for e in out_edges if e.get("codelink")), "ends": ends,
                 "xnodes": xnodes, "xedges": xedges}
 
-    ESC_CAP = 8
+    ESC_CAP = 4
 
     def _escapes(self, stubs, nid, title_of):
         """Off-page connectors: one small box per outside item at the edge of the diagram (what uses
@@ -1765,7 +2087,16 @@ class Builder:
             if rest:
                 xid = f"x_{d}_more"
                 names = ", ".join(title_of(o) for o, _ in rest)
+                more_items = [
+                    {
+                        "label": title_of(o),
+                        "href": _href(o),
+                        "sub": ("; ".join(s["flows"]) + "; " if s["flows"] else "") + _count_text(s["calls"], s["other"]),
+                    }
+                    for o, s in rest
+                ]
                 xnodes.append({"id": xid, "label": f"+{len(rest)} more", "href": "", "esc": d, "bold": False, "more": True,
+                               "items": more_items,
                                "tip": ("Also used by: " if d == "in" else "Also uses: ") + names})
                 tot = defaultdict(int)
                 for _, s in rest:
