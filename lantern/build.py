@@ -214,7 +214,8 @@ def read_anchors(path):
 
 
 ENV = re.compile(r"\\begin\{(equation|align|gather|multline|eqnarray|flalign|alignat)(\*?)\}(.*?)\\end\{\1\2\}", re.S)
-SECTION = re.compile(r"\\(?:sub)*section\*?\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}\s*\\label\{([^}]+)\}")
+SECTION = re.compile(r"\\(?:(?:sub)*section|(?:sub)?paragraph)\*?\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}\s*\\label\{([^}]+)\}")
+HEADING = re.compile(r"\\(?:(?:sub)*section|(?:sub)?paragraph)\*?\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}")
 def _filesec():
     """The file-section macro of the math notes ([math] file_macro in lantern.toml; default filesec)."""
     from lantern import readability as R
@@ -228,26 +229,101 @@ def _plain_title(t):
     return t.replace("{", "").replace("}", "").replace("$", "").strip()
 
 
+def _valid_label(lab):
+    return bool(lab) and "#" not in lab
+
+
+def read_tex_macros(math_dir, macros_file="macros.tex"):
+    """Read custom LaTeX macros from macros_file (root or nested), else extract math-safe preamble macros."""
+    if not math_dir or not os.path.isdir(math_dir):
+        return ""
+    direct = os.path.join(math_dir, macros_file)
+    if os.path.isfile(direct):
+        with open(direct, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    for root, dirs, files in os.walk(math_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        if macros_file in files:
+            with open(os.path.join(root, macros_file), encoding="utf-8", errors="replace") as f:
+                return f.read()
+    # Fallback: collect single-line math-safe macro declarations from .tex preambles (or preamble/defs files)
+    macro_re = re.compile(
+        r"^[ \t]*(\\(?:(?:provide)?newcommand\*?|DeclareMathOperator\*?)\s*\{?(\\[A-Za-z@]+)\}?.*)$"
+    )
+    unsafe = (
+        "\\section", "\\subsection", "\\label", "\\ref", "\\cref", "\\autoref", "\\pageref",
+        "\\hyperref", "\\href", "\\url", "\\cite", "\\color", "\\textcolor",
+        "\\includegraphics", "\\tikz", "\\SI", "\\sisetup",
+    )
+    lines = []
+    seen_names = set()
+    tex_cands = []
+    for root, dirs, files in os.walk(math_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            if name.endswith(".tex"):
+                tex_cands.append((root == math_dir, os.path.relpath(os.path.join(root, name), math_dir), os.path.join(root, name)))
+    tex_cands.sort(key=lambda x: (not x[0], x[1]))
+    for is_top, rel, p in tex_cands:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        if "\\begin{document}" in text:
+            pre = text.split("\\begin{document}", 1)[0]
+        elif is_top and os.path.basename(p).lower() in ("preamble.tex", "defs.tex", "notation.tex"):
+            pre = text
+        else:
+            continue
+        for raw in pre.splitlines():
+            m = macro_re.match(raw)
+            if not m:
+                continue
+            stmt = _strip_comments(m.group(1)).strip()
+            cs_name = m.group(2)
+            if not stmt or cs_name in seen_names or any(u in stmt for u in unsafe):
+                continue
+            # Require balanced braces on the single-line declaration so multi-line layout macros are skipped
+            if stmt.count("{") != stmt.count("}"):
+                continue
+            seen_names.add(cs_name)
+            lines.append(stmt)
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 def read_tex(math_dir):
-    """label -> {kind: equation or section, env, body, section title, tex file}."""
+    """label -> {kind: equation or section, env, body, section title, tex file} across math_dir recursively."""
     out = {}
     if not math_dir or not os.path.isdir(math_dir):
         return out
-    for name in sorted(os.listdir(math_dir)):
-        from lantern import readability as R
-        if not name.endswith(".tex") or name in R.MATH["skip_files"]:
-            continue
-        with open(os.path.join(math_dir, name), encoding="utf-8", errors="replace") as f:
+    from lantern import readability as R
+    skip = set(R.MATH["skip_files"])
+    tex_files = []
+    for root, dirs, files in os.walk(math_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            if not name.endswith(".tex") or name in skip:
+                continue
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, math_dir).replace(os.sep, "/")
+            tex_files.append((rel, full))
+    tex_files.sort()
+    for rel, full in tex_files:
+        with open(full, encoding="utf-8", errors="replace") as f:
             tex = _strip_comments(f.read())
         heads = []
+        for m in HEADING.finditer(tex):
+            heads.append((m.start(), _plain_title(m.group(1))))
         for m in list(SECTION.finditer(tex)) + list(_filesec().finditer(tex)):
+            lab = m.group(2).strip()
             title = _plain_title(m.group(1))
             heads.append((m.start(), title))
-            out.setdefault(m.group(2), {"kind": "section", "title": title, "tex": name})
+            if _valid_label(lab):
+                out.setdefault(lab, {"kind": "section", "title": title, "tex": rel})
         heads.sort()
+        eq_spans = []
         for m in ENV.finditer(tex):
+            eq_spans.append((m.start(), m.end()))
             body = m.group(3)
-            labels = re.findall(r"\\label\{([^}]+)\}", body)
+            labels = [lab.strip() for lab in re.findall(r"\\label\{([^}]+)\}", body) if _valid_label(lab.strip())]
             clean = re.sub(r"\\label\{[^}]+\}", "", body).strip()
             section = ""
             for pos, t in heads:
@@ -255,7 +331,20 @@ def read_tex(math_dir):
                     section = t
             for lab in labels:
                 out.setdefault(lab, {"kind": "equation", "env": m.group(1), "body": clean,
-                                     "section": section, "tex": name})
+                                     "section": section, "tex": rel})
+        # Capture any remaining standalone \label{...} (e.g. theorems, definitions, custom macros)
+        for m in re.finditer(r"\\label\{([^}]+)\}", tex):
+            lab = m.group(1).strip()
+            if not _valid_label(lab) or lab in out:
+                continue
+            pos = m.start()
+            if any(a <= pos <= b for a, b in eq_spans):
+                continue
+            section = ""
+            for hpos, t in heads:
+                if hpos < pos:
+                    section = t
+            out.setdefault(lab, {"kind": "section", "title": section or lab, "tex": rel})
     return out
 
 

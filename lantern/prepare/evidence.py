@@ -249,6 +249,8 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
         for x in g.reach([sid]):
             reach_by.setdefault(x, set()).add(e["path"])
     rank_cls = {"code": 0, "generated": 1, "test": 2}
+    from lantern.prepare.util import is_auxiliary_path
+    aux_map = {p: is_auxiliary_path(p, s) for p in paths}
     funcs = []
     for sid in pr:
         sym = ix.symbols[sid]
@@ -256,9 +258,9 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
         funcs.append({"name": sym["qualified_name"], "path": p, "line": sym["start_line"], "pagerank": pr[sid],
                       "fan_in": len(g.callers.get(sid, ())), "fan_out": len({d for _, _, d in g.calls.get(sid, ())}),
                       "reached_from": len(reach_by.get(sid, ())), "class": cls.get(p, "code"),
-                      "hub_file": p in hub_set})
-    funcs.sort(key=lambda r: (rank_cls[r["class"]], r["hub_file"], -r["pagerank"], r["path"], r["line"] or 0,
-                              r["name"]))
+                      "auxiliary": aux_map.get(p, False), "hub_file": p in hub_set})
+    funcs.sort(key=lambda r: (rank_cls[r["class"]], r["auxiliary"], r["hub_file"], -r["pagerank"], r["path"],
+                              r["line"] or 0, r["name"]))
     for i, r in enumerate(funcs, 1):
         r["rank"] = i
     write_jsonl(os.path.join(d, "centrality_functions.jsonl"), funcs)
@@ -269,14 +271,21 @@ def build(out_dir, ix, g, s, hist, cases, eps, log):
     reached = {}
     for x in reach_by:
         reached[ix.sym_path(x)] = reached.get(ix.sym_path(x), 0) + 1
-    fmass = {}  # what a file does: the call graph PageRank of the functions it defines (or only declares)
+    # Excess call-graph PageRank mass above the uncalled-node floor (teleportation + dangling share),
+    # so standalone files with many uncalled functions do not outrank heavily called core modules.
+    base_pr = min((v for sid, v in pr.items() if not g.callers.get(sid)), default=0.0)
+    fmass = {}
     for sid, v in pr.items():
+        if not g.callers.get(sid):
+            continue
         q = ix.sym_path(sid)
-        fmass[q] = fmass.get(q, 0.0) + v
+        excess = max(0.0, v - base_pr)
+        if excess > 0.0:
+            fmass[q] = fmass.get(q, 0.0) + excess
     files = [{"path": p, "function_pagerank": fmass.get(p, 0.0), "pagerank": fpr[p], "fan_in": len(fan_in.get(p, ())), "fan_out": len(fan_out.get(p, ())),
-              "class": cls[p], "hub": p in hub_set,
+              "class": cls[p], "auxiliary": aux_map.get(p, False), "hub": p in hub_set,
               "reached_functions": reached.get(p, 0)} for p in paths]
-    files.sort(key=lambda r: (rank_cls[r["class"]], r["hub"], -r["function_pagerank"], -r["pagerank"], r["path"]))
+    files.sort(key=lambda r: (rank_cls[r["class"]], r["auxiliary"], r["hub"], -r["function_pagerank"], -r["pagerank"], r["path"]))
     for i, r in enumerate(files, 1):
         r["rank"] = i
     write_json(os.path.join(d, "centrality_files.json"), files)

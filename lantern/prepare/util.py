@@ -30,9 +30,11 @@ DEFAULTS = {
     # mass_commit_fraction of the tracked files (section 2), but never at MASS_COMMIT_FLOOR files or fewer
     "mass_commit_files": 50,
     "mass_commit_fraction": 0.2,
-    # tests
+    # tests & auxiliary non-production paths (docs scripts, benchmarks, examples, verification, tooling)
     "tests": ["test/**", "tests/**", "testing/**", "**/testing/**", "*_test.*", "*_tests.*", "test_*.*", "*_unittest.*",
               "*testutil*", "*test_util*", "*testhelper*", "*test_helper*"],  # helpers of the tests count as tests
+    "auxiliary": ["docs/**", "doc/**", "examples/**", "example/**", "benchmarks/**", "bench/**",
+                  "verification/**", "scripts/**", "tools/**"],
     "test_macros": ["TEST_CASE", "TEST_CASE_METHOD", "TEMPLATE_TEST_CASE", "SCENARIO", "TEST", "TEST_F",
                     "TEST_P", "TYPED_TEST", "TYPED_TEST_P", "BOOST_AUTO_TEST_CASE", "BOOST_FIXTURE_TEST_CASE"],
     # skeleton
@@ -226,6 +228,12 @@ def symbol_comment(ix, sid):
 
 def is_test_path(path, s):
     return match_any(path, s["tests"])
+
+
+def is_auxiliary_path(path, s=None):
+    """True when path sits in a non-production auxiliary area (docs, benchmarks, verification, examples, tools)."""
+    pats = (s or DEFAULTS).get("auxiliary", DEFAULTS["auxiliary"])
+    return bool(pats) and match_any(path, pats)
 
 
 def test_pattern(path, s):

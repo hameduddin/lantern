@@ -29,6 +29,7 @@ from lantern.generate.precompute import (
     compute_unit_graph_signals,
     concept_dossier,
     extract_glossary_candidates,
+    extract_runpath_stages,
     load_pkg,
     preslice_functions,
     scc_layers,
@@ -687,7 +688,8 @@ def select_scope(pkg_dir, knowledge_dir, only=None, repo=None, level=2, skip_doc
     Supported forms (comma-separated, unioned):
       - None or 'all': all indexed files
       - 'core': non-test, non-generated files (class == 'code')
-      - 'top:N%' or 'top:N': top N% or top N files by centrality rank
+      - 'top:N%' or 'top:N': top N% or top N files prioritized by tier (production code, auxiliary, generated, tests)
+      - 'top-all:N%' or 'top-all:N': raw top N% or top N files by centrality rank across all classes
       - 'concept:<id>': files in concept <id> and its descendants
       - 'layer:<id>': files in layer <id>
       - '<glob>': path glob matched via lantern.globs
@@ -699,10 +701,26 @@ def select_scope(pkg_dir, knowledge_dir, only=None, repo=None, level=2, skip_doc
         return all_paths
 
     cent_rows = load_pkg(pkg_dir, "evidence/centrality_files.json")
-    ranked = [r["path"] for r in sorted(cent_rows, key=lambda r: (r.get("rank", 999999), r["path"])) if r["path"] in inv]
+    cent_by_path = {r["path"]: r for r in cent_rows if r.get("path") in inv}
+    ranked_raw = [r["path"] for r in sorted(cent_rows, key=lambda r: (r.get("rank", 999999), r["path"])) if r["path"] in inv]
+    ranked_raw_set = set(ranked_raw)
     for p in all_paths:
-        if p not in set(ranked):
-            ranked.append(p)
+        if p not in ranked_raw_set:
+            ranked_raw.append(p)
+    # Tiered ranking for top:N / top:N%: production code before auxiliary scripts, generated, and tests
+    from lantern.prepare.util import DEFAULTS as PREP_DEFAULTS, is_auxiliary_path, settings as prep_settings
+    ps = prep_settings(cfg) if cfg is not None else PREP_DEFAULTS
+    cls_tier = {"code": 0, "generated": 2, "test": 3}
+
+    def _scope_tier(p):
+        cls = (inv[p].get("class") or "code")
+        if cls != "code":
+            return cls_tier.get(cls, 2)
+        cr = cent_by_path.get(p) or {}
+        is_aux = bool(cr["auxiliary"]) if "auxiliary" in cr else is_auxiliary_path(p, ps)
+        return 1 if is_aux else 0
+
+    ranked = sorted(ranked_raw, key=lambda p: (_scope_tier(p), (cent_by_path.get(p) or {}).get("rank", 999999), p))
 
     content = None
     if knowledge_dir and os.path.isdir(knowledge_dir):
@@ -725,14 +743,15 @@ def select_scope(pkg_dir, knowledge_dir, only=None, repo=None, level=2, skip_doc
         elif low == "stale":
             chosen.update(_stale_files(pkg_dir, knowledge_dir, inv, repo=repo, level=level,
                                        skip_documented=skip_documented, cfg=cfg))
-        elif low.startswith("top:"):
-            val = tok[4:].strip()
+        elif low.startswith("top:") or low.startswith("top-all:"):
+            pool = ranked_raw if low.startswith("top-all:") else ranked
+            val = tok.split(":", 1)[1].strip()
             if val.endswith("%"):
                 pct = max(1.0, min(100.0, float(val[:-1])))
-                n = max(1, int((len(ranked) * pct + 99.9) // 100))
+                n = max(1, int((len(pool) * pct + 99.9) // 100))
             else:
                 n = max(1, int(val))
-            chosen.update(ranked[:n])
+            chosen.update(pool[:n])
         elif low.startswith("concept:"):
             cid = tok[8:].strip()
             if content:
@@ -2492,7 +2511,7 @@ def _run_top_down_reduce(cards, card_sig, core_atom_map, dossier, seed_proj, n_s
 
 
 def _run_grounded_flows(pkg_dir, concepts, existing_flows, seed_proj, gs, backend, cache,
-                        stats, log, run_batch_queries, run_llm=True):
+                        stats, log, run_batch_queries, run_llm=True, cfg=None):
     """Pass 4: compute Gate-4-required & high-traffic flows directly from prepare/checks.py graph and label core pairs."""
     ctx = packs_mod.Context(pkg_dir)
     try:
@@ -2522,7 +2541,7 @@ def _run_grounded_flows(pkg_dir, concepts, existing_flows, seed_proj, gs, backen
         def _is_side(cid):
             return any(t.cons[x].get("side") for x in t.chain(cid))
 
-        def _pair_stats(a, b):
+        def _pair_stats(a, b, force_dir=False):
             A = t.files[a] - t.files[b]
             B = t.files[b] - t.files[a]
             if not A or not B:
@@ -2549,13 +2568,15 @@ def _run_grounded_flows(pkg_dir, concepts, existing_flows, seed_proj, gs, backen
                 return None
             w_ab = ab["calls"] * 1.0 + ab["includes"] * 0.5 + ab["uses"] * 0.25
             w_ba = ba["calls"] * 1.0 + ba["includes"] * 0.5 + ba["uses"] * 0.25
-            if w_ab >= w_ba:
+            if force_dir or w_ab >= w_ba:
                 src, dst, counts, sc = a, b, ab, sym_counts_ab
+                w = w_ab if force_dir else max(w_ab, w_ba)
             else:
                 src, dst, counts, sc = b, a, ba, sym_counts_ba
+                w = max(w_ab, w_ba)
             top_s = [nm for nm, _ in sorted(sc.items(), key=lambda kv: (-kv[1], kv[0]))[:4]]
             return {"from": src, "to": dst, "calls": counts["calls"], "includes": counts["includes"],
-                    "uses": counts["uses"], "weight": max(w_ab, w_ba), "top_symbols": top_s}
+                    "uses": counts["uses"], "weight": w, "top_symbols": top_s}
 
         def _det_label(src, dst, st):
             stitle = (t.cons[src].get("title") or src).replace("/", " ")
@@ -2646,6 +2667,24 @@ def _run_grounded_flows(pkg_dir, concepts, existing_flows, seed_proj, gs, backen
             for _, _, uk, st in cross_cands[:6]:
                 extra_core_pairs[uk] = ("cross-branch", st)
 
+        # 3b. Extract observed runtime execution transitions from entry-point runpaths
+        rp_info = extract_runpath_stages(pkg_dir, concepts, cfg=cfg)
+        rp_trans = rp_info.get("transitions") or {}
+        if run_llm and rp_trans:
+            rp_cands = []
+            for (u, v), rmeta in rp_trans.items():
+                if u not in t.cons or v not in t.cons or _is_side(u) or _is_side(v):
+                    continue
+                uk = (min(u, v), max(u, v))
+                if uk in covered_und or uk in required_pairs or uk in extra_core_pairs:
+                    continue
+                st = _pair_stats(u, v, force_dir=True)
+                if st is not None:
+                    rp_cands.append((rmeta["count"], st["weight"], uk, st))
+            rp_cands.sort(key=lambda x: (-x[0], -x[1], x[2]))
+            for _, _, uk, st in rp_cands[:8]:
+                extra_core_pairs[uk] = ("runpath", st)
+
         # 4. Separate side-involving pairs (deterministic) from core-to-core pairs (LLM labeled when run_llm)
         core_to_label = []  # (uk, parent_id, st)
         for uk, (pid, st) in sorted(required_pairs.items()):
@@ -2675,14 +2714,21 @@ def _run_grounded_flows(pkg_dir, concepts, existing_flows, seed_proj, gs, backen
                                 "title": t.cons[cid].get("title") or cid,
                                 "plain": (t.cons[cid].get("plain") or "")[:180],
                             }
-                    edges.append({
+                    edge_obj = {
                         "from": st["from"],
                         "to": st["to"],
                         "calls": st["calls"],
                         "includes": st["includes"],
                         "uses": st["uses"],
                         "top_symbols": st["top_symbols"],
-                    })
+                    }
+                    rmeta = rp_trans.get((st["from"], st["to"])) or rp_trans.get((st["to"], st["from"]))
+                    if rmeta:
+                        if rmeta.get("entries"):
+                            edge_obj["runpath_entries"] = rmeta["entries"]
+                        if rmeta.get("calls"):
+                            edge_obj["runpath_calls"] = rmeta["calls"]
+                    edges.append(edge_obj)
                 flow_queries.append(build_label_flows_query(
                     f"b{bidx // 20 + 1:02d}", None, c_summaries, edges, seed_proj
                 ))
@@ -2712,6 +2758,10 @@ def _run_grounded_flows(pkg_dir, concepts, existing_flows, seed_proj, gs, backen
             if uk not in covered_und:
                 kept_flows.append({"from": st["from"], "to": st["to"], "label": _det_label(st["from"], st["to"], st)})
                 covered_und.add(uk)
+
+        # Prioritize runtime execution flows first (stable sort preserves deterministic order within each group)
+        if rp_trans:
+            kept_flows.sort(key=lambda fl: (0 if (fl["from"], fl["to"]) in rp_trans else 1))
 
         # 7. Self-verify Gate 4 via checks._flow_gate
         ctx.content = {"concepts": concepts, "flows": kept_flows}
@@ -3220,7 +3270,7 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
             res_c = _attach_generated_concepts(res_c, gen_atoms, max_files=leaf_max_files)
             res_c["flows"] = _run_grounded_flows(
                 pkg_dir, res_c["concepts"], res_c.get("flows"), seed_proj, gs,
-                summarizer_backend, cache, stats, log, run_batch_queries, run_llm=use_map_reduce,
+                summarizer_backend, cache, stats, log, run_batch_queries, run_llm=use_map_reduce, cfg=cfg,
             )
             c_prov = prov(usage_c, "generate:concept_tree", c_prov_inputs)
             concepts_out = []
@@ -3268,6 +3318,31 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
                 }
                 K.write_dir({"project.json": proj_doc}, knowledge_dir)
                 proj_info = {"title": res["title"], "plain": proj_doc["project"]["plain"]}
+                # Sync root concept summary from generated project_goals (unless human-reviewed)
+                cdoc_sync = (K.read_dir(knowledge_dir).get("concepts.json") or {})
+                cons_sync = list(cdoc_sync.get("concepts") or [])
+                root_updated = False
+                for c in cons_sync:
+                    if c.get("parent") is None and not _is_reviewed(c):
+                        rp = _first_sentence(proj_info["plain"], 260)
+                        # Rewrite bare folder-like slash tokens outside [[...]] citations and URLs (keep I/O, C/C++)
+                        parts_rp = re.split(r"(\[\[[^\]]+\]\]|https?://\S+)", rp)
+                        for pi in range(0, len(parts_rp), 2):
+                            parts_rp[pi] = re.sub(
+                                r"\b([a-z0-9_.-]{2,})/([a-z0-9_./-]{2,})\b",
+                                lambda m: m.group(0).replace("/", " and "),
+                                parts_rp[pi],
+                            )
+                        rp = "".join(parts_rp)
+                        if len(rp) >= 12:
+                            c["plain"] = rp
+                            if proj_info["title"].strip():
+                                c["title"] = proj_info["title"].strip()
+                            root_updated = True
+                        break
+                if root_updated:
+                    cdoc_sync["concepts"] = cons_sync
+                    K.write_dir({"concepts.json": cdoc_sync}, knowledge_dir)
             else:
                 stats["findings"].append({"query": q.id, "errors": errs})
                 proj_info = seed_proj

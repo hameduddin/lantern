@@ -68,14 +68,19 @@ STAMP_HINT = " (lantern stamp --knowledge <dir> --repo <repo> --index <db> write
 
 
 def _tex_labels(math_dir):
-    """Labels of the LaTeX notes in math_dir (equation and section labels)."""
-    out = set()
+    """Labels of the LaTeX notes in math_dir (recursive .tex equation/section labels plus .aux labels)."""
     if not math_dir or not os.path.isdir(math_dir):
-        return out
-    for n in sorted(os.listdir(math_dir)):
-        if n.endswith(".tex"):
-            with open(os.path.join(math_dir, n), encoding="utf-8", errors="replace") as f:
-                out |= set(re.findall(r"\\label\{([^}]+)\}", f.read()))
+        return set()
+    from lantern import build as B
+
+    out = set(B.read_tex(math_dir))
+    for root, dirs, fnames in os.walk(math_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for n in sorted(fnames):
+            if n.endswith(".aux"):
+                for lab in B.read_aux(os.path.join(root, n)):
+                    if B._valid_label(lab):
+                        out.add(lab)
     return out
 
 

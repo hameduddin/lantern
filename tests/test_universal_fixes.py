@@ -1,0 +1,302 @@
+"""Unit tests for universal pipeline fixes:
+- root concept & stats summary formatting
+- recursive LaTeX math discovery, preamble macros, and zero-config code-tag linking
+- debiased function PageRank, auxiliary-path tiering in centrality/select_scope/scc_layers
+- entry-point runpath execution stage extraction
+"""
+
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import unittest
+
+from lantern import build as B
+from lantern import kdb
+from lantern.generate.baseline import _readme_summary
+from lantern.generate.driver import run_generation, select_scope
+from lantern.generate.precompute import extract_runpath_stages, scc_layers
+from lantern.index import run_index
+from lantern.prepare.run import prepare
+from tests.test_generate import MockGenerateBackend
+
+
+class TestUniversalFixes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="lantern_univ_test_")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_readme_summary_handles_nested_stats_dict(self):
+        empty_repo = os.path.join(self.tmp, "empty_repo")
+        os.makedirs(empty_repo)
+        stats = {
+            "files": {
+                "by_language": {
+                    "cpp": {"files": 12, "lines": 2400},
+                    "python": {"files": 5, "lines": 600},
+                }
+            }
+        }
+        summary = _readme_summary(empty_repo, "myproj", stats)
+        self.assertNotIn("{", summary)
+        self.assertIn("17 indexed source files", summary)
+        self.assertIn("3000 lines", summary)
+
+    def test_recursive_tex_preamble_macros_and_auto_code_tag(self):
+        repo = os.path.join(self.tmp, "math_repo")
+        os.makedirs(os.path.join(repo, "src"))
+        math_dir = os.path.join(self.tmp, "math_notes")
+        os.makedirs(os.path.join(math_dir, "sections"))
+
+        with open(os.path.join(repo, "lantern.toml"), "w", encoding="utf-8") as f:
+            f.write('[project]\nname = "mathdemo"\n[index]\nlanguages = ["python"]\n')
+        with open(os.path.join(repo, "src", "kernel.py"), "w", encoding="utf-8") as f:
+            f.write(
+                'def step(x):\n'
+                '    # Implements [EQ model:update] and [EQ sec:theory]\n'
+                '    # Unrelated [NOTE not-a-label] must be ignored\n'
+                '    return x + 1\n'
+            )
+
+        with open(os.path.join(math_dir, "notes.tex"), "w", encoding="utf-8") as f:
+            f.write(
+                "\\documentclass{article}\n"
+                "\\newcommand{\\dt}{\\Delta t}\n"
+                "\\newcommand{\\mysec}[2]{\\section{#1}\\label{#2}}\n"
+                "\\begin{document}\n"
+                "\\input{sections/model}\n"
+                "\\end{document}\n"
+            )
+        with open(os.path.join(math_dir, "sections", "model.tex"), "w", encoding="utf-8") as f:
+            f.write(
+                "\\section{Model Theory}\\label{sec:theory}\n"
+                "\\begin{equation}\\label{model:update}\n"
+                "x_{n+1} = x_n + \\dt\n"
+                "\\end{equation}\n"
+                "\\begin{theorem}\\label{thm:stable}\n"
+                "Stable.\n"
+                "\\end{theorem}\n"
+            )
+        with open(os.path.join(math_dir, "notes.pdf"), "wb") as f:
+            f.write(b"%PDF-1.4\n")
+
+        tex = B.read_tex(math_dir)
+        self.assertIn("model:update", tex)
+        self.assertIn("sec:theory", tex)
+        self.assertIn("thm:stable", tex)
+        self.assertNotIn("#2", tex)
+        self.assertEqual(tex["model:update"]["tex"], "sections/model.tex")
+
+        macros = B.read_tex_macros(math_dir)
+        self.assertIn("\\newcommand{\\dt}{\\Delta t}", macros)
+        self.assertNotIn("\\label{#2}", macros)
+
+        idx = os.path.join(self.tmp, "idx.sqlite")
+        pkg = os.path.join(self.tmp, "pkg")
+        kdir = os.path.join(self.tmp, "knowledge")
+        db_out = os.path.join(self.tmp, "out.lantern.sqlite")
+        run_index(repo, db_path=idx, log=lambda _: None)
+        prepare(repo, pkg, index=idx, log=lambda _: None)
+        run_generation(pkg, kdir, repo, level=0, backend=MockGenerateBackend(), log=lambda _: None)
+        kdb.build_db(idx, kdir, db_out, math_dir=math_dir, log=lambda _: None)
+
+        con = sqlite3.connect(db_out)
+        try:
+            labels = {r[0] for r in con.execute("SELECT label FROM math_labels")}
+            tags = {r[0] for r in con.execute("SELECT label FROM im_tags")}
+            meta = kdb.meta(con)
+        finally:
+            con.close()
+
+        self.assertIn("model:update", labels)
+        self.assertIn("thm:stable", labels)
+        self.assertEqual(tags, {"model:update", "sec:theory"})
+        self.assertEqual(meta.get("code_tag"), "EQ")
+        self.assertTrue(meta.get("pdf_url", "").endswith("notes.pdf"))
+        self.assertIn("\\newcommand{\\dt}", meta.get("math_macros", ""))
+
+    def test_debiased_centrality_auxiliary_tiering_layers_and_runpaths(self):
+        repo = os.path.join(self.tmp, "app_repo")
+        os.makedirs(os.path.join(repo, "src"))
+        os.makedirs(os.path.join(repo, "verification"))
+        os.makedirs(os.path.join(repo, "tests"))
+
+        with open(os.path.join(repo, "lantern.toml"), "w", encoding="utf-8") as f:
+            f.write('[project]\nname = "appdemo"\n[index]\nlanguages = ["python"]\n')
+        with open(os.path.join(repo, "src", "low.py"), "w", encoding="utf-8") as f:
+            f.write("def core_op(v):\n    return v * 2\n")
+        with open(os.path.join(repo, "src", "mid.py"), "w", encoding="utf-8") as f:
+            f.write("from src.low import core_op\n\ndef compute(v):\n    return core_op(v) + 1\n")
+        with open(os.path.join(repo, "src", "main.py"), "w", encoding="utf-8") as f:
+            f.write(
+                "from src.mid import compute\n\n"
+                "def run_app():\n"
+                "    return compute(5)\n\n"
+                'if __name__ == "__main__":\n'
+                "    run_app()\n"
+            )
+        # Standalone auxiliary verification script with 25 uncalled helper functions
+        aux_lines = [f"def helper_{i}(x):\n    return x + {i}\n" for i in range(25)]
+        aux_lines.append('if __name__ == "__main__":\n    helper_0(1)\n')
+        with open(os.path.join(repo, "verification", "oracle.py"), "w", encoding="utf-8") as f:
+            f.write("\n".join(aux_lines))
+        with open(os.path.join(repo, "tests", "test_app.py"), "w", encoding="utf-8") as f:
+            f.write("from src.mid import compute\n\ndef test_compute():\n    assert compute(2) == 5\n")
+
+        idx = os.path.join(self.tmp, "app_idx.sqlite")
+        pkg = os.path.join(self.tmp, "app_pkg")
+        kdir = os.path.join(self.tmp, "app_know")
+        run_index(repo, db_path=idx, log=lambda _: None)
+        prepare(repo, pkg, index=idx, log=lambda _: None)
+
+        # 1. Debiased centrality: production code outranks 25-function standalone verification script
+        with open(os.path.join(pkg, "evidence", "centrality_files.json"), encoding="utf-8") as f:
+            cent = json.load(f)
+        by_path = {r["path"]: r for r in cent}
+        self.assertTrue(by_path["verification/oracle.py"]["auxiliary"])
+        self.assertFalse(by_path["src/low.py"]["auxiliary"])
+        self.assertLess(by_path["src/low.py"]["rank"], by_path["verification/oracle.py"]["rank"])
+        self.assertEqual(by_path["verification/oracle.py"]["function_pagerank"], 0.0)
+
+        # 2. select_scope top:2 selects production files, not verification/oracle.py
+        top2 = select_scope(pkg, None, only="top:2")
+        self.assertNotIn("verification/oracle.py", top2)
+        self.assertTrue(all(p.startswith("src/") for p in top2))
+
+        # 3. scc_layers puts unreferenced verification/oracle.py into side["auxiliary"], keeping main stack clean
+        draft = scc_layers(pkg)
+        self.assertIn("auxiliary", draft["side"])
+        self.assertIn("verification/oracle.py", draft["side"]["auxiliary"]["members"])
+        main_members = {p for b in draft["bands"] for p in b["members"]}
+        self.assertNotIn("verification/oracle.py", main_members)
+        self.assertEqual(draft["breaks"], [])
+
+        # 4. Runpath stage extraction finds production execution sequence src/main.py -> src/mid.py -> src/low.py
+        concepts = [
+            {"id": "system", "title": "App", "parent": None, "members": []},
+            {"id": "entry", "title": "Entry", "parent": "system", "members": ["src/main.py"]},
+            {"id": "logic", "title": "Logic", "parent": "system", "members": ["src/mid.py"]},
+            {"id": "core", "title": "Core", "parent": "system", "members": ["src/low.py"]},
+        ]
+        rp = extract_runpath_stages(pkg, concepts)
+        self.assertTrue(rp["transitions"])
+        self.assertIn(("entry", "logic"), rp["transitions"])
+        self.assertIn(("logic", "core"), rp["transitions"])
+
+        # 5. Full L1 generation syncs root concept plain text from project_goals (no raw dict)
+        st = run_generation(pkg, kdir, repo, level=1, backend=MockGenerateBackend(),
+                            cache_dir=os.path.join(self.tmp, "cache"), log=lambda _: None)
+        self.assertEqual(st["check_errors"], 0, st.get("check_error_samples"))
+        with open(os.path.join(kdir, "concepts.json"), encoding="utf-8") as f:
+            cons = json.load(f)["concepts"]
+        root = next(c for c in cons if c.get("parent") is None)
+        self.assertNotIn("{", root["plain"])
+
+    def test_review_edge_cases_check_math_macros_aux_only_repo_and_runpaths(self):
+        from lantern.check import check as run_check
+
+        # 1. check.py recognizes nested .tex labels and .aux-only labels, and filters empty/# .aux labels
+        repo = os.path.join(self.tmp, "edge_repo")
+        os.makedirs(os.path.join(repo, "tools"))
+        math_dir = os.path.join(self.tmp, "edge_math")
+        os.makedirs(os.path.join(math_dir, "sections"))
+
+        with open(os.path.join(repo, "lantern.toml"), "w", encoding="utf-8") as f:
+            f.write('[project]\nname = "tooldemo"\n[index]\nlanguages = ["python"]\n')
+        with open(os.path.join(repo, "tools", "cli.py"), "w", encoding="utf-8") as f:
+            f.write(
+                "def run_tool():\n"
+                "    # [NOTE state] should not hijack tag; [EQ core:rule] should win\n"
+                "    return 1\n\n"
+                'if __name__ == "__main__":\n'
+                "    run_tool()\n"
+            )
+
+        with open(os.path.join(math_dir, "preamble.tex"), "w", encoding="utf-8") as f:
+            f.write(
+                "\\newcommand{\\dt}{\\Delta t}\n"
+                "\\newcommand{\\dt}{\\delta t}\n"  # duplicate name must be deduplicated
+                "\\renewcommand{\\headrulewidth}{0pt}\n"  # renewcommand must be skipped
+            )
+        with open(os.path.join(math_dir, "sections", "s1.tex"), "w", encoding="utf-8") as f:
+            f.write(
+                "\\section{State}\\label{state}\n"
+                "\\begin{equation}\\label{core:rule}\n"
+                "y = \\dt\n"
+                "\\end{equation}\n"
+            )
+        with open(os.path.join(math_dir, "doc.aux"), "w", encoding="utf-8") as f:
+            f.write(
+                "\\newlabel{}{{1}{1}{}{section.1}{}}\n"
+                "\\newlabel{#bad}{{1}{1}{}{section.1}{}}\n"
+                "\\newlabel{aux:only}{{2.1}{5}{}{equation.2.1}{}}\n"
+            )
+
+        macros = B.read_tex_macros(math_dir)
+        self.assertEqual(macros.count("\\dt"), 1)
+        self.assertNotIn("headrulewidth", macros)
+
+        idx = os.path.join(self.tmp, "edge_idx.sqlite")
+        pkg = os.path.join(self.tmp, "edge_pkg")
+        kdir = os.path.join(self.tmp, "edge_know")
+        db_out = os.path.join(self.tmp, "edge.lantern.sqlite")
+        run_index(repo, db_path=idx, log=lambda _: None)
+        prepare(repo, pkg, index=idx, log=lambda _: None)
+
+        # Repo living ONLY under tools/: scc_layers must keep it in main bands, NOT side["auxiliary"]
+        draft = scc_layers(pkg)
+        self.assertNotIn("auxiliary", draft["side"])
+        self.assertTrue(draft["bands"])
+
+        run_generation(pkg, kdir, repo, level=0, backend=MockGenerateBackend(), log=lambda _: None)
+        # Cite nested .tex label and .aux-only label in a file note, then run lantern check
+        fjson = os.path.join(kdir, "files", "tools", "cli.py.json")
+        with open(fjson, encoding="utf-8") as f:
+            doc = json.load(f)
+        doc["note"]["plain"] = "Implements [[core:rule]] and [[aux:only]]."
+        with open(fjson, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2)
+        errs = run_check(kdir, idx, repo, math_dir=math_dir, log=lambda _: None)
+        self.assertEqual(errs, [])
+
+        kdb.build_db(idx, kdir, db_out, math_dir=math_dir, log=lambda _: None)
+        con = sqlite3.connect(db_out)
+        try:
+            labels = {r[0] for r in con.execute("SELECT label FROM math_labels")}
+            tags = {r[0] for r in con.execute("SELECT label FROM im_tags")}
+            meta = kdb.meta(con)
+        finally:
+            con.close()
+        self.assertIn("aux:only", labels)
+        self.assertNotIn("", labels)
+        self.assertNotIn("#bad", labels)
+        self.assertEqual(meta.get("code_tag"), "EQ")
+        self.assertEqual(tags, {"core:rule"})
+
+        # 2. Tab-indented runpaths and C++ names with spaces parse cleanly
+        rp_pkg = os.path.join(self.tmp, "rp_pkg")
+        os.makedirs(os.path.join(rp_pkg, "skeleton", "runpaths"))
+        with open(os.path.join(rp_pkg, "skeleton", "entry_points.json"), "w", encoding="utf-8") as f:
+            json.dump([{"name": "main", "path": "src/a.cpp", "test": False, "runpath": "skeleton/runpaths/main.txt"}], f)
+        with open(os.path.join(rp_pkg, "skeleton", "runpaths", "main.txt"), "w", encoding="utf-8") as f:
+            f.write(
+                "main  src/a.cpp:10\n"
+                "\t[12] (anonymous namespace)::Foo::operator new  src/b.cpp:20\n"
+                "\t\t[25] core::helper  src/c.cpp:30\n"
+            )
+        concepts = [
+            {"id": "root", "title": "Root", "parent": None, "members": []},
+            {"id": "ca", "title": "A", "parent": "root", "members": ["src/a.cpp"]},
+            {"id": "cb", "title": "B", "parent": "root", "members": ["src/b.cpp"]},
+            {"id": "cc", "title": "C", "parent": "root", "members": ["src/c.cpp"]},
+        ]
+        rp = extract_runpath_stages(rp_pkg, concepts)
+        self.assertIn(("ca", "cb"), rp["transitions"])
+        self.assertIn(("cb", "cc"), rp["transitions"])
+
+
+if __name__ == "__main__":
+    unittest.main()

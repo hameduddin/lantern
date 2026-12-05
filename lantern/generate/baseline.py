@@ -89,8 +89,18 @@ def _readme_summary(repo, project_name, stats):
                 if len(para) > 420:
                     para = para[:417].rsplit(" ", 1)[0] + "."
                 return para
-    files_n = (stats or {}).get("files") or 0
-    lines_n = (stats or {}).get("lines") or 0
+    files_raw = (stats or {}).get("files")
+    if isinstance(files_raw, dict):
+        by_lang = files_raw.get("by_language") or {}
+        if isinstance(by_lang, dict) and by_lang:
+            files_n = sum(int(v.get("files") or 0) for v in by_lang.values() if isinstance(v, dict))
+            lines_n = sum(int(v.get("lines") or 0) for v in by_lang.values() if isinstance(v, dict))
+        else:
+            files_n = int(files_raw.get("total") or 0)
+            lines_n = int(files_raw.get("lines") or 0)
+    else:
+        files_n = int(files_raw or 0)
+        lines_n = int((stats or {}).get("lines") or 0)
     return f"{project_name} contains {files_n} indexed source files ({lines_n} lines)."
 
 

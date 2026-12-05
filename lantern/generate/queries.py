@@ -1228,7 +1228,9 @@ def build_label_flows_query(batch_id, parent_info, concept_summaries, edge_pairs
         "1. Use the exact concept ids from each pair (you may swap from and to only if data flows opposite "
         "to the call direction, otherwise keep from -> to).\n"
         "2. Each label must be 2 to 8 plain technical words naming the concrete data, types, or control passed "
-        "(no folder paths or '/' characters)."
+        "(no folder paths or '/' characters).\n"
+        "3. When runpath_entries or runpath_calls are present on an edge, name the runtime execution stage or "
+        "data handed off along that entry-point call path."
     )
     return QuerySpec(
         id=f"L1:flows:{batch_id}",

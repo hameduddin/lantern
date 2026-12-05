@@ -9,6 +9,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 from collections import defaultdict
@@ -213,35 +214,72 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     db.executemany("INSERT INTO regions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     # ---- math
+    known_math_labels = set()
+    eq_math_labels = set()
     if math_dir:
         tex = B.read_tex(math_dir)
+        aux = {}
+        for root, dirs, fnames in os.walk(math_dir):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for n in sorted(fnames):
+                if n.endswith(".aux"):
+                    for lab, val in B.read_aux(os.path.join(root, n)).items():
+                        if B._valid_label(lab):
+                            aux[lab] = val
+        # Backfill any valid .aux-only labels not found directly in .tex
+        for lab, a in aux.items():
+            if lab not in tex and B._valid_label(lab):
+                tex[lab] = {"kind": "section", "title": a.get("number") or lab, "tex": ""}
+        known_math_labels = set(tex) | set(aux)
+        eq_math_labels = {lab for lab, t in tex.items() if t.get("kind") == "equation"}
         db.executemany("INSERT INTO math_labels VALUES (?,?,?,?,?,?,?)",
                        [(lab, t["kind"], t.get("env"), t.get("body"), t.get("title"), t.get("section"), t.get("tex"))
                         for lab, t in tex.items()])
-        aux = {}
-        for n in sorted(os.listdir(math_dir)):
-            if n.endswith(".aux"):
-                aux.update(B.read_aux(os.path.join(math_dir, n)))
         db.executemany("INSERT INTO math_aux VALUES (?,?,?,?)",
                        [(lab, a["number"], a["page"], a["dest"]) for lab, a in aux.items()])
         anchors = B.read_anchors(os.path.join(math_dir, R.MATH["anchors_file"]))
         db.executemany("INSERT INTO math_anchors VALUES (?,?,?,?,?)",
                        [(i, a["label"], _j(a["symbols"]), a["file"], a["note"]) for i, a in enumerate(anchors)])
-        mp = os.path.join(math_dir, R.MATH["macros_file"])
-        if os.path.exists(mp):
-            with open(mp, encoding="utf-8") as f:
-                meta["math_macros"] = f.read()
+        macros_txt = B.read_tex_macros(math_dir, R.MATH["macros_file"])
+        if macros_txt:
+            meta["math_macros"] = macros_txt
         if pdf is None and R.MATH.get("pdf"):  # [math] pdf: the notes PDF, relative to the math directory
             cand = os.path.join(math_dir, R.MATH["pdf"])
             pdf = cand if os.path.exists(cand) else None
+        elif pdf is None and os.path.isdir(math_dir):
+            pdfs = sorted(n for n in os.listdir(math_dir) if n.lower().endswith(".pdf"))
+            if len(pdfs) == 1:
+                pdf = os.path.join(math_dir, pdfs[0])
     meta["pdf_url"] = "file://" + os.path.abspath(pdf) if pdf and os.path.exists(pdf) else ""
     tags = []
-    meta["code_tag"] = R.MATH["code_tag"]  # the page links the same comments
-    tag_re = B.code_tag_re(R.MATH["code_tag"])
-    for path, text in [(p, r["text"]) for p, r in files.items()] + list(extra.items()):
-        for n, line in enumerate((text or "").split("\n"), 1):
-            for lab in tag_re.findall(line):
-                tags.append((lab, path, n))
+    code_tag = R.MATH["code_tag"]
+    if code_tag:
+        tag_re = B.code_tag_re(code_tag)
+        for path, text in [(p, r["text"]) for p, r in files.items()] + list(extra.items()):
+            for n, line in enumerate((text or "").split("\n"), 1):
+                for lab in tag_re.findall(line):
+                    tags.append((lab, path, n))
+    elif known_math_labels:
+        # Auto-discover [<TAG> <label>] references matching structured parsed LaTeX labels,
+        # excluding common prose comment markers (NOTE, TODO, FIXME, etc.) to avoid collisions.
+        any_tag_re = re.compile(r"\[([A-Za-z][A-Za-z0-9_]{0,11}) ([A-Za-z0-9_.:\-]+)\]")
+        ignore_words = {"NOTE", "TODO", "FIXME", "WARN", "WARNING", "HACK", "XXX", "BUG", "INFO"}
+        by_word = defaultdict(list)
+        eq_hits = defaultdict(int)
+        for path, text in [(p, r["text"]) for p, r in files.items()] + list(extra.items()):
+            for n, line in enumerate((text or "").split("\n"), 1):
+                for word, lab in any_tag_re.findall(line):
+                    if word.upper() in ignore_words:
+                        continue
+                    if lab in known_math_labels and re.search(r"[:._\-]", lab):
+                        by_word[word].append((lab, path, n))
+                        if lab in eq_math_labels:
+                            eq_hits[word] += 1
+        if by_word:
+            # Prefer tag with most equation hits, then total matched labels, deterministic tie-break
+            code_tag = max(by_word, key=lambda w: (eq_hits[w], len(by_word[w]), w))
+            tags = by_word[code_tag]
+    meta["code_tag"] = code_tag  # the page links the same comments
     db.executemany("INSERT INTO im_tags VALUES (?,?,?)", tags)
 
     # ---- facts: from the knowledge files and from the index plugin

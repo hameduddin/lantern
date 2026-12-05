@@ -401,6 +401,36 @@ def scc_layers(pkg_dir, cfg=None, max_main_layers=9):
                 adj[a].add(b)
                 edge_counts[(a, b)] = edge_counts.get((a, b), 0) + 1
 
+        # Move non-production auxiliary scripts (docs, benchmarks, verification, examples, tools)
+        # that no production file depends on into a side layer so they do not displace L0.
+        from lantern.prepare.util import DEFAULTS as PREP_DEFAULTS, is_auxiliary_path, settings as prep_settings
+        ps = prep_settings(cfg) if cfg is not None else PREP_DEFAULTS
+        aux_cands = {p for p in main_files if is_auxiliary_path(p, ps)}
+        prod_files = [p for p in main_files if p not in aux_cands]
+        if prod_files and aux_cands:
+            prod_reach = set(prod_files)
+            stack_r = list(prod_files)
+            while stack_r:
+                u = stack_r.pop()
+                for v in adj.get(u, ()):
+                    if v not in prod_reach:
+                        prod_reach.add(v)
+                        stack_r.append(v)
+            side_aux = sorted(p for p in aux_cands if p not in prod_reach)
+            if side_aux:
+                side["auxiliary"] = {
+                    "id": "auxiliary",
+                    "title": "Tools, Benchmarks, and Scripts",
+                    "side": True,
+                    "members": side_aux,
+                    "rule": "auxiliary non-production path with no incoming production dependencies",
+                }
+                side_aux_set = set(side_aux)
+                main_files = [p for p in main_files if p not in side_aux_set]
+                main_set = set(main_files)
+                adj = {p: {v for v in adj[p] if v in main_set} for p in main_files}
+                edge_counts = {(a, b): c for (a, b), c in edge_counts.items() if a in main_set and b in main_set}
+
         sccs = _tarjan_scc(main_files, adj)
         comp_of = {p: i for i, comp in enumerate(sccs) for p in comp}
         dag = {i: set() for i in range(len(sccs))}
@@ -1381,3 +1411,124 @@ def compute_unit_graph_signals(pkg_dir, unit_of_path, core_paths, ep_files=None)
         "file_callees": file_callees_ranked,
         "file_callers": file_callers_ranked,
     }
+
+
+_RUNPATH_LINE_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:\[(?P<site>[^\]]+)\]\s+)?(?P<sym>.+?)\s{2,}(?P<path>[^:\s]+):(?P<line>\d+)"
+)
+
+
+def extract_runpath_stages(pkg_dir, concepts, cfg=None):
+    """Extract ordered concept-to-concept execution transitions from prepare skeleton/runpaths/*.txt.
+
+    Prefers non-test, non-auxiliary production entry points and falls back to non-test auxiliary
+    entry points only if no production entry points exist. Returns:
+      - transitions: {(cid_a, cid_b): {"count": int, "entries": [str], "calls": [str]}}
+      - sequences: [{"entry": str, "path": str, "stages": [cid, ...]}]
+    """
+    eps_path = os.path.join(pkg_dir, "skeleton", "entry_points.json")
+    if not os.path.isfile(eps_path) or not concepts:
+        return {"transitions": {}, "sequences": []}
+    try:
+        eps = load_pkg(pkg_dir, "skeleton/entry_points.json") or []
+    except Exception:
+        return {"transitions": {}, "sequences": []}
+
+    from lantern.prepare.util import DEFAULTS as PREP_DEFAULTS, is_auxiliary_path, settings as prep_settings
+    ps = prep_settings(cfg) if cfg is not None else PREP_DEFAULTS
+
+    non_test = [e for e in eps if isinstance(e, dict) and not e.get("test") and e.get("runpath")]
+    prod_eps = [e for e in non_test if not is_auxiliary_path(e.get("path") or "", ps)]
+    chosen_eps = prod_eps or non_test
+    if not chosen_eps:
+        return {"transitions": {}, "sequences": []}
+
+    by_id = {c["id"]: c for c in concepts if isinstance(c, dict) and c.get("id")}
+    file_to_cid = {}
+    for c in concepts:
+        cid = c.get("id")
+        if not cid:
+            continue
+        for m in c.get("members") or []:
+            file_to_cid[m] = cid
+
+    def _ancestors(cid):
+        chain = []
+        cur = cid
+        seen = set()
+        while cur and cur in by_id and cur not in seen:
+            seen.add(cur)
+            chain.append(cur)
+            cur = by_id[cur].get("parent")
+        return chain
+
+    def _is_side(cid):
+        return any(by_id[a].get("side") for a in _ancestors(cid))
+
+    transitions = {}
+    sequences = []
+    seen_seq = set()
+
+    def _rec(a, b, ep_label, call_sym):
+        if not a or not b or a == b or _is_side(a) or _is_side(b):
+            return
+        st = transitions.setdefault((a, b), {"count": 0, "entries": [], "calls": []})
+        st["count"] += 1
+        if ep_label and ep_label not in st["entries"] and len(st["entries"]) < 4:
+            st["entries"].append(ep_label)
+        if call_sym and call_sym not in st["calls"] and len(st["calls"]) < 4:
+            st["calls"].append(call_sym)
+
+    for ep in chosen_eps:
+        rp_rel = ep.get("runpath") or ""
+        rp_abs = os.path.join(pkg_dir, rp_rel)
+        if not os.path.isfile(rp_abs):
+            continue
+        try:
+            with open(rp_abs, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+
+        ep_label = f"{ep.get('name') or 'main'} ({os.path.basename(ep.get('path') or '')})"
+        stages = []
+        stack = []  # (indent_len, cid)
+        for line in lines:
+            m = _RUNPATH_LINE_RE.match(line)
+            if not m:
+                continue
+            ind = len(m.group("indent").expandtabs(2))
+            sym = m.group("sym")
+            fpath = m.group("path")
+            cid = file_to_cid.get(fpath)
+            while stack and stack[-1][0] >= ind:
+                stack.pop()
+            parent_cid = stack[-1][1] if stack else None
+            if cid:
+                # Parent -> callee transition across concepts (exact call-tree edge)
+                if parent_cid and parent_cid != cid:
+                    _rec(parent_cid, cid, ep_label, sym.split("::")[-1].split(".")[-1])
+                    # Also lift to matching sibling ancestor level when parent & callee are in different subtrees
+                    pa = _ancestors(parent_cid)
+                    ca = _ancestors(cid)
+                    pa_set = set(pa)
+                    lca = next((x for x in ca if x in pa_set), None)
+                    if lca:
+                        p_branch = pa[pa.index(lca) - 1] if pa.index(lca) > 0 else None
+                        c_branch = ca[ca.index(lca) - 1] if ca.index(lca) > 0 else None
+                        if p_branch and c_branch and p_branch != c_branch:
+                            _rec(p_branch, c_branch, ep_label, sym.split("::")[-1].split(".")[-1])
+                if not _is_side(cid) and (not stages or stages[-1] != cid):
+                    stages.append(cid)
+            stack.append((ind, cid or parent_cid))
+
+        # Record sequential stage transitions along the entry point's observed call order
+        for i in range(len(stages) - 1):
+            _rec(stages[i], stages[i + 1], ep_label, "")
+        if len(stages) >= 2:
+            key = tuple(stages[:8])
+            if key not in seen_seq and len(sequences) < 8:
+                seen_seq.add(key)
+                sequences.append({"entry": ep_label, "path": ep.get("path") or "", "stages": stages[:8]})
+
+    return {"transitions": transitions, "sequences": sequences}
