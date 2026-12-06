@@ -168,6 +168,46 @@ class TestReviewsStatsDocsExports(unittest.TestCase):
         self.assertEqual(set(carried.keys()), {"rev-1", "rev-2"})
         self.assertEqual(carried["rev-1"]["status"], "suspect")
 
+    def test_line_anchor_reanchor_and_staleness(self) -> None:
+        import hashlib
+
+        snippet = "def main():\n    return add(1, 2)"
+        want_sha = hashlib.sha256(snippet.encode("utf-8")).hexdigest()
+        conn = sqlite3.connect(self.kdb_path)
+        try:
+            # Anchor claimed lines 1-2, but snippet actually lives at lines 4-5 in src/app.py
+            REV.merge_reviews(
+                conn,
+                [
+                    {
+                        "id": "line-moved",
+                        "target": "file:src/app.py:1",
+                        "status": "question",
+                        "body": "Check return value",
+                        "line_anchor": {"path": "src/app.py", "start_line": 1, "end_line": 2, "snippet_sha": want_sha},
+                        "updated_at": "2026-01-01T00:00:00Z",
+                    },
+                    {
+                        "id": "line-edited",
+                        "target": "file:src/app.py:4",
+                        "status": "suspect",
+                        "body": "Old code gone",
+                        "line_anchor": {"path": "src/app.py", "start_line": 4, "end_line": 5, "snippet_sha": "deadbeef"},
+                        "updated_at": "2026-01-01T00:00:00Z",
+                    },
+                ],
+            )
+            conn.commit()
+            rows = {r["id"]: r for r in REV.read_reviews(conn)}
+        finally:
+            conn.close()
+
+        self.assertFalse(rows["line-moved"]["stale"])
+        self.assertEqual(rows["line-moved"]["reanchored_to"]["start_line"], 4)
+        self.assertEqual(rows["line-moved"]["reanchored_to"]["from_line"], 1)
+        self.assertTrue(rows["line-edited"]["stale"])
+        self.assertIsNone(rows["line-edited"]["reanchored_to"])
+
     def test_dir_build_sidecar_exports_and_chunked_docs(self) -> None:
         out_dir = str(self.work / "html_dir")
         B.build_dir(self.kdb_path, out_dir, dot=False, render_math=False, log=lambda _m: None)

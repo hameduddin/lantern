@@ -799,12 +799,19 @@
   }
   function showContextMenu(x, y, tgt) {
     closeMenu(); ST.lastTarget = tgt;
-    const m = mk("div", "ai-menu", '<div class="ai-menu-head">' + esc(tgt.label) + '</div><button type="button" data-act="explain">Explain here</button><button type="button" data-act="trace">Trace connections</button><button type="button" data-act="plain">Rewrite in plain English</button><button type="button" data-act="ask">Ask assistant...</button><div class="ai-menu-foot">Shift+Right-click for browser menu</div>');
+    const hasRev = !!(tgt && tgt.tid && typeof api.openReviewPopover === "function");
+    const isRev = hasRev && typeof api.getReviews === "function" && (api.getReviews(tgt.tid) || []).some((r) => r.status === "reviewed");
+    const revHtml = hasRev ? ('<button type="button" data-act="rev-toggle">' + (isRev ? "Unmark reviewed" : "Mark reviewed") + '</button><button type="button" data-act="rev-note">Add / edit review note...</button>') : "";
+    const m = mk("div", "ai-menu", '<div class="ai-menu-head">' + esc(tgt.label) + '</div>' + revHtml + '<button type="button" data-act="explain">Explain here</button><button type="button" data-act="trace">Trace connections</button><button type="button" data-act="plain">Rewrite in plain English</button><button type="button" data-act="ask">Ask assistant...</button><div class="ai-menu-foot">Shift+Right-click for browser menu</div>');
     m.setAttribute("role", "menu");
-    const pos = clampPos(x, y, 210, 185); m.style.left = pos.x + "px"; m.style.top = pos.y + "px";
+    const pos = clampPos(x, y, 220, hasRev ? 245 : 185); m.style.left = pos.x + "px"; m.style.top = pos.y + "px";
     m.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-act]"); if (!b) return;
       const act = b.getAttribute("data-act"); closeMenu();
+      const la = (tgt && tgt.path && (tgt.startLine || tgt.line) && typeof api.makeLineAnchor === "function")
+        ? api.makeLineAnchor(tgt.path, tgt.startLine || tgt.line, tgt.endLine || tgt.line) : null;
+      if (act === "rev-toggle" && typeof api.toggleReviewed === "function") return api.toggleReviewed(tgt.tid, la);
+      if (act === "rev-note" && typeof api.openReviewPopover === "function") return api.openReviewPopover(tgt.tid, tgt.label, pos, la);
       if (act === "ask") return showAskPopover(pos, tgt, null);
       const prompts = { explain: "Explain this clearly in context and emit an annotate action if viewing code.", trace: "Trace what uses this and what it depends on; emit a highlight or tour action.", plain: "Rewrite the explanation for this item in clear, direct plain English and emit a replace_note action." };
       runQuery({ prompt: prompts[act], intent: act, target: tgt, anchor: pos, inline: true });
@@ -813,16 +820,21 @@
   }
   function showSelPill(rect, sel, mousePt) {
     closeSelPill(); ST.lastSelection = sel;
-    const p = mk("div", "ai-selpill", '<button type="button" data-sp="explain">Explain</button><span class="ai-sep"></span><button type="button" data-sp="ask">Ask</button>');
+    const p = mk("div", "ai-selpill", '<button type="button" data-sp="explain">Explain</button><span class="ai-sep"></span><button type="button" data-sp="ask">Ask</button><span class="ai-sep"></span><button type="button" data-sp="note">Note</button>');
     const mx = (mousePt && mousePt.x > 0) ? mousePt.x : (rect.left + Math.min(rect.width / 2, 120));
     const my = (mousePt && mousePt.y > 0) ? mousePt.y : rect.top;
-    const pos = clampPos(mx - 63, my - 42, 126, 32);
+    const pos = clampPos(mx - 82, my - 42, 168, 32);
     p.style.left = pos.x + "px"; p.style.top = pos.y + "px";
     p.addEventListener("mousedown", (e) => e.preventDefault());
     p.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-sp]"); if (!b) return;
       const act = b.getAttribute("data-sp"); closeSelPill();
       const anchor = { x: Math.max(12, mx - 40), y: my + 12 };
+      if (act === "note" && typeof api.openReviewPopover === "function") {
+        const tid = "region:" + sel.path + ":" + sel.startLine + "-" + sel.endLine;
+        const la = typeof api.makeLineAnchor === "function" ? api.makeLineAnchor(sel.path, sel.startLine, sel.endLine) : null;
+        return api.openReviewPopover(tid, sel.path + ":" + sel.startLine + "-" + sel.endLine, anchor, la);
+      }
       if (act === "ask") showAskPopover(anchor, null, sel);
       else runQuery({ prompt: "Explain these selected lines clearly and concisely; also emit an annotate action on lines " + sel.startLine + "-" + sel.endLine + ".", intent: "explain", selection: sel, anchor, inline: true });
     });

@@ -136,6 +136,55 @@ def compute_target_hashes(db: sqlite3.Connection) -> dict[str, str]:
     return hashes
 
 
+def _snippet_sha(lines: list[str], start_line: int, end_line: int) -> str:
+    lo = max(1, int(start_line))
+    hi = max(lo, int(end_line))
+    chunk = "\n".join(ln.rstrip() for ln in lines[lo - 1 : hi])
+    return hashlib.sha256(chunk.encode("utf-8", "replace")).hexdigest()
+
+
+def _reanchor_line(
+    file_lines: dict[str, list[str]], target: str, anchor: dict[str, Any] | None
+) -> tuple[bool, dict[str, Any] | None]:
+    """Check whether a line/region anchor still matches, or find its moved line range."""
+    if not anchor or not isinstance(anchor, dict):
+        return False, None
+    path = anchor.get("path")
+    if not path:
+        if target.startswith("file:"):
+            parts = target[5:].rsplit(":", 1)
+            path = parts[0] if len(parts) == 2 and parts[1].isdigit() else None
+        elif target.startswith("region:"):
+            parts = target[7:].rsplit(":", 1)
+            path = parts[0] if len(parts) == 2 else None
+    if not path or path not in file_lines:
+        return False, None
+    lines = file_lines[path]
+    s_line = int(anchor.get("start_line") or 0)
+    e_line = int(anchor.get("end_line") or s_line)
+    want_sha = str(anchor.get("snippet_sha") or "").strip()
+    if not want_sha and anchor.get("snippet"):
+        norm_snip = "\n".join(ln.rstrip() for ln in str(anchor["snippet"]).splitlines())
+        if norm_snip:
+            want_sha = hashlib.sha256(norm_snip.encode("utf-8", "replace")).hexdigest()
+    if s_line <= 0 or not want_sha:
+        return False, None
+    span = max(1, e_line - s_line + 1)
+    if e_line <= len(lines) and _snippet_sha(lines, s_line, e_line) == want_sha:
+        return False, None
+    # Scan file for moved block matching want_sha (closest to original start_line wins)
+    best: tuple[int, int] | None = None
+    for idx in range(1, len(lines) - span + 2):
+        if _snippet_sha(lines, idx, idx + span - 1) == want_sha:
+            dist = abs(idx - s_line)
+            if best is None or dist < best[0]:
+                best = (dist, idx)
+    if best is not None:
+        ns = best[1]
+        return False, {"path": path, "from_line": s_line, "start_line": ns, "end_line": ns + span - 1}
+    return True, None
+
+
 def read_reviews(db: sqlite3.Connection, include_deleted: bool = False) -> list[dict[str, Any]]:
     """Read review_notes rows from a knowledge database (empty list on older DBs)."""
     try:
@@ -150,6 +199,14 @@ def read_reviews(db: sqlite3.Connection, include_deleted: bool = False) -> list[
     except sqlite3.OperationalError:
         return []
     current_hashes = compute_target_hashes(db)
+    file_lines: dict[str, list[str]] = {}
+    if any(r[8] for r in rows):
+        try:
+            for p, txt in db.execute("SELECT path, text FROM files"):
+                if txt is not None:
+                    file_lines[p] = txt.splitlines()
+        except sqlite3.OperationalError:
+            pass
     out = []
     for r in rows:
         try:
@@ -163,7 +220,8 @@ def read_reviews(db: sqlite3.Connection, include_deleted: bool = False) -> list[
         target = r[1]
         saved_sha = r[7]
         cur_sha = current_hashes.get(target)
-        stale = bool(saved_sha and cur_sha and saved_sha != cur_sha)
+        line_stale, moved = _reanchor_line(file_lines, target, anchor)
+        stale = bool((saved_sha and cur_sha and saved_sha != cur_sha) or line_stale)
         out.append({
             "id": r[0],
             "target": target,
@@ -174,6 +232,7 @@ def read_reviews(db: sqlite3.Connection, include_deleted: bool = False) -> list[
             "commit_sha": r[6],
             "target_sha256": saved_sha,
             "line_anchor": anchor,
+            "reanchored_to": moved,
             "created_at": r[9],
             "updated_at": r[10],
             "deleted": int(r[11] or 0),

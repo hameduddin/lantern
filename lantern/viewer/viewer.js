@@ -1584,6 +1584,13 @@
       return '<li class="file" data-rvt="file:' + esc(p) + '"><a href="#f/' + esc(p) + '" data-o="f:' + esc(p) + '" title="' +
         esc(p + (f && f.plain ? ": " + firstLine(f.plain) : "")) + '">' + revDotHtml("file:" + p) + esc(base(p)) + "</a></li>";
     }
+    function conceptFiles(id) {
+      var c = D.concepts[id];
+      if (!c) return [];
+      var out = (c.members || []).slice();
+      (c.children || []).forEach(function (ch) { out = out.concat(conceptFiles(ch)); });
+      return out;
+    }
     function conceptLi(id) {
       var c = D.concepts[id];
       var inner = c.children.map(conceptLi).join("") + c.members.map(fileLi).join("");
@@ -1591,8 +1598,9 @@
       var what = [];
       if (c.children.length) what.push(plural(c.children.length, "part"));
       if (c.members.length || !c.children.length) what.push(plural(c.members.length, "file"));
+      var ru = revRollupHtml(conceptFiles(id));
       return '<li data-rvt="concept:' + esc(id) + '"><details data-c="' + esc(id) + '"><summary><a href="#c/' + esc(id) + '" data-o="c:' + esc(id) +
-        '" title="' + esc(firstLine(c.plain)) + '">' + revDotHtml("concept:" + id) + esc(c.title) + "</a>" +
+        '" title="' + esc(firstLine(c.plain)) + '">' + revDotHtml("concept:" + id) + esc(c.title) + "</a>" + ru +
         (n ? '<span class="count" title="' + esc(what.join(" and ")) + '">' + n + "</span>" : "") + "</summary><ul>" + inner + "</ul></details></li>";
     }
     function layerLi(id) {
@@ -1603,8 +1611,9 @@
         return '<li data-rvt="layer:' + esc(id) + '"><details data-l="' + esc(id) + '"><summary><a href="#l/' + esc(id) + '" data-o="l:' + esc(id) +
           '" title="' + esc(firstLine(l.plain)) + '">' + revDotHtml("layer:" + id) + esc(l.title) + '</a><span class="outside">outside this repository</span></summary><ul>' +
           libs.map(function (x) { return '<li class="file lib">' + esc(x) + "</li>"; }).join("") + "</ul></details></li>";
+      var ru = revRollupHtml(l.members || []);
       return '<li data-rvt="layer:' + esc(id) + '"><details data-l="' + esc(id) + '"><summary><a href="#l/' + esc(id) + '" data-o="l:' + esc(id) +
-        '" title="' + esc(firstLine(l.plain)) + '">' + revDotHtml("layer:" + id) + esc(l.title) + '</a><span class="count" title="' + esc(plural(l.members.length, "file")) + '">' + l.members.length +
+        '" title="' + esc(firstLine(l.plain)) + '">' + revDotHtml("layer:" + id) + esc(l.title) + "</a>" + ru + '<span class="count" title="' + esc(plural(l.members.length, "file")) + '">' + l.members.length +
         "</span></summary><ul>" + l.members.map(fileLi).join("") + "</ul></details></li>";
     }
     outlineMode = MODE;
@@ -1650,8 +1659,9 @@
         var fl = D.files.filter(function (f) { return dirOf(f.path) === d; }).map(function (f) { return f.path; }).sort();
         var inner = kids.map(function (k) { return folderLi(k, d); }).join("") + fl.map(fileLi).join("");
         var par = arguments.length > 1 ? arguments[1] : "", lab = par && d.indexOf(par + "/") === 0 ? d.slice(par.length + 1) : d;
+        var fRu = revRollupHtml(folderFiles(d).map(function (x) { return x.path; }));
         return '<li><details data-d="' + esc(d) + '"><summary><a href="#d/' + esc(d) + '" data-o="d:' + esc(d) + '" title="' + esc(folderTitle(d)) + '">' +
-          esc(lab) + "/</a><span class=\"count\" title=\"" + esc(plural(kids.length + fl.length, "item")) + '">' + (kids.length + fl.length) +
+          esc(lab) + "/</a>" + fRu + '<span class="count" title="' + esc(plural(kids.length + fl.length, "item")) + '">' + (kids.length + fl.length) +
           "</span></summary><ul>" + inner + "</ul></details></li>";
       };
       var rootV = D.views["d/"];
@@ -3675,6 +3685,7 @@
       // the wheel over the notes scrolls the code
       if (mg && mg.addEventListener) mg.addEventListener("wheel", function (e) { sc.scrollTop += e.deltaY; sc.scrollLeft += e.deltaX; e.preventDefault(); }, { passive: false });
     }
+    renderCodeReviewRows(f);
     placeNotes();
     var target = lo && document.getElementById("L" + lo);
     if (sc && target && target.offsetTop != null) sc.scrollTop = Math.max(0, target.offsetTop - 48);
@@ -5444,7 +5455,7 @@
         D.files.forEach(function (y) { (y.sm || []).forEach(function (m, i) { if (m.m === a || m.m === e.target) syms.push({ f: y, m: m, i: i }); }); });
         var seen = {};
         syms = syms.filter(function (y) { var key = y.m.tex + "|" + y.m.i; if (seen[key]) return false; seen[key] = 1; return true; });
-        side = (e.kind === "equation" ? eqBody(e, a) : '<p class="lkp">A section of the notes.</p>') +
+        side = revPanelHtml("#eq/" + a, "eq:" + a) + (e.kind === "equation" ? eqBody(e, a) : '<p class="lkp">A section of the notes.</p>') +
           lkSec("Meaning", (terms.length ? '<ul class="lkul">' + terms.map(function (id) { return "<li>" + lkA("g:" + id, esc(D.glossary[id].t)) + ": " + esc(D.glossary[id].p) + "</li>"; }).join("") + "</ul>" : "") +
             (syms.length ? '<table class="lksym">' + syms.slice(0, 24).map(function (y) {
               return "<tr><td>" + mathHtml(y.m.tex) + '</td><td><code>' + esc(y.m.i) + '</code></td><td class="muted">' + esc(y.m.mean) + "</td></tr>";
@@ -5474,14 +5485,14 @@
         x = lkSplit(a, "#"); f = FILES[x[0]]; var g = (f && f.regions || [])[x[1]];
         if (!g) return lkHead(k, esc(a), "") + '<p class="muted">Loading...</p>';
         h = lkHead(k, g.t ? rich(g.t, g.gl && g.gl.title) : "Lines " + g.a + "&ndash;" + g.b, lkA("f:" + f.path, esc(f.path)) + ", lines " + g.a + "&ndash;" + g.b);
-        side = (g.p ? '<p class="lkp">' + rich(g.p, g.gl && g.gl.plain) + staleTag(g) + "</p>" : "") + eqChips(g.m);
+        side = revPanelHtml("#code/" + f.path + ":" + g.a, "region:" + f.path + ":" + g.a + "-" + g.b) + (g.p ? '<p class="lkp">' + rich(g.p, g.gl && g.gl.plain) + staleTag(g) + "</p>" : "") + eqChips(g.m);
         return h + lkTwo(side, lkCode(f, g.a, g.b, { self: k, notes: false }));
       case "n":
         x = lkSplit(a, ":"); f = FILES[x[0]];
         h = lkHead(k, esc(base(f.path)) + ":" + x[1], lkA("f:" + f.path, esc(f.path)));
         var ni = null, best = null;
         (f.regions || []).forEach(function (y, i) { if (y.k !== "skip" && y.a <= x[1] && y.b >= x[1] && (best == null || y.b - y.a < best)) { best = y.b - y.a; ni = i; } });
-        side = ni != null ? '<p class="small">In ' + lkA("r:" + f.path + "#" + ni, esc(flat(f.regions[ni].t) || "a region")) + "</p>" + (f.regions[ni].p ? '<p class="lkp">' + rich(f.regions[ni].p) + "</p>" : "") : "";
+        side = revPanelHtml("#code/" + f.path + ":" + x[1], "file:" + f.path + ":" + x[1]) + (ni != null ? '<p class="small">In ' + lkA("r:" + f.path + "#" + ni, esc(flat(f.regions[ni].t) || "a region")) + "</p>" + (f.regions[ni].p ? '<p class="lkp">' + rich(f.regions[ni].p) + "</p>" : "") : "");
         return h + lkTwo(side, lkCode(f, x[1] - 4, x[1] + 6, { mark: [x[1], x[1]], self: k }));
       case "top":
         return lkHead(k, esc(D.project.title), "") + lkTwo('<p class="lkp">' + rich(D.project.plain, D.project_gl && D.project_gl.plain) + "</p>",
@@ -5752,7 +5763,7 @@
     ["follow_up", "Follow-up"]
   ];
   var REV_KEY = "reviews:" + (D.project.title || "project");
-  var REV = { byId: {}, oFilter: "all", qFilter: "all", editingTarget: null };
+  var REV = { byId: {}, oFilter: "all", qFilter: "all", qSort: "recent", editingTarget: null, popEl: null };
   function revUuid() {
     if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
     return "rv-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
@@ -5763,13 +5774,20 @@
       var p = target.slice(5).split(":")[0];
       return (FILES[p] && FILES[p].hash) || "";
     }
+    if (target.indexOf("region:") === 0) {
+      var rp = target.slice(7).split(":")[0];
+      return (FILES[rp] && FILES[rp].hash) || "";
+    }
     if (target.indexOf("doc:") === 0) {
       var d = DOCS_BY_PATH[target.slice(4)];
       return (d && d.sha256) || "";
     }
     return "";
   }
-  function revTargetHref(target) {
+  function revTargetHref(target, rec) {
+    if (rec && rec.reanchored_to && rec.reanchored_to.path && rec.reanchored_to.start_line) {
+      return "#code/" + rec.reanchored_to.path + ":" + rec.reanchored_to.start_line;
+    }
     if (!target || target === "top") return "#";
     if (target.indexOf("concept:") === 0) return "#c/" + target.slice(8);
     if (target.indexOf("layer:") === 0) return "#l/" + target.slice(6);
@@ -5777,7 +5795,14 @@
       var rest = target.slice(5);
       return rest.indexOf(":") > 0 ? "#code/" + rest : "#f/" + rest;
     }
+    if (target.indexOf("region:") === 0) {
+      var rrest = target.slice(7), ci = rrest.lastIndexOf(":");
+      var fp0 = ci > 0 ? rrest.slice(0, ci) : rrest;
+      var ln0 = ci > 0 ? parseInt(rrest.slice(ci + 1), 10) : 0;
+      return ln0 ? ("#code/" + fp0 + ":" + ln0) : ("#f/" + fp0);
+    }
     if (target.indexOf("doc:") === 0) return "#doc/" + target.slice(4);
+    if (target.indexOf("eq:") === 0) return "#eq/" + target.slice(3);
     if (target.indexOf("symbol:") === 0) {
       var body = target.slice(7), at = body.lastIndexOf("@");
       var q = at > 0 ? body.slice(0, at) : body, fp = at > 0 ? body.slice(at + 1) : "";
@@ -5791,7 +5816,9 @@
     return "#";
   }
   function revIsStale(r) {
-    if (!r || !r.target_sha256) return false;
+    if (!r) return false;
+    if (r.stale) return true;
+    if (!r.target_sha256) return false;
     var cur = revTargetHash(r.target);
     return !!(cur && cur !== r.target_sha256);
   }
@@ -5813,6 +5840,8 @@
         commit_sha: raw.commit_sha || D.project.commit || "",
         target_sha256: raw.target_sha256 || "",
         line_anchor: raw.line_anchor || null,
+        reanchored_to: raw.reanchored_to || null,
+        stale: !!raw.stale,
         created_at: String(raw.created_at || ts),
         updated_at: ts,
         deleted: raw.deleted ? 1 : 0
@@ -5855,14 +5884,131 @@
     if ("status" in patch) rec.status = patch.status || null;
     if ("body" in patch) rec.body = String(patch.body || "");
     if ("tags" in patch) rec.tags = patch.tags;
+    if ("line_anchor" in patch && patch.line_anchor) rec.line_anchor = patch.line_anchor;
     rec.target_sha256 = revTargetHash(target) || rec.target_sha256 || "";
     rec.commit_sha = D.project.commit || rec.commit_sha || "";
+    rec.stale = false;
     rec.updated_at = now;
     rec.deleted = (!rec.status && !rec.body.trim() && !(rec.tags && rec.tags.length)) ? 1 : 0;
     REV.byId[rec.id] = rec;
     revPersist();
     logEv("review", target, { status: rec.status || "none", has_note: !!rec.body.trim() });
     return rec;
+  }
+  function revRollupHtml(paths) {
+    var seen = {}, total = 0, done = 0;
+    (paths || []).forEach(function (p) {
+      if (!p || seen[p]) return;
+      seen[p] = true; total++;
+      var r = revPrimary("file:" + p);
+      if (r && r.status === "reviewed") done++;
+    });
+    if (!total || !done) return "";
+    if (done === total) return '<span class="rv-rollup" title="All ' + total + ' files reviewed">&#10003;</span>';
+    return '<span class="rv-rollup partial" title="' + done + " of " + total + ' files reviewed">' + done + "/" + total + "</span>";
+  }
+  function revRefreshAll() {
+    buildOutline();
+    render();
+    if (LK.open) lkRender();
+  }
+  function revClosePopover() {
+    if (REV.popEl && REV.popEl.parentNode) REV.popEl.parentNode.removeChild(REV.popEl);
+    REV.popEl = null;
+  }
+  function revLineAnchorFor(path, startLine, endLine) {
+    var f = FILES[path];
+    var lo = Math.max(1, parseInt(startLine, 10) || 1);
+    var hi = Math.max(lo, parseInt(endLine, 10) || lo);
+    var snippet = "";
+    if (f && f.text != null) {
+      snippet = f.text.split("\n").slice(lo - 1, hi).map(function (s) { return s.replace(/\s+$/, ""); }).join("\n");
+    }
+    return { path: path, start_line: lo, end_line: hi, snippet: snippet.slice(0, 400) };
+  }
+  function revOpenPopover(target, label, anchor, lineAnchor) {
+    revClosePopover();
+    if (!target || typeof document === "undefined" || !document.body) return;
+    var r = revPrimary(target);
+    var curSt = r ? (r.status || "") : "";
+    var pop = document.createElement("div");
+    pop.className = "rv-pop";
+    pop.innerHTML = '<div class="rv-pop-head"><span>Review: ' + esc(label || target) + '</span><button type="button" class="rv-pop-close" data-rvpopx="1">&times;</button></div>' +
+      '<div class="rv-pills" style="margin-bottom:8px">' +
+      REV_STATUSES.map(function (s) {
+        return '<button type="button" class="rv-pill st-' + s[0] + (curSt === s[0] ? " on" : "") + '" data-rvpopst="' + s[0] + '">' + s[1] + "</button>";
+      }).join("") + "</div>" +
+      '<form class="rv-editor" data-rvpopform="1">' +
+      '<textarea name="body" placeholder="Write your note on ' + esc(label || target) + '...">' + esc(r ? r.body : "") + "</textarea>" +
+      '<input type="text" name="tags" placeholder="Tags (comma-separated)" value="' + esc(r && r.tags ? r.tags.join(", ") : "") + '">' +
+      '<div class="rv-edrow"><button type="submit" class="rv-btn prim">Save</button><button type="button" class="rv-btn" data-rvpopx="1">Cancel</button>' +
+      (r ? '<button type="button" class="rv-btn warn" data-rvpopdel="' + esc(r.id) + '">Clear</button>' : "") + "</div></form>";
+    var x = Math.max(8, Math.min((anchor && anchor.x) || 140, (window.innerWidth || 1200) - 395));
+    var y = Math.max(8, Math.min((anchor && anchor.y) || 120, (window.innerHeight || 800) - 240));
+    pop.style.left = x + "px"; pop.style.top = y + "px";
+    var chosenSt = curSt;
+    pop.addEventListener("click", function (e) {
+      var stB = e.target.closest && e.target.closest("[data-rvpopst]");
+      if (stB) {
+        var sv = stB.getAttribute("data-rvpopst");
+        chosenSt = chosenSt === sv ? "" : sv;
+        Array.prototype.forEach.call(pop.querySelectorAll("[data-rvpopst]"), function (b) {
+          b.classList.toggle("on", b.getAttribute("data-rvpopst") === chosenSt);
+        });
+        return;
+      }
+      if (e.target.closest && e.target.closest("[data-rvpopx]")) { revClosePopover(); return; }
+      var dlB = e.target.closest && e.target.closest("[data-rvpopdel]");
+      if (dlB) { revDeleteById(dlB.getAttribute("data-rvpopdel")); revClosePopover(); revRefreshAll(); }
+    });
+    pop.querySelector("form").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var bodyVal = (pop.querySelector('textarea[name="body"]') || {}).value || "";
+      var tagsRaw = (pop.querySelector('input[name="tags"]') || {}).value || "";
+      var tags = tagsRaw.split(",").map(function (z) { return z.trim(); }).filter(Boolean);
+      var patch = { status: chosenSt || null, body: bodyVal.trim(), tags: tags };
+      if (lineAnchor) patch.line_anchor = lineAnchor;
+      revUpsert(target, patch);
+      revClosePopover();
+      revRefreshAll();
+    });
+    document.body.appendChild(pop);
+    REV.popEl = pop;
+    var ta = pop.querySelector("textarea");
+    if (ta) ta.focus();
+  }
+  function renderCodeReviewRows(f) {
+    var v = $("view");
+    if (!f || !v || !v.querySelectorAll) return;
+    Array.prototype.forEach.call(v.querySelectorAll("tr.rv-line-row"), function (tr) {
+      if (tr.parentNode) tr.parentNode.removeChild(tr);
+    });
+    var prefixF = "file:" + f.path + ":";
+    var prefixR = "region:" + f.path + ":";
+    var matches = revAll(false).filter(function (r) {
+      return r.target.indexOf(prefixF) === 0 || r.target.indexOf(prefixR) === 0 || (r.line_anchor && r.line_anchor.path === f.path);
+    });
+    matches.forEach(function (r) {
+      var ln = 0;
+      if (r.reanchored_to && r.reanchored_to.start_line) ln = r.reanchored_to.start_line;
+      else if (r.line_anchor && r.line_anchor.start_line) ln = r.line_anchor.start_line;
+      else if (r.target.indexOf(prefixF) === 0) ln = parseInt(r.target.slice(prefixF.length), 10) || 0;
+      else if (r.target.indexOf(prefixR) === 0) ln = parseInt(r.target.slice(prefixR.length), 10) || 0;
+      if (!ln) return;
+      var anchorRow = document.getElementById("L" + ln);
+      if (!anchorRow || !anchorRow.parentNode) return;
+      var tr = document.createElement("tr");
+      tr.className = "rv-line-row";
+      var moved = r.reanchored_to && r.reanchored_to.from_line ? ('<span class="rv-moved">Moved L' + r.reanchored_to.from_line + " &rarr; L" + r.reanchored_to.start_line + "</span>") : "";
+      tr.innerHTML = '<td colspan="2"><div class="rv-line-card"><div class="rv-line-head"><b>Your note (L' + ln + ")</b>" +
+        (r.status ? '<span class="rv-pill on st-' + esc(r.status) + '">' + esc(r.status.replace("_", " ")) + "</span>" : "") +
+        moved + (revIsStale(r) ? '<span class="rv-stale">Changed since review</span>' : "") +
+        '<button type="button" class="rv-btn" style="margin-left:auto" data-rvpopopen="' + esc(r.target) + '" data-rvpoplbl="' + esc(f.path + ":" + ln) + '">Edit</button>' +
+        '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Remove</button></div>' +
+        (r.body ? '<p class="rv-note-text">' + esc(r.body) + "</p>" : "") +
+        (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div></td>";
+      anchorRow.parentNode.insertBefore(tr, anchorRow.nextSibling);
+    });
   }
   function revDeleteById(id) {
     var r = REV.byId[id];
@@ -6187,11 +6333,21 @@
   }
   function renderReviews() {
     var c = revStatusCounts();
+    var statusRank = { suspect: 0, question: 1, follow_up: 2, reviewed: 3 };
     var list = revAll(false).filter(function (r) {
       if (REV.qFilter === "all") return true;
       if (REV.qFilter === "stale") return revIsStale(r);
       return r.status === REV.qFilter;
     });
+    if (REV.qSort === "status") {
+      list.sort(function (a, b) {
+        var ra = a.status in statusRank ? statusRank[a.status] : 4;
+        var rb = b.status in statusRank ? statusRank[b.status] : 4;
+        return ra - rb || String(a.target).localeCompare(String(b.target));
+      });
+    } else if (REV.qSort === "location") {
+      list.sort(function (a, b) { return String(a.target).localeCompare(String(b.target)); });
+    }
     var pct = D.files.length ? Math.round((c.filesReviewed / D.files.length) * 100) : 0;
     var h = '<div class="rv-page"><h1>Review notes &amp; flags</h1>' +
       '<p class="muted small">Stored locally in this browser. Never mixed into generated knowledge; export to JSON or merge into a knowledge database when ready.</p>' +
@@ -6203,16 +6359,22 @@
       [["all", "All (" + c.total + ")"], ["question", "Question (" + c.question + ")"], ["suspect", "Suspect (" + c.suspect + ")"],
        ["follow_up", "Follow-up (" + c.follow_up + ")"], ["reviewed", "Reviewed (" + c.reviewed + ")"], ["stale", "Changed (" + c.stale + ")"]].map(function (x) {
         return '<button type="button" class="rv-pill' + (REV.qFilter === x[0] ? " on st-" + (x[0] === "all" ? "question" : x[0]) : "") + '" data-rvqfilt="' + x[0] + '">' + x[1] + "</button>";
+      }).join("") + '</div><div class="rv-sort"><span>Sort:</span>' +
+      [["recent", "Recent"], ["status", "Status"], ["location", "Location"]].map(function (x) {
+        return '<button type="button" class="rv-pill' + (REV.qSort === x[0] ? " on st-question" : "") + '" data-rvqsort="' + x[0] + '">' + x[1] + "</button>";
       }).join("") + '</div><div class="rv-edrow"><button type="button" class="rv-btn" data-xp="reviews-export">Export JSON</button><button type="button" class="rv-btn" data-xp="reviews-import">Import JSON</button></div></div>';
     if (!list.length) {
-      h += '<p class="muted">No matching review notes yet. Open any file, symbol, concept, or layer and use the Review bar in the right pane (or press <kbd>r</kbd> to mark reviewed, <kbd>q</kbd> to add a question).</p>';
+      h += '<p class="muted">No matching review notes yet. Open any file, symbol, concept, layer, or equation and use the Review bar (or right-click any line, or press <kbd>r</kbd> / <kbd>q</kbd>).</p>';
     } else {
       h += '<div class="rv-qlist">' + list.map(function (r) {
-        var href = revTargetHref(r.target);
+        var href = revTargetHref(r.target, r);
         var st = revIsStale(r);
+        var mv = r.reanchored_to && r.reanchored_to.from_line ? ('<a class="rv-moved" href="' + esc(href) + '">Moved L' + r.reanchored_to.from_line + " &rarr; L" + r.reanchored_to.start_line + "</a>") : "";
         return '<div class="rv-qitem"><div class="rv-qhead"><a href="' + esc(href) + '">' + esc(r.target) + "</a>" +
-          (r.status ? '<span class="rv-pill on st-' + esc(r.status) + '">' + esc(r.status.replace("_", " ")) + "</span>" : "") +
-          (st ? '<span class="rv-stale">Changed since review</span>' : "") +
+          REV_STATUSES.map(function (s) {
+            return '<button type="button" class="rv-pill st-' + s[0] + (r.status === s[0] ? " on" : "") + '" data-rvst="' + s[0] + '" data-rvt="' + esc(r.target) + '">' + s[1] + "</button>";
+          }).join("") +
+          mv + (st ? '<span class="rv-stale">Changed since review</span>' : "") +
           '<span class="muted small" style="margin-left:auto">' + esc(String(r.updated_at || "").slice(0, 10)) + '</span>' +
           '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Remove</button></div>' +
           (r.body ? '<p class="rv-qbody">' + esc(r.body) + "</p>" : "") +
@@ -6221,7 +6383,7 @@
     }
     $("view").innerHTML = h + "</div>";
     setPanel("#reviews", "<h2>Review workflow</h2><p>Mark items as <b>Reviewed</b>, <b>Question</b>, <b>Suspect</b>, or <b>Follow-up</b> and attach your own notes as you read across sittings.</p>" +
-      "<p class=\"small\">Keys: <kbd>r</kbd> toggles Reviewed on the current item; <kbd>q</kbd> opens the note box flagged as Question.</p>");
+      "<p class=\"small\">Keys: <kbd>r</kbd> toggles Reviewed on the current item; <kbd>q</kbd> opens the note box flagged as Question. Right-click any code line or diagram item to annotate it directly.</p>");
   }
 
   function applyChunk(src, payload) {
@@ -6711,25 +6873,34 @@
         e.preventDefault();
         var rt = rvst.getAttribute("data-rvt"), stv = rvst.getAttribute("data-rvst"), prevR = revPrimary(rt);
         revUpsert(rt, { status: (prevR && prevR.status === stv) ? null : stv });
-        buildOutline(); render();
+        revRefreshAll();
         return;
       }
       var rved = t.closest("[data-rvedit]");
       if (rved) {
         e.preventDefault();
         REV.editingTarget = rved.getAttribute("data-rvedit");
-        render();
-        var rta = $("panel") && $("panel").querySelector ? $("panel").querySelector(".rv-editor textarea") : null;
+        revRefreshAll();
+        var rta = document.querySelector(".rv-editor textarea");
         if (rta) rta.focus();
         return;
       }
-      if (t.closest("[data-rvcancel]")) { e.preventDefault(); REV.editingTarget = null; render(); return; }
+      var rvpo = t.closest("[data-rvpopopen]");
+      if (rvpo) {
+        e.preventDefault();
+        var rr = rvpo.getBoundingClientRect();
+        revOpenPopover(rvpo.getAttribute("data-rvpopopen"), rvpo.getAttribute("data-rvpoplbl"), { x: rr.left, y: rr.bottom + 6 }, null);
+        return;
+      }
+      if (t.closest("[data-rvcancel]")) { e.preventDefault(); REV.editingTarget = null; revRefreshAll(); return; }
       var rvdl = t.closest("[data-rvdel]");
-      if (rvdl) { e.preventDefault(); revDeleteById(rvdl.getAttribute("data-rvdel")); REV.editingTarget = null; buildOutline(); render(); return; }
+      if (rvdl) { e.preventDefault(); revDeleteById(rvdl.getAttribute("data-rvdel")); REV.editingTarget = null; revRefreshAll(); return; }
       var rvof = t.closest("[data-rvofilt]");
       if (rvof) { e.preventDefault(); REV.oFilter = rvof.getAttribute("data-rvofilt") || "all"; buildOutline(); return; }
       var rvqf = t.closest("[data-rvqfilt]");
       if (rvqf) { e.preventDefault(); REV.qFilter = rvqf.getAttribute("data-rvqfilt") || "all"; buildOutline(); render(); return; }
+      var rvqs = t.closest("[data-rvqsort]");
+      if (rvqs) { e.preventDefault(); REV.qSort = rvqs.getAttribute("data-rvqsort") || "recent"; render(); return; }
       if (!t.closest("#xmenu")) xpToggle(false);
       if (t.closest("#vopt-btn")) { e.preventDefault(); voptToggle(); return; }
       if (!t.closest("#vopt")) voptToggle(false);
@@ -6888,6 +7059,7 @@
       else if (a.hasAttribute("data-close")) { e.preventDefault(); var x = $("panel").querySelector(".eqfocus"); if (x) x.parentNode.removeChild(x); }
     });
     document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && REV.popEl) { e.preventDefault(); revClosePopover(); return; }
       var inField = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "");
       if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
       var k = e.key, cv = isCanvas();
@@ -6947,7 +7119,7 @@
       var tags = tagsRaw.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
       revUpsert(rt, { body: bodyVal.trim(), tags: tags });
       REV.editingTarget = null;
-      buildOutline(); render();
+      revRefreshAll();
     });
     render();
     logEv("session", D.project.title, { commit: (D.project.commit || "").slice(0, 12) });
@@ -7019,7 +7191,20 @@
       onRouteChange: function (fn) { if (typeof fn === "function") ROUTE_LISTENERS.push(fn); },
       esc: function (s) { return esc(s); },
       tid: function (h) { return tid(h); },
-      getReviews: function (target) { return target ? revForTarget(target) : revAll(false); }
+      getReviews: function (target) { return target ? revForTarget(target) : revAll(false); },
+      toggleReviewed: function (target, lineAnchor) {
+        var pr = revPrimary(target);
+        var patch = { status: (pr && pr.status === "reviewed") ? null : "reviewed" };
+        if (lineAnchor) patch.line_anchor = lineAnchor;
+        revUpsert(target, patch);
+        revRefreshAll();
+      },
+      openReviewPopover: function (target, label, anchor, lineAnchor) {
+        revOpenPopover(target, label, anchor, lineAnchor);
+      },
+      makeLineAnchor: function (path, startLine, endLine) {
+        return revLineAnchorFor(path, startLine, endLine);
+      }
     };
   }
   init();
