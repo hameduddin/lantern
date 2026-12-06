@@ -6844,6 +6844,8 @@
     window.addEventListener("pagehide", logFlush);
     if (cb && cb.addEventListener) cb.addEventListener("change", function () { setNotes(!!this.checked); });
     xpInit();
+    xpToggle(false);
+    moreModesToggle(false);
     $("help-btn").addEventListener("click", function () {
       logEv("help", "open");
       if (isCanvas()) { lkOpen("help", false); return; }
