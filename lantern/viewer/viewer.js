@@ -3997,7 +3997,7 @@
     // a name is never dropped: when a box cannot hold its name even at the smallest size, the diagram
     // grows while it still fits the pane; then such a box gets less room around its name; only then
     // does the diagram grow past the pane (which scrolls) until every box can
-    function unfit() { return DG.nodes.some(function (n) { return !n.fit && !n.el.innerHTML; }); }
+    function unfit() { return DG.nodes.some(function (n) { return !n.data.esc && !n.fit; }); }
     function grow(cap) {
       DG.base = Math.min(DG.base * 1.1, cap || Infinity);
       z.style.width = Math.ceil(W * DG.base) + "px";
@@ -4037,6 +4037,7 @@
     DG.lab.style.visibility = "";
     function tryFit(n, i) {
       var el = n.el;
+      el.style.fontSize = "";
       el.className = "nl " + FITS[i][0] + (n.data.style === "stub" ? " stub" : "") + (n.data.esc ? " esc" : "");
       el.innerHTML = labelHtml(n, FITS[i][1]);
       return el.scrollHeight <= el.clientHeight + 0.5 && el.scrollWidth <= el.clientWidth + 0.5;
@@ -4063,7 +4064,10 @@
         if (n.el.clientWidth >= 30 && n.el.clientHeight >= 14) {
           n.el.className = "nl t12 tight" + (n.data.style === "stub" ? " stub" : "") + (n.data.esc ? " esc" : "");
           n.el.innerHTML = labelHtml(n, false);
-          n.el.style.fontSize = Math.max(8, Math.round(11 * Math.min(1, Z.s))) + "px";
+          for (var fs = Math.min(11, Math.max(8, Math.round(11 * Math.min(1, Z.s)))); fs >= 8; fs--) {
+            n.el.style.fontSize = fs + "px";
+            if (n.el.scrollHeight <= n.el.clientHeight + 0.5 && n.el.scrollWidth <= n.el.clientWidth + 0.5) break;
+          }
         } else {
           n.el.style.fontSize = "";
           n.el.innerHTML = "";
