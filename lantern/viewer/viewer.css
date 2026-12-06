@@ -1142,3 +1142,19 @@ tr.rv-line-row td { padding: 4px 10px 6px 46px !important; background: var(--sur
 .df-omark.modified { color: #b47310; }
 .df-omark.renamed { color: #673ab7; }
 .df-hidden { display: none !important; }
+
+/* Multi-hop Impact & Path Explorer (#trace) */
+.tr-jump { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-weight: 500; }
+.tr-ctrl { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); margin-bottom: 16px; }
+.tr-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 200px; min-width: 170px; }
+.tr-field label { font-size: var(--fs-meta); color: var(--text-3); font-weight: 600; }
+.tr-field input, .tr-field select { height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font-size: var(--fs-body); font-family: var(--mono); }
+.tr-field.sm { flex: 0 0 135px; min-width: 120px; }
+.tr-btn { height: 32px; padding: 0 14px; border: 1px solid var(--accent); border-radius: var(--r-sm); background: var(--accent); color: #fff; font-size: var(--fs-body); font-weight: 600; cursor: pointer; }
+.tr-btn.sec { background: var(--surface-2); color: var(--text-2); border-color: var(--line); }
+.tr-btn.sec:hover { border-color: var(--accent); color: var(--accent); }
+.tr-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.tr-step { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 99px; font-family: var(--mono); font-size: var(--fs-meta); color: var(--text); }
+.tr-step:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+.tr-arrow { color: var(--text-3); font-size: .85rem; }
+.tr-hop { display: inline-block; padding: 1px 7px; border-radius: 99px; background: var(--accent-bg); color: var(--accent); font-size: .72rem; font-weight: 600; }

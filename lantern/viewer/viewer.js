@@ -185,6 +185,8 @@
     if ((m = /^doc\/(.+)$/.exec(h)) && DOCS_BY_PATH[m[1]]) return { t: "doc", path: m[1] };
     if (h === "reviews") return { t: "reviews" };
     if (h === "diff") return { t: "diff" };
+    if (h === "trace") return { t: "trace" };
+    if ((m = /^trace\/(impact|path)\/(f|s)\/(.+)$/.exec(h))) return { t: "trace", mode: m[1], scope: m[2] === "s" ? "symbol" : "file", arg: m[3] };
     if ((m = /^l\/(.+)$/.exec(h)) && D.layers[m[1]] && HAS_LAYERS) return { t: "layer", id: m[1] };
     if ((m = /^f\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "file", path: m[1] };
     if ((m = /^code\/(.+?)(?::(\d+))?$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +(m[2] || 0) };
@@ -201,6 +203,7 @@
     if (r.t === "docs" || r.t === "doc") return "docs";
     if (r.t === "reviews") return "reviews";
     if (r.t === "diff") return "diff";
+    if (r.t === "trace") return "trace";
     if (r.t === "top" || r.t === "concept" || r.t === "missing") return "flow";
     // a file, code or symbol page stays in the view it was opened from
     return MODE === "build" && !HAS_LAYERS ? "flow" : MODE;
@@ -232,6 +235,7 @@
     if (r.t === "doc") return [{ label: "Docs", href: "#docs", level: "docs" }, { label: DOCS_BY_PATH[r.path].title || r.path, href: "#doc/" + r.path, level: "doc" }];
     if (r.t === "reviews") return [{ label: "Reviews", href: "#reviews", level: "reviews" }];
     if (r.t === "diff") return [{ label: "Diff", href: "#diff", level: "diff" }];
+    if (r.t === "trace") return [{ label: "Trace", href: "#trace", level: "trace" }];
     if (modeOf(r) === "files" && file) {
       out = folderChain(dirOf(file.path));
     } else if (modeOf(r) === "build") {
@@ -740,7 +744,8 @@
     stats: ["Stats"],
     docs: ["Docs", "Document"],
     reviews: ["Reviews"],
-    diff: ["Diff"]
+    diff: ["Diff"],
+    trace: ["Trace"]
   };
   function levelName(r) {
     if (r.t === "top") return "Overview";
@@ -756,6 +761,7 @@
     if (r.t === "doc") return "Document";
     if (r.t === "reviews") return "Reviews";
     if (r.t === "diff") return "Diff";
+    if (r.t === "trace") return "Trace";
     return "File";
   }
   // the level name of a symbol page: Function for functions, otherwise its own kind (Class, Struct, ...)
@@ -1661,6 +1667,13 @@
         }).join("") + "</ul>";
       return;
     }
+    if (MODE === "trace") {
+      $("outline").innerHTML = '<p class="ohead">Trace Explorer</p><ul class="ixo">' +
+        [["impact", "Impact (Blast Radius)"], ["path", "Find Path (A \u2192 B)"]].map(function (x) {
+          return '<li><a href="#trace" data-trmode="' + x[0] + '"' + (TRACE_STATE.mode === x[0] ? ' class="cur"' : "") + ">" + x[1] + "</a></li>";
+        }).join("") + "</ul>";
+      return;
+    }
     if (MODE === "index") {
       var ks = ixKinds();
       $("outline").innerHTML = '<p class="ohead">Index: kinds of item</p><ul class="ixo">' + ks.map(function (x) {
@@ -1734,7 +1747,9 @@
     if (r.t === "layers") key = "L";
     var cur = r.t === "diff"
       ? root.querySelector('a[data-dftab="' + cssq(DIFF_STATE.tab || "files") + '"]')
-      : (key && root.querySelector('a[data-o="' + cssq(key) + '"]'));
+      : (r.t === "trace"
+        ? root.querySelector('a[data-trmode="' + cssq(TRACE_STATE.mode || "impact") + '"]')
+        : (key && root.querySelector('a[data-o="' + cssq(key) + '"]')));
     if (cur) {
       cur.classList.add("cur");
       if (cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" });
@@ -1959,6 +1974,7 @@
   function filePanel(f) {
     var h = wherePanel(f);
     if (f.unindexed) h += '<p class="small muted">Not indexed (no symbols or call links): the text is the file as it was at build time.</p>';
+    else h += '<p class="small"><a class="tr-jump" href="#trace/impact/f/' + esc(f.path) + '">Trace blast radius &amp; paths &rarr;</a></p>';
     var syms = SYMS_BY_FILE[f.i] || [];
     var labels = (f.math || []).slice();
     syms.forEach(function (s) { (s.m || []).forEach(function (l) { labels.push(l); }); });
@@ -2063,7 +2079,8 @@
   function symbolPanel(s) {
     var f = D.files[s.f];
     var h = '<p class="small where"><span class="tagx">in</span> <a href="#f/' + esc(f.path) + '">' + esc(f.path) + "</a>, lines " + s.l + "&ndash;" + s.e +
-      (s.d ? "" : " (declaration only)") + "</p>";
+      (s.d ? "" : " (declaration only)") + "</p>" +
+      '<p class="small"><a class="tr-jump" href="#trace/impact/s/' + s.id + '">Trace callers &amp; paths &rarr;</a></p>';
     h += eqSection(s.m);
     function list(title, arr) {
       if (!arr || !arr.length) return "";
@@ -4091,6 +4108,7 @@
     if (r.t === "stats") return "stats";
     if (r.t === "reviews") return "reviews";
     if (r.t === "diff") return "diff";
+    if (r.t === "trace") return "trace";
     return "top";
   }
 
@@ -6055,12 +6073,252 @@
     c.filesReviewed = Object.keys(seenFile).length;
     return c;
   }
-  var MORE_MODE_LABELS = { index: "Index", docs: "Docs", stats: "Stats", reviews: "Reviews", diff: "Diff" };
+  var MORE_MODE_LABELS = { index: "Index", docs: "Docs", stats: "Stats", reviews: "Reviews", trace: "Trace", diff: "Diff" };
   var DIFF_STATE = { tab: "files", openPatches: Object.create(null) };
   var DIFF_FILE_STATUS = Object.create(null);
   var DIFF_FILE_COUNT = 0;
+  var TRACE_STATE = { mode: "impact", scope: "file", src: "", dst: "", dir: "callers", depth: 3 };
+  var TRACE_FILE_ADJ = null;
   function isMetaTarget(t) {
-    return !t || t === "stats" || t === "docs" || t === "reviews" || t === "diff";
+    return !t || t === "stats" || t === "docs" || t === "reviews" || t === "diff" || t === "trace";
+  }
+  function traceFileAdj() {
+    if (TRACE_FILE_ADJ) return TRACE_FILE_ADJ;
+    var fin = Object.create(null), fout = Object.create(null);
+    (D.fdeps || []).forEach(function (e) {
+      var a = e[0], b = e[1], w = (e[2] || 0) + (e[3] || 0) + (e[4] || 0);
+      if (!a || !b || a === b) return;
+      if (!fout[a]) fout[a] = [];
+      if (!fin[b]) fin[b] = [];
+      fout[a].push({ id: b, w: w || 1, inc: e[2] || 0, calls: e[3] || 0, other: e[4] || 0 });
+      fin[b].push({ id: a, w: w || 1, inc: e[2] || 0, calls: e[3] || 0, other: e[4] || 0 });
+    });
+    Object.keys(fout).forEach(function (k) { fout[k].sort(function (x, y) { return y.w - x.w || (x.id < y.id ? -1 : 1); }); });
+    Object.keys(fin).forEach(function (k) { fin[k].sort(function (x, y) { return y.w - x.w || (x.id < y.id ? -1 : 1); }); });
+    TRACE_FILE_ADJ = { in: fin, out: fout };
+    return TRACE_FILE_ADJ;
+  }
+  function traceResolve(scope, raw) {
+    var q = String(raw || "").trim();
+    if (!q) return null;
+    if (scope === "file") {
+      if (FILES[q]) return q;
+      var hits = D.files.filter(function (f) { return base(f.path) === q || f.path.slice(-(q.length + 1)) === "/" + q; });
+      return hits.length === 1 ? hits[0].path : null;
+    }
+    var mId = /^#?s\/(\d+)$/.exec(q);
+    if (mId && D.symbols[mId[1]]) return mId[1];
+    if (/^\d+$/.test(q) && D.symbols[q]) return q;
+    var ids = Object.keys(D.symbols);
+    var exact = ids.filter(function (id) { return D.symbols[id].q === q; });
+    if (exact.length === 1) return exact[0];
+    if (q.indexOf("@") >= 0) {
+      var parts = q.split("@"), nm = parts[0], fp = parts.slice(1).join("@");
+      var atHits = ids.filter(function (id) {
+        var s = D.symbols[id], f = D.files[s.f];
+        return (s.q === nm || s.n === nm) && f && (f.path === fp || base(f.path) === fp);
+      });
+      if (atHits.length === 1) return atHits[0];
+    }
+    var byN = ids.filter(function (id) { return D.symbols[id].n === q; });
+    return byN.length === 1 ? byN[0] : null;
+  }
+  function traceNeighbors(scope, id, dir) {
+    if (scope === "file") {
+      var adj = traceFileAdj();
+      return (dir === "callers" ? adj.in[id] : adj.out[id]) || [];
+    }
+    var s = D.symbols[id];
+    if (!s) return [];
+    var arr = (dir === "callers" ? s.cr : s.ce) || [];
+    return arr.filter(function (x) { return D.symbols[x[0]]; }).map(function (x) { return { id: String(x[0]), w: x[1] || 1 }; });
+  }
+  function traceLabel(scope, id) {
+    if (scope === "file") return id;
+    var s = D.symbols[id];
+    return s ? (s.q || s.n || ("#" + id)) : String(id);
+  }
+  function traceHref(scope, id) {
+    return scope === "file" ? ("#f/" + id) : ("#s/" + id);
+  }
+  function traceRunImpact(scope, rootId, dir, maxDepth) {
+    var maxNodes = 200;
+    function bfs(oneDir) {
+      var vis = Object.create(null);
+      vis[rootId] = true;
+      var q = [{ id: rootId, d: 0 }], out = [], trunc = false;
+      while (q.length) {
+        var cur = q.shift();
+        if (cur.d >= maxDepth) continue;
+        var nbs = traceNeighbors(scope, cur.id, oneDir);
+        for (var i = 0; i < nbs.length; i++) {
+          var nb = nbs[i];
+          if (vis[nb.id]) continue;
+          if (out.length >= maxNodes) { trunc = true; return { nodes: out, trunc: trunc }; }
+          vis[nb.id] = true;
+          out.push({ id: nb.id, d: cur.d + 1, dir: oneDir, via: cur.id, w: nb.w });
+          q.push({ id: nb.id, d: cur.d + 1 });
+        }
+      }
+      return { nodes: out, trunc: trunc };
+    }
+    if (dir === "both") {
+      var u = bfs("callers"), dn = bfs("callees");
+      return { nodes: u.nodes.concat(dn.nodes), trunc: u.trunc || dn.trunc };
+    }
+    return bfs(dir);
+  }
+  function traceRunPaths(scope, srcId, dstId, maxDepth) {
+    var maxPaths = 5, maxExp = 8000;
+    function search(a, b) {
+      if (a === b) return [[a]];
+      var found = [], bestLen = 0, q = [[a]], exp = 0;
+      while (q.length && found.length < maxPaths && exp < maxExp) {
+        var p = q.shift();
+        if (bestLen && p.length > bestLen + 1) break;
+        if (p.length - 1 >= maxDepth) continue;
+        exp++;
+        var last = p[p.length - 1], nbs = traceNeighbors(scope, last, "callees");
+        for (var i = 0; i < nbs.length; i++) {
+          var nid = nbs[i].id;
+          if (p.indexOf(nid) >= 0) continue;
+          var nxt = p.concat([nid]);
+          if (nid === b) {
+            if (!bestLen) bestLen = nxt.length;
+            found.push(nxt);
+            if (found.length >= maxPaths) break;
+          } else if (!bestLen || nxt.length <= bestLen) {
+            q.push(nxt);
+          }
+        }
+      }
+      return found;
+    }
+    var ps = search(srcId, dstId);
+    var rev = (!ps.length && srcId !== dstId) ? search(dstId, srcId).length > 0 : false;
+    return { paths: ps, reverseExists: rev };
+  }
+  function renderTrace(r) {
+    if (r && r.mode) {
+      TRACE_STATE.mode = r.mode;
+      TRACE_STATE.scope = r.scope || "file";
+      if (r.mode === "impact") {
+        TRACE_STATE.src = r.arg || "";
+      } else if (r.mode === "path" && r.arg) {
+        var sp = r.arg.split("|");
+        TRACE_STATE.src = sp[0] || "";
+        TRACE_STATE.dst = sp.slice(1).join("|") || "";
+      }
+    }
+    var st = TRACE_STATE;
+    var dlId = "tr-opts-" + st.scope;
+    var optsHtml = "";
+    if (st.scope === "file") {
+      optsHtml = D.files.slice(0, 600).map(function (f) { return '<option value="' + esc(f.path) + '"></option>'; }).join("");
+    } else {
+      optsHtml = Object.keys(D.symbols).slice(0, 800).map(function (id) {
+        var s = D.symbols[id];
+        return '<option value="' + esc(s.q) + '"></option>';
+      }).join("");
+    }
+    var h = '<div class="df-page"><div class="df-head"><h1>Trace Explorer</h1>' +
+      '<span class="df-revs">Offline call &amp; dependency graph</span></div>';
+    h += '<div class="df-tabs">' +
+      '<button type="button" class="df-tab' + (st.mode === "impact" ? " on" : "") + '" data-trmode="impact">Impact (Blast Radius)</button>' +
+      '<button type="button" class="df-tab' + (st.mode === "path" ? " on" : "") + '" data-trmode="path">Find Path (A &rarr; B)</button></div>';
+
+    h += '<form class="tr-ctrl" data-trform="1">' +
+      '<div class="tr-field sm"><label for="tr-scope">Kind</label><select id="tr-scope" name="scope">' +
+      '<option value="file"' + (st.scope === "file" ? " selected" : "") + '>Files</option>' +
+      '<option value="symbol"' + (st.scope === "symbol" ? " selected" : "") + '>Symbols</option></select></div>' +
+      '<div class="tr-field"><label for="tr-src">' + (st.mode === "impact" ? "Target" : "From (A)") + '</label>' +
+      '<input id="tr-src" name="src" list="' + dlId + '" value="' + esc(st.src) + '" placeholder="' + (st.scope === "file" ? "path/to/file.py" : "qualified_name or #s/id") + '"></div>';
+    if (st.mode === "path") {
+      h += '<div class="tr-field"><label for="tr-dst">To (B)</label>' +
+        '<input id="tr-dst" name="dst" list="' + dlId + '" value="' + esc(st.dst) + '" placeholder="' + (st.scope === "file" ? "path/to/target.py" : "qualified_name or #s/id") + '"></div>';
+    } else {
+      h += '<div class="tr-field sm"><label for="tr-dir">Direction</label><select id="tr-dir" name="dir">' +
+        '<option value="callers"' + (st.dir === "callers" ? " selected" : "") + '>Upstream (who uses)</option>' +
+        '<option value="callees"' + (st.dir === "callees" ? " selected" : "") + '>Downstream (uses)</option>' +
+        '<option value="both"' + (st.dir === "both" ? " selected" : "") + '>Both</option></select></div>';
+    }
+    h += '<div class="tr-field sm"><label for="tr-depth">Max depth</label><select id="tr-depth" name="depth">' +
+      [1, 2, 3, 4, 5, 6].map(function (d) { return '<option value="' + d + '"' + (+st.depth === d ? " selected" : "") + ">" + d + (d === 1 ? " hop" : " hops") + "</option>"; }).join("") +
+      '</select></div><button type="submit" class="tr-btn">Trace</button>' +
+      (st.mode === "path" ? '<button type="button" class="tr-btn sec" data-trswap="1" title="Swap A and B">Swap</button>' : "") +
+      '<datalist id="' + dlId + '">' + optsHtml + "</datalist></form>";
+
+    var srcId = traceResolve(st.scope, st.src);
+    if (st.mode === "impact") {
+      if (!st.src) {
+        h += '<p class="muted">Pick any file or symbol above (or click <b>Trace blast radius</b> in a file/symbol sidebar) to inspect multi-hop callers and dependencies.</p>';
+      } else if (!srcId) {
+        h += '<div class="df-warn">Target <code>' + esc(st.src) + "</code> was not found uniquely in " + esc(st.scope) + "s. Pick an entry from the list.</div>";
+      } else {
+        var res = traceRunImpact(st.scope, srcId, st.dir, Math.max(1, Math.min(6, +st.depth || 3)));
+        var byD = Object.create(null), cSet = Object.create(null), lSet = Object.create(null);
+        res.nodes.forEach(function (n) {
+          byD[n.d] = byD[n.d] || [];
+          byD[n.d].push(n);
+          var p = st.scope === "file" ? n.id : (D.symbols[n.id] && D.files[D.symbols[n.id].f] ? D.files[D.symbols[n.id].f].path : "");
+          var fo = p && FILES[p];
+          if (fo && fo.concept) cSet[fo.concept] = true;
+          if (fo && fo.layer) lSet[fo.layer] = true;
+        });
+        var directN = (byD[1] || []).length;
+        h += '<div class="df-cards">' +
+          '<div class="df-card"><div class="df-clbl">Target</div><div class="df-cval"><a href="' + esc(traceHref(st.scope, srcId)) + '">' + esc(base(traceLabel(st.scope, srcId))) + '</a></div><div class="df-csub">' + esc(st.scope) + "</div></div>" +
+          '<div class="df-card"><div class="df-clbl">Total reached</div><div class="df-cval">' + res.nodes.length + (res.trunc ? "+" : "") + '</div><div class="df-csub">' + directN + " direct &middot; " + (res.nodes.length - directN) + " transitive</div></div>" +
+          '<div class="df-card"><div class="df-clbl">Concepts affected</div><div class="df-cval">' + Object.keys(cSet).length + '</div><div class="df-csub">across ' + Object.keys(lSet).length + " layers</div></div></div>";
+        if (!res.nodes.length) {
+          h += '<p class="muted">No connected ' + esc(st.scope) + "s found in this direction.</p>";
+        } else {
+          Object.keys(byD).sort(function (a, b) { return +a - +b; }).forEach(function (dk) {
+            var arr = byD[dk];
+            h += '<div class="df-sec"><h2>Depth ' + dk + " (" + arr.length + ')</h2><div class="df-list">' +
+              arr.map(function (n) {
+                var arrow = n.dir === "callers" ? "&larr;" : "&rarr;";
+                var lbl = traceLabel(st.scope, n.id);
+                var viaLbl = traceLabel(st.scope, n.via);
+                var loc = "";
+                if (st.scope === "symbol" && D.symbols[n.id]) {
+                  var sy = D.symbols[n.id], sf = D.files[sy.f];
+                  loc = sf ? (' <span class="muted small">' + esc(sf.path) + ":" + sy.l + "</span>") : "";
+                }
+                return '<div class="df-row"><div class="df-rhead"><span class="tr-hop">' + arrow + " hop " + n.d + "</span>" +
+                  '<a class="df-path" href="' + esc(traceHref(st.scope, n.id)) + '">' + esc(lbl) + "</a>" + loc +
+                  '<span class="muted small" style="margin-left:auto">via <a href="' + esc(traceHref(st.scope, n.via)) + '">' + esc(base(viaLbl)) + "</a></span></div></div>";
+              }).join("") + "</div></div>";
+          });
+        }
+      }
+    } else {
+      var dstId = traceResolve(st.scope, st.dst);
+      if (!st.src || !st.dst) {
+        h += '<p class="muted">Pick both <b>From (A)</b> and <b>To (B)</b> to find the shortest directed dependency or call paths.</p>';
+      } else if (!srcId || !dstId) {
+        h += '<div class="df-warn">Could not uniquely resolve ' + (!srcId ? "<code>" + esc(st.src) + "</code>" : "<code>" + esc(st.dst) + "</code>") + ". Pick an entry from the autocomplete list.</div>";
+      } else {
+        var pres = traceRunPaths(st.scope, srcId, dstId, Math.max(1, Math.min(8, +st.depth || 5)));
+        if (!pres.paths.length) {
+          h += '<p class="muted">No directed path from <code>' + esc(traceLabel(st.scope, srcId)) + "</code> to <code>" + esc(traceLabel(st.scope, dstId)) + "</code> within " + esc(st.depth) + " hops.</p>";
+          if (pres.reverseExists) {
+            h += '<div class="df-warn">A reverse path exists from <b>B &rarr; A</b>. Click <b>Swap</b> to inspect it.</div>';
+          }
+        } else {
+          h += '<div class="df-sec"><h2>Shortest paths (' + pres.paths.length + ')</h2><div class="df-list">' +
+            pres.paths.map(function (p, idx) {
+              return '<div class="tr-chain"><span class="tr-hop">#' + (idx + 1) + " &middot; " + (p.length - 1) + (p.length === 2 ? " hop" : " hops") + "</span>" +
+                p.map(function (nid) {
+                  return '<a class="tr-step" href="' + esc(traceHref(st.scope, nid)) + '">' + esc(traceLabel(st.scope, nid)) + "</a>";
+                }).join('<span class="tr-arrow">&rarr;</span>') + "</div>";
+            }).join("") + "</div></div>";
+        }
+      }
+    }
+    $("view").innerHTML = h + "</div>";
+    setPanel("#trace", "<h2>Trace Explorer</h2><p>Explore multi-hop blast radius (who depends on a file or symbol) and shortest directed call/dependency paths, 100% offline.</p>" +
+      '<p class="small">CLI equivalent: <code>lantern trace &lt;target&gt;</code> for blast radius, or <code>lantern trace &lt;A&gt; &lt;B&gt;</code> for shortest paths.</p>');
   }
   function diffInit() {
     DIFF_FILE_STATUS = Object.create(null);
@@ -6963,6 +7221,7 @@
     else if (r.t === "doc") renderDoc(r.path);
     else if (r.t === "reviews") renderReviews();
     else if (r.t === "diff") renderDiff();
+    else if (r.t === "trace") renderTrace(r);
     else if (r.t === "file" || r.t === "code" || r.t === "raw") {
       renderCode(FILES[r.path], r.t === "code" ? r.line : 0, null, r.t === "raw");
       setPanel("#f/" + r.path, filePanel(FILES[r.path]));
@@ -7347,6 +7606,24 @@
         renderDiff();
         return;
       }
+      var trm = t.closest("[data-trmode]");
+      if (trm) {
+        e.preventDefault();
+        TRACE_STATE.mode = trm.getAttribute("data-trmode") || "impact";
+        if (TRACE_STATE.mode === "path" && TRACE_STATE.depth < 5) TRACE_STATE.depth = 5;
+        if (parse(location.hash).t !== "trace") { go("#trace"); return; }
+        buildOutline();
+        render();
+        return;
+      }
+      if (t.closest("[data-trswap]")) {
+        e.preventDefault();
+        var tmpSrc = TRACE_STATE.src;
+        TRACE_STATE.src = TRACE_STATE.dst;
+        TRACE_STATE.dst = tmpSrc;
+        renderTrace();
+        return;
+      }
       if (!t.closest("#xmenu")) xpToggle(false);
       if (t.closest("#vopt-btn")) { e.preventDefault(); voptToggle(); return; }
       if (!t.closest("#vopt")) voptToggle(false);
@@ -7560,6 +7837,28 @@
       }
     });
     document.addEventListener("submit", function (e) {
+      var trf = e.target && e.target.closest ? e.target.closest("form[data-trform]") : null;
+      if (trf) {
+        e.preventDefault();
+        TRACE_STATE.scope = (trf.querySelector('select[name="scope"]') || {}).value || "file";
+        TRACE_STATE.src = ((trf.querySelector('input[name="src"]') || {}).value || "").trim();
+        var dstEl = trf.querySelector('input[name="dst"]');
+        if (dstEl) TRACE_STATE.dst = (dstEl.value || "").trim();
+        var dirEl = trf.querySelector('select[name="dir"]');
+        if (dirEl) TRACE_STATE.dir = dirEl.value || "callers";
+        var depEl = trf.querySelector('select[name="depth"]');
+        if (depEl) TRACE_STATE.depth = parseInt(depEl.value, 10) || 3;
+        var sc = TRACE_STATE.scope === "symbol" ? "s" : "f";
+        if (TRACE_STATE.mode === "impact" && TRACE_STATE.src) {
+          var sid = traceResolve(TRACE_STATE.scope, TRACE_STATE.src);
+          if (sid) { go("#trace/impact/" + sc + "/" + sid); return; }
+        } else if (TRACE_STATE.mode === "path" && TRACE_STATE.src && TRACE_STATE.dst) {
+          var sa = traceResolve(TRACE_STATE.scope, TRACE_STATE.src), sb = traceResolve(TRACE_STATE.scope, TRACE_STATE.dst);
+          if (sa && sb) { go("#trace/path/" + sc + "/" + sa + "|" + sb); return; }
+        }
+        renderTrace();
+        return;
+      }
       var f = e.target && e.target.closest ? e.target.closest("form[data-rvform]") : null;
       if (!f) return;
       e.preventDefault();
@@ -7570,6 +7869,14 @@
       revUpsert(rt, { body: bodyVal.trim(), tags: tags });
       REV.editingTarget = null;
       revRefreshAll();
+    });
+    document.addEventListener("change", function (e) {
+      if (e.target && e.target.id === "tr-scope") {
+        TRACE_STATE.scope = e.target.value || "file";
+        TRACE_STATE.src = "";
+        TRACE_STATE.dst = "";
+        renderTrace();
+      }
     });
     render();
     logEv("session", D.project.title, { commit: (D.project.commit || "").slice(0, 12) });

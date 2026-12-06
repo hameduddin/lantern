@@ -233,6 +233,10 @@ Compare two commits or databases (files, symbols, file dependencies, layer break
 and affected knowledge/review notes). Pass --markdown for PR summaries,
 --fail-on-layer-break for CI gating (exit code 2), or --build to embed into #diff.
 .TP
+.B lantern trace <target> [dst]
+Compute multi-hop upstream blast radius (impact) or shortest dependency/call paths
+between two files or symbols directly from the SQLite index.
+.TP
 .B lantern reviews export|import --db <db> --file <json>
 Export or merge reader review notes and flags.
 .TP

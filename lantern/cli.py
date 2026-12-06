@@ -30,6 +30,7 @@ Everyday commands:
 
 Feature commands:
   diff [A] [B]      Compare two commits or DBs (files, symbols, edges, layer breaks)
+  trace <A> [B]     Multi-hop blast radius (impact) or shortest call/dependency path
   reviews           Export or import reader review notes and flags
   extract           Extract embedded or sidecar archives from a built page
 
@@ -243,6 +244,21 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     p.add_argument("--force", action="store_true", help="with --build, embed even if target commit differs from lantern.sqlite")
     p.add_argument("--open", dest="open_browser", action="store_true", help="with --build, open the viewer directly at #diff")
     p.add_argument("--dot", help="Graphviz dot binary (used with --build)")
+
+    p = add_cmd("trace", "Compute multi-hop blast radius (impact) or shortest dependency/call paths.")
+    p.add_argument("target", help="file path, symbol name, #f/<path>, or #s/<id>")
+    p.add_argument("dst", nargs="?", default=None, help="optional destination target to find shortest paths from target -> dst")
+    p.add_argument("--repo", default=".", help="repository path (default: .)")
+    p.add_argument("--work", help="custom workspace directory (default: <repo>/.lantern)")
+    p.add_argument("--db", help="SQLite DB (default: .lantern/lantern.sqlite or .lantern/index.sqlite)")
+    p.add_argument("--kind", choices=["auto", "file", "symbol"], default="auto", help="target kind (default: auto)")
+    p.add_argument("--direction", choices=["callers", "callees", "both"], default="callers",
+                   help="impact traversal direction: callers (upstream blast radius), callees (downstream), or both")
+    p.add_argument("--downstream", action="store_true", help="shortcut for --direction callees")
+    p.add_argument("--depth", type=int, default=None, help="max hop depth (default: 3 for impact, 6 for paths)")
+    p.add_argument("--max-nodes", type=int, default=200, help="cap reached nodes in impact mode (default: 200)")
+    p.add_argument("--max-paths", type=int, default=5, help="max shortest paths to return (default: 5)")
+    p.add_argument("--json", action="store_true", help="print result as JSON")
 
     p = add_cmd("reviews", "Export or import reader review notes and flags on a knowledge database.")
     p.add_argument("action", choices=["export", "import"], help="export to JSON or import/merge from JSON or another DB")
@@ -802,6 +818,43 @@ def main(argv=None):
                     flush=True,
                 )
                 return 2
+        return 0
+
+    if a.cmd == "trace":
+        from lantern.trace import (
+            TraceError,
+            TraceGraph,
+            format_impact_text,
+            format_paths_text,
+        )
+        from lantern.workspace import resolve_workspace
+
+        ws = resolve_workspace(a.repo, work=a.work)
+        db_path = a.db or (ws.kdb_path if os.path.isfile(ws.kdb_path) else ws.index_db)
+        try:
+            g = TraceGraph(db_path)
+            if a.dst:
+                res = g.paths(
+                    a.target,
+                    a.dst,
+                    kind=a.kind,
+                    max_depth=a.depth if a.depth is not None else 6,
+                    max_paths=a.max_paths,
+                )
+                rendered = json.dumps(res, indent=2, ensure_ascii=False) if a.json else format_paths_text(res)
+            else:
+                direction = "callees" if a.downstream else a.direction
+                res = g.impact(
+                    a.target,
+                    kind=a.kind,
+                    direction=direction,
+                    max_depth=a.depth if a.depth is not None else 3,
+                    max_nodes=a.max_nodes,
+                )
+                rendered = json.dumps(res, indent=2, ensure_ascii=False) if a.json else format_impact_text(res)
+        except TraceError as e:
+            sys.exit(f"lantern trace: {e}")
+        print(rendered)
         return 0
 
     if a.cmd == "reviews":
