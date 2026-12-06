@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 
 from lantern.globs import match_any
+from lantern.kinds import FUNCTION_KINDS, TYPE_KINDS  # noqa: F401
 
 # [prepare] in lantern.toml. Every key is optional; these defaults suit any project (README).
 DEFAULTS = {
@@ -25,16 +26,16 @@ DEFAULTS = {
     # code names in documents: LaTeX macros whose arguments are code (with [math] code_macro), and
     # prefixes of names that belong to other libraries (reported as external, not as drift)
     "code_macros": ["texttt", "lstinline"],
-    "external_prefixes": ["std::"],
+    "external_prefixes": ["std::", "core::", "alloc::"],
     # history: a commit is a mass commit when it touches more than mass_commit_files files or more than
     # mass_commit_fraction of the tracked files (section 2), but never at MASS_COMMIT_FLOOR files or fewer
     "mass_commit_files": 50,
     "mass_commit_fraction": 0.2,
     # tests & auxiliary non-production paths (docs scripts, benchmarks, examples, verification, tooling)
-    "tests": ["test/**", "tests/**", "testing/**", "**/testing/**", "*_test.*", "*_tests.*", "test_*.*", "*_unittest.*",
+    "tests": ["test/**", "tests/**", "**/tests/**", "testing/**", "**/testing/**", "*_test.*", "*_tests.*", "test_*.*", "*_unittest.*",
               "*testutil*", "*test_util*", "*testhelper*", "*test_helper*"],  # helpers of the tests count as tests
-    "auxiliary": ["docs/**", "doc/**", "examples/**", "example/**", "benchmarks/**", "bench/**",
-                  "verification/**", "scripts/**", "tools/**"],
+    "auxiliary": ["docs/**", "doc/**", "examples/**", "**/examples/**", "example/**", "benchmarks/**", "bench/**",
+                  "benches/**", "**/benches/**", "verification/**", "scripts/**", "tools/**"],
     "test_macros": ["TEST_CASE", "TEST_CASE_METHOD", "TEMPLATE_TEST_CASE", "SCENARIO", "TEST", "TEST_F",
                     "TEST_P", "TYPED_TEST", "TYPED_TEST_P", "BOOST_AUTO_TEST_CASE", "BOOST_FIXTURE_TEST_CASE"],
     # skeleton
@@ -156,7 +157,8 @@ def tracked_files(repo, cfg):
     if out is None:
         paths = []
         for d, dirs, names in os.walk(repo):
-            dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+            dirs[:] = sorted(x for x in dirs if not x.startswith(".")
+                             and not os.path.isfile(os.path.join(d, x, "CACHEDIR.TAG")))
             for n in names:
                 paths.append(os.path.relpath(os.path.join(d, n), repo).replace(os.sep, "/"))
     else:
@@ -297,6 +299,14 @@ class IndexView:
                 r["sf"] = self.symbols[r["src"]]["file_id"]
                 r["df"] = self.symbols[r["dst"]]["file_id"]
         self.indexer = self.commit["indexer"]
+        self._facts = [dict(r) for r in self.db.execute(
+            "SELECT id, symbol_id, file_id, line, kind, value, source FROM facts "
+            "WHERE commit_id=? ORDER BY kind, file_id, symbol_id, line, value, source", (cid,))]
+
+    def facts(self, kind=None):
+        if kind is None:
+            return list(self._facts)
+        return [r for r in self._facts if r["kind"] == kind]
 
     def path(self, file_id):
         f = self.files.get(file_id)
@@ -328,11 +338,17 @@ class IndexView:
                        self.path(r["df"]) or "", self.path(r["site_file"]) or "", r["site_line"] or 0) for r in self.rels)
         for r in rows:
             h.update(("\0".join(map(str, r)) + "\n").encode())
+        frows = sorted((
+            ft["kind"],
+            self.symbols[ft["symbol_id"]]["key"] if ft["symbol_id"] in self.symbols else "",
+            self.path(ft["file_id"]) or "",
+            ft["line"] or 0,
+            ft["value"] or "",
+            ft["source"] or "",
+        ) for ft in self._facts)
+        for r in frows:
+            h.update(("F\0" + "\0".join(map(str, r)) + "\n").encode())
         return h.hexdigest()
-
-
-FUNCTION_KINDS = ("function", "method", "constructor", "destructor", "conversion", "function_template")
-TYPE_KINDS = ("class", "struct", "union", "enum", "typedef", "type_alias", "class_template")
 
 
 def is_function(sym):

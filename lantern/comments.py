@@ -138,6 +138,66 @@ def _walk(rest, opener, close, depth, nest):
     return depth, rest
 
 
+_RS_RAW_STR = re.compile(r'(?:[bc])?r(#*)"')
+_RS_CHAR = re.compile(r"b?'(?:\\(?:u\{[0-9A-Fa-f_]+\}|x[0-9A-Fa-f]{2}|.)|[^'\\])'")
+
+
+def _scan_code_tail(text, str_state):
+    """Advance multi-line string and block-comment state across a nesting-c-like code fragment.
+    Returns (str_state, block_depth) left open at end of text."""
+    i, n = 0, len(text)
+    depth = 0
+    while i < n:
+        if str_state is not None:
+            delim, is_raw = str_state
+            if is_raw:
+                j = text.find(delim, i)
+                if j < 0:
+                    return str_state, 0
+                i = j + len(delim)
+                str_state = None
+            else:
+                ch = text[i]
+                if ch == "\\":
+                    i += 2
+                elif ch == '"':
+                    i += 1
+                    str_state = None
+                else:
+                    i += 1
+            continue
+        if depth > 0:
+            depth, rest = _walk(text[i:], "/*", "*/", depth, True)
+            if depth > 0:
+                return None, depth
+            i = n - len(rest)
+            continue
+        ch = text[i]
+        if ch == "/" and text[i:i + 2] == "//":
+            break
+        if ch == "/" and text[i:i + 2] == "/*":
+            depth = 1
+            i += 2
+            continue
+        if ch == '"':
+            str_state = ('"', False)
+            i += 1
+            continue
+        if ch in ("r", "b", "c") and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            m = _RS_RAW_STR.match(text, i)
+            if m:
+                str_state = ('"' + m.group(1), True)
+                i = m.end()
+                continue
+        if ch == "'" or (ch == "b" and text[i:i + 2] == "b'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))):
+            m = _RS_CHAR.match(text, i)
+            if m:
+                i = m.end()
+                continue
+        i += 1
+    return str_state, depth
+
+
 def scan(lines, path, language=None):
     """Per line: 'blank', 'comment' (only a comment, block comments included) or 'code'."""
     if lines and (language or lines[0].startswith("#!")) and path not in _SEEN:
@@ -145,9 +205,16 @@ def scan(lines, path, language=None):
     sp = spec(path)
     blocks = sorted(_blocks(sp), key=lambda x: -len(x[0]))  # --[[ before --, /** before /*
     nest = sp.get("nest")
-    out, close, depth, opener = [], None, 0, None
+    track_str = bool(nest and "//" in sp.get("line", []) and ["/*", "*/"] in sp.get("block", []))
+    out, close, depth, opener, str_state = [], None, 0, None, None
     for ln in lines:
         s = ln.strip()
+        if str_state is not None:
+            out.append("code")
+            str_state, bd = _scan_code_tail(ln, str_state)
+            if bd > 0:
+                close, depth, opener = "*/", bd, "/*"
+            continue
         if close is not None:
             out.append("comment")
             depth, rest = _walk(s, opener, close, depth, nest)
@@ -156,6 +223,10 @@ def scan(lines, path, language=None):
                 rest = rest.strip()
                 if rest and not _line_start(rest, rest, sp):
                     out[-1] = "code"
+                    if track_str:
+                        str_state, bd = _scan_code_tail(rest, None)
+                        if bd > 0:
+                            close, depth, opener = "*/", bd, "/*"
             continue
         if not s:
             out.append("blank")
@@ -171,11 +242,19 @@ def scan(lines, path, language=None):
                 if d == 0:
                     rest = rest.strip()
                     kind = "comment" if not rest or _line_start(rest, rest, sp) else "code"
+                    if kind == "code" and track_str:
+                        str_state, bd = _scan_code_tail(rest, None)
+                        if bd > 0:
+                            close, depth, opener = "*/", bd, "/*"
                 else:
                     kind, close, depth, opener = "comment", b, d, a
                 break
         if kind is None:
             kind = "comment" if _line_start(s, ln, sp) else "code"
+            if kind == "code" and track_str:
+                str_state, bd = _scan_code_tail(ln, None)
+                if bd > 0:
+                    close, depth, opener = "*/", bd, "/*"
         out.append(kind)
     return out
 
@@ -350,7 +429,7 @@ def declaration_start(lines, line, path, most=4):
     while first > 1 and line - first < most:
         prev = lines[first - 2]
         t = prev.strip()
-        if not t or t.startswith("#") or t.endswith((";", "{", "}", ":", ",")) or scan([prev], path)[0] != "code":
+        if not t or (t.startswith("#") and not t.startswith("#[")) or t.endswith((";", "{", "}", ":", ",")) or scan([prev], path)[0] != "code":
             break
         first -= 1
     return first

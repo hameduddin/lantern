@@ -2506,15 +2506,41 @@ class Builder:
         self.ldeps = {k: v for k, v in deps.items() if k[0] != k[1] and k[0] in C.file_layer and k[1] in C.file_layer}
         self.ext_use = defaultdict(dict)  # path -> {ext layer id: [library names]}
         ext_layers = [lid for lid in C.layer_order if C.layers[lid]["external"]]
+        fact_uses = defaultdict(set)
+        if ext_layers:
+            db = self.st.db()
+            have = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            ftable = "plugin_facts" if "plugin_facts" in have else ("facts" if "facts" in have else None)
+            if ftable:
+                try:
+                    for p, val in db.execute(
+                        f"SELECT f.path, pf.value FROM {ftable} pf JOIN files f ON f.id = pf.file_id "
+                        "WHERE pf.commit_id=? AND pf.kind='external_use'",
+                        (self.st.cid,),
+                    ):
+                        if p and val:
+                            fact_uses[p].add(val)
+                except sqlite3.OperationalError:
+                    pass
         texts = {f["path"]: f["text"] for f in self.files}
         texts.update({p: t for p, t in self.extra.items() if t})
-        for p, text in texts.items():
+
+        def _fact_matches(val, prefixes):
+            for x in prefixes:
+                base = x.rstrip("/")
+                if base and (val == base or val.startswith((base + "::", base + "/"))):
+                    return True
+            return False
+
+        for p in sorted(set(texts) | set(fact_uses)):
             if p not in C.file_layer:
                 continue
-            incs = INCLUDE.findall(text or "")
+            incs = INCLUDE.findall(texts.get(p) or "")
+            fvals = fact_uses.get(p, ())
             for lid in ext_layers:
                 libs = [name for name, pre in C.layers[lid]["external"].items()
-                        if any(i.startswith(x) for i in incs for x in pre)]
+                        if any(i.startswith(x) for i in incs for x in pre)
+                        or any(_fact_matches(v, pre) for v in fvals)]
                 if libs:
                     self.ext_use[p][lid] = libs
         self.breaks = []

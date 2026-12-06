@@ -297,6 +297,7 @@
   function modeFor(lang) {
     if (lang === "cpp" || lang === "c") return "text/x-c++src";
     if (lang === "python") return "python";
+    if (lang === "rust") return "rust";
     return "text/plain";
   }
 

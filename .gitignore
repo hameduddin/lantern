@@ -4,4 +4,5 @@ __pycache__/
 *.sqlite-journal
 .DS_Store
 .lantern-cache/
+.venv/
 /*.html

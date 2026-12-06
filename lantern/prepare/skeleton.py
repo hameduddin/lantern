@@ -97,19 +97,43 @@ class Graph:
 
 
 def entry_points(ix, g, s):
-    """C and C++ functions named main, extra entry points from [prepare] entry_points, Python files with a main
-    block."""
+    """C and C++ functions named main, extra entry points from [prepare] entry_points, backend entry_point
+    facts, and Python files with a main block."""
     out = []
+    seen_sids = set()
+    test_scope_sids = {ft["symbol_id"] for ft in ix.facts("test_scope") if ft["symbol_id"] is not None}
     extra = set(s["entry_points"])
     for sid, sym in sorted(ix.symbols.items(), key=lambda kv: (ix.sym_path(kv[0]), kv[1]["start_line"] or 0)):
+        if sid in test_scope_sids:
+            continue
         if not is_function(sym) or not sym["is_defined"]:
             continue
         c_main = sym["name"] == "main" and "::" not in sym["qualified_name"] \
             and ix.files[sym["file_id"]]["language"] in ("c", "cpp")
         if c_main or sym["qualified_name"] in extra:
+            seen_sids.add(sid)
             out.append({"kind": "main" if sym["name"] == "main" else "configured", "symbol": sid,
                         "name": sym["qualified_name"], "path": ix.sym_path(sid), "line": sym["start_line"],
                         "test": g.cls[sym["file_id"]] == "test"})
+    fact_eps = []
+    for ft in ix.facts("entry_point"):
+        sid = ft["symbol_id"]
+        if sid is None or sid not in ix.symbols or sid in test_scope_sids or sid in seen_sids:
+            continue
+        sym = ix.symbols[sid]
+        try:
+            payload = json.loads(ft["value"]) if ft["value"] else {}
+        except ValueError:
+            payload = {}
+        seen_sids.add(sid)
+        row = {"kind": payload.get("kind") or "entry_point", "symbol": sid,
+               "name": sym["qualified_name"], "path": ix.sym_path(sid),
+               "line": ft["line"] or sym["start_line"], "test": g.cls[sym["file_id"]] == "test"}
+        if payload.get("reason"):
+            row["reason"] = payload["reason"]
+        fact_eps.append(row)
+    fact_eps.sort(key=lambda e: (e["path"], e["line"] or 0, e["name"]))
+    out.extend(fact_eps)
     for fid, f in sorted(ix.files.items(), key=lambda kv: kv[1]["path"]):
         if f["language"] != "python":
             continue
@@ -330,10 +354,18 @@ def build(out_dir, ix, g, s, build_info, log):
             cands.append({"kind": "function used as a value", "from": ix.symbols[r["src"]]["qualified_name"],
                           "to": ix.symbols[r["dst"]]["qualified_name"], "path": ix.path(r["site_file"]),
                           "line": r["site_line"]})
+    rust_callable = re.compile(r"\b(?:impl|dyn)\s+Fn(?:Mut|Once)?\b|\bfn\s*\(")
+    test_scope_sids = {ft["symbol_id"] for ft in ix.facts("test_scope") if ft["symbol_id"] is not None}
     for sym in ix.symbols.values():
         sig = sym["signature"] or ""
-        if sym["kind"] in ("field", "variable") and ("std::function" in sig or "(*" in sig):
+        lang = ix.files[sym["file_id"]]["language"]
+        if sym["kind"] in ("field", "variable") and (
+            "std::function" in sig or "(*" in sig or (lang == "rust" and rust_callable.search(sig))
+        ):
             cands.append({"kind": "callable stored", "from": sym["qualified_name"], "to": None,
+                          "path": ix.sym_path(sym["id"]), "line": sym["start_line"], "type": sig[:160]})
+        elif lang == "rust" and is_function(sym) and sym["id"] not in test_scope_sids and rust_callable.search(sig):
+            cands.append({"kind": "callable parameter", "from": sym["qualified_name"], "to": None,
                           "path": ix.sym_path(sym["id"]), "line": sym["start_line"], "type": sig[:160]})
     if reg:
         for f in files:

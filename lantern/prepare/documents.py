@@ -198,6 +198,8 @@ False None True as assert async await def del elif except finally from global im
 raise with yield self cls str dict list tuple set print len range
 """.split())
 
+RUST_PRELUDE = frozenset({"Result", "String", "Vec", "Option", "Box", "Arc", "Some", "None", "Ok", "Err"})
+
 NAME = r"[A-Za-z_~][A-Za-z0-9_]*(?:(?:::|\.|->)~?[A-Za-z_][A-Za-z0-9_]*)*"
 NAME_RE = re.compile(NAME)
 CALL_RE = re.compile(r"^(" + NAME + r")\s*(?:\(.*\))?\s*;?$")
@@ -249,6 +251,7 @@ class Resolver:
         self.scopes = {part for q in self.qnames for part in q.split("::") if part}
         self.external = list(s.get("external_prefixes", []))
         self.labels = set()  # labels of the LaTeX notes and label tables: a name that is a label is not code
+        self.has_rust = bool(ix and any(f.get("language") == "rust" for f in ix.files.values()))
 
     def path(self, text, doc_dir):
         """(target, how, candidates): how is file, folder, suffix, name, ambiguous or None."""
@@ -397,6 +400,8 @@ def mentions(path, kind, text, secs, res, code_macros):
         for t in names:
             t = t.strip(".")
             if not t or t in KEYWORDS or len(t) < 2 or res.ext_re.search(t):
+                continue
+            if res.has_rust and t in RUST_PRELUDE and t not in res.by_name:
                 continue
             key = ("name", t)
             if key in seen:

@@ -15,14 +15,13 @@ from lantern import knowledge as K
 from lantern import reanchor as reanchor_mod
 from lantern.config import resolve_config
 from lantern.generate.precompute import clean_prose, concept_dossier, load_pkg, scc_layers, substantive_doc
+from lantern.kinds import PUBLIC_KINDS
 from lantern.prepare.util import IndexView, folder_of
 from lantern.readability import folder_dirs
 
 MODEL = "lantern-baseline"
 PROMPT = "baseline-level-0"
 VERSION = "1"
-PUBLIC_KINDS = {"function", "method", "constructor", "destructor", "function_template",
-                "class", "struct", "union", "enum", "class_template", "variable"}
 
 
 def _slug(text):

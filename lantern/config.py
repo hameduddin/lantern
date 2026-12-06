@@ -18,6 +18,7 @@ LANGUAGE_EXTENSIONS = {
     "python": [".py"],
     "typescript": [".ts", ".tsx", ".mts", ".cts"],
     "javascript": [".js", ".jsx", ".mjs", ".cjs"],
+    "rust": [".rs"],
 }
 CXX = ("cpp", "c")
 TS_JS = ("typescript", "javascript")
@@ -86,6 +87,8 @@ class Config:
     def wanted(self, rel):
         if self.excluded(rel):
             return False
+        if "rust" in self.languages and (rel == "Cargo.toml" or rel.endswith("/Cargo.toml")):
+            return True
         if os.path.splitext(rel)[1].lower() in self.extensions():
             limit = self.language_paths.get(self.language_of(rel))
             if limit is None or match_any(rel, limit):

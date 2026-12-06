@@ -412,15 +412,18 @@ def repo_sources(repo, cfg):
 def index_case_rows(ix, cfg):
     """The test cases of an index (lantern.prepare.util.IndexView) with their lines, read the way lantern
     prepare writes tests/cases.jsonl: [{name, path, line, end_line, ...}]."""
-    from lantern.prepare.testcases import cases_cpp, cases_python
+    from lantern.prepare.testcases import cases_of
     from lantern.prepare.util import is_test_path, settings
 
     s = settings(cfg)
+    fact_fids = {ft["file_id"] for ft in ix.facts("test_case") if ft["file_id"] is not None}
     out = []
     for f in ix.files.values():
-        if not is_test_path(f["path"], s):
+        if not is_test_path(f["path"], s) and f["id"] not in fact_fids:
             continue
-        out += cases_python(ix, f) if f["language"] == "python" else cases_cpp(f, s["test_macros"])
+        for c in cases_of(ix, f, s):
+            c.pop("_callee_keys", None)
+            out.append(c)
     return sorted(out, key=lambda c: (c["name"], c["path"], c["line"]))
 
 

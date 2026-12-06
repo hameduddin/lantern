@@ -1,5 +1,6 @@
 """tests/: test cases with names and tags, what each calls, the files each reaches, reference files used."""
 
+import json
 import os
 import re
 
@@ -94,6 +95,49 @@ def cases_python(ix, f):
     return sorted(out, key=lambda c: c["line"])
 
 
+def cases_facts(ix, f):
+    """Test cases emitted directly as backend facts (kind='test_case') for file f."""
+    out = []
+    for ft in ix.facts("test_case"):
+        if ft["file_id"] != f["id"]:
+            continue
+        try:
+            payload = json.loads(ft["value"]) if ft["value"] else {}
+        except ValueError:
+            payload = {}
+        name = payload.get("name")
+        if not name:
+            continue
+        line = ft["line"] or payload.get("line") or 1
+        end_line = payload.get("end_line") or line
+        row = {
+            "path": f["path"],
+            "line": line,
+            "end_line": end_line,
+            "macro": payload.get("macro") or "test",
+            "name": name,
+            "tags": list(payload.get("tags") or []),
+        }
+        if ft["symbol_id"] is not None:
+            row["symbol"] = ft["symbol_id"]
+        if payload.get("callees"):
+            row["_callee_keys"] = list(payload["callees"])
+        out.append(row)
+    return sorted(out, key=lambda c: (c["line"], c["name"]))
+
+
+def cases_of(ix, f, s):
+    """Single dispatch for test cases in file f: backend test_case facts first, else Python or C/C++ scanners."""
+    fact_cases = cases_facts(ix, f)
+    if fact_cases:
+        return fact_cases
+    if f["language"] == "python":
+        return cases_python(ix, f)
+    if f["language"] in ("c", "cpp"):
+        return cases_cpp(f, s["test_macros"])
+    return []
+
+
 def generated_symbols(files, symbols, s):
     """Symbols a C or C++ test macro generates ({symbol id: case}): in a test file, those that start or are named
     on a case's macro line, and their members (gtest's *_Test classes, TestBody, test_info_; Catch2's internal
@@ -104,7 +148,7 @@ def generated_symbols(files, symbols, s):
     for sym in symbols:
         by_file.setdefault(sym["file_id"], []).append(sym)
     for f in files:
-        if f["language"] == "python" or not is_test_path(f["path"], s) or f["id"] not in by_file:
+        if f["language"] not in ("c", "cpp") or not is_test_path(f["path"], s) or f["id"] not in by_file:
             continue
         lines = {c["line"]: c for c in cases_cpp(f, s["test_macros"])}
         if not lines:
@@ -136,6 +180,12 @@ STRING_RE = re.compile(r'"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\'')
 def build(out_dir, ix, g, s, res, build_info, log):
     d = os.path.join(out_dir, "tests")
     test_files = sorted((f for fid, f in ix.files.items() if g.cls[fid] == "test"), key=lambda f: f["path"])
+    fact_fids = {ft["file_id"] for ft in ix.facts("test_case") if ft["file_id"] is not None}
+    scan_files = sorted(
+        (f for fid, f in ix.files.items() if g.cls[fid] == "test" or fid in fact_fids),
+        key=lambda f: f["path"],
+    )
+    key_to_id = {sym["key"]: sid for sid, sym in ix.symbols.items()}
     sites = {}  # (site file id, line) -> callees
     for r in ix.rels:
         if r["kind"] == "calls" and r["site_file"] is not None:
@@ -145,13 +195,17 @@ def build(out_dir, ix, g, s, res, build_info, log):
     for sid, name in gen.items():
         gen_by_case.setdefault((ix.sym_path(sid), name), set()).add(ix.symbols[sid]["qualified_name"])
     rows = []
-    for f in test_files:
-        cs = cases_python(ix, f) if f["language"] == "python" else cases_cpp(f, s["test_macros"])
+    for f in scan_files:
+        cs = cases_of(ix, f, s)
         lines = f["text"].split("\n")
         for c in cs:
             callees = []
             if "symbol" in c:
                 callees = [dst for _, _, dst in g.calls.get(c.pop("symbol"), ())]
+            for dst_key in c.pop("_callee_keys", ()):
+                dst_id = key_to_id.get(dst_key)
+                if dst_id is not None:
+                    callees.append(dst_id)
             for line in range(c["line"], c["end_line"] + 1):
                 callees += sites.get((f["id"], line), [])
             direct = []

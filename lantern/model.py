@@ -48,6 +48,16 @@ class RelRec:
     site_col: int = None
 
 
+@dataclass(frozen=True)
+class FactRec:
+    kind: str
+    value: str
+    path: str = None
+    line: int = None
+    symbol_key: str = None
+    source: str = None
+
+
 @dataclass
 class IndexData:
     indexer: str = ""
@@ -57,8 +67,9 @@ class IndexData:
     paths: set = field(default_factory=set)  # files the backend saw
     warnings: list = field(default_factory=list)
     # (path, function key): [[start line, end line, kind, parent index or None, parts dict]], the
-    # statements of each function body in source order (libclang only)
+    # statements of each function body in source order
     statements: dict = field(default_factory=dict)
+    facts: list = field(default_factory=list)  # list of FactRec emitted by backends
 
     def add_symbol(self, rec: SymbolRec):
         """Keep one record per key: a definition beats a declaration; otherwise the first seen."""

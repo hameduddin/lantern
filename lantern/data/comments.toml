@@ -160,6 +160,7 @@ directives = ["go:", "line ", "Code generated", "+build", "nolint"]
 
 [types.nesting-c-like]  # Rust, Kotlin, Scala, Swift
 extensions = ["rs", "kt", "kts", "scala", "sc", "swift"]
+languages = ["rust"]
 line = ["//"]
 block = [["/*", "*/"]]
 nest = true

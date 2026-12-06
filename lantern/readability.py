@@ -407,6 +407,8 @@ def check_glossary(g, labels=None, names=None):
 MIN_RUN = 2  # shortest run of blank or comment-only lines that is recorded
 INCLUDE_CPP = re.compile(r"^\s*#\s*include\b")
 INCLUDE_PY = re.compile(r"^(?:import\s|from\s+\S+\s+import\b)")
+INCLUDE_RS = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:use\b|extern[ \t]+crate\b|mod[ \t]+\w+[ \t]*;)")
+INCLUDE_BY_LANG = {"py": INCLUDE_PY, "rs": INCLUDE_RS, "cpp": INCLUDE_CPP}
 # Error-check and logging calls: generic forms plus those of well-known libraries (defaults); a project adds
 # its own under [conventions] check_calls and log_calls in lantern.toml (see configure).
 CHECK_NAMES = [r"check", r"CHECK_\w+", r"[A-Z][A-Z0-9]*_CHECK\w*", r"PetscCall\w*", r"PetscCheck\w*",
@@ -423,11 +425,24 @@ CHECK_IF = re.compile(
     r"^if\s*\(\s*!?\s*(?:ierr|info|err|errc|rc|ret|retval|status|stat|error|herr)\s*"
     r"(?:\)|(?:!=|==|<|>|<=|>=)\s*(?:0|\w*SUCCESS\w*)\s*\))")
 CHECK_IF_MAX_LINES = 6
+CHECK_RS_DEFAULT = re.compile(
+    r"^(?:(?:std|core)::)?(?:assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne|"
+    r"assert_matches)!\s*[(\[{]")
+CHECK_RS = CHECK_RS_DEFAULT
 LOG_CPP = re.compile(
     r"^(?:std::)?(?:fprintf\s*\(\s*(?:stderr|stdout)\b|printf\s*\(|puts\s*\(|fputs\s*\(.*\b(?:stderr|stdout)\b|"
     r"fflush\s*\(\s*(?:stderr|stdout)\s*\)|(?:cerr|cout|clog)\s*<<)|"
     r"^(?:PetscCall\w*\s*\(\s*)?Petsc(?:F|Synchronized)*Printf\w*\s*\(|^Kokkos::printf\s*\(|^warn\w*\s*\(")
 LOG_CPP_DEFAULT = LOG_CPP
+LOG_PY = re.compile(
+    r"^(?:print\s*\(.*\bfile\s*=\s*sys\.std(?:err|out)|sys\.std(?:err|out)\.(?:write|flush)\s*\(|"
+    r"logging\.\w+\s*\(|log(?:ger)?\.(?:debug|info|warning|error|critical)\s*\()")
+LOG_RS_DEFAULT = re.compile(
+    r"^(?:(?:tracing|log)::(?:trace|debug|info|warn|error)|"
+    r"(?:std::)?(?:eprintln|println|dbg)|trace|debug|info|warn|error)!\s*[(\[{]")
+LOG_RS = LOG_RS_DEFAULT
+LOG_BY_LANG = {"py": LOG_PY, "rs": LOG_RS, "cpp": LOG_CPP}
+CHECK_BY_LANG = {"rs": [CHECK_RS], "cpp": [CHECK_CALL, CHECK_ASSIGN]}
 
 # The LaTeX conventions of the math notes (defaults; [math] in lantern.toml overrides): a file section
 # \filesec{path}{label}, a code map \codemap{rows}, code inside cells \code{name}; files that only define
@@ -441,18 +456,23 @@ MATH_DEFAULT = dict(MATH)
 
 def configure(cfg):
     """Apply a project's [conventions] and [math] (lantern.config.Config) to the readers of this module."""
-    global CHECK_CALL, LOG_CPP
+    global CHECK_CALL, LOG_CPP, CHECK_RS, LOG_RS
     from lantern import comments
 
     comments.configure(getattr(cfg, "comments", None), getattr(cfg, "comment_labels", None))
     CHECK_CALL = _check_call(CHECK_NAMES + list(cfg.check_calls))
     LOG_CPP = re.compile(LOG_CPP_DEFAULT.pattern + "".join("|^(?:" + p + r")\s*\(" for p in cfg.log_calls))
+    CHECK_RS = re.compile(
+        CHECK_RS_DEFAULT.pattern + "".join(r"|^(?:" + p + r")(?:\s*!)?\s*[(\[{]" for p in cfg.check_calls))
+    LOG_RS = re.compile(
+        LOG_RS_DEFAULT.pattern + "".join(r"|^(?:" + p + r")(?:\s*!)?\s*[(\[{]" for p in cfg.log_calls))
+    LOG_BY_LANG["cpp"] = LOG_CPP
+    LOG_BY_LANG["rs"] = LOG_RS
+    CHECK_BY_LANG["cpp"] = [CHECK_CALL, CHECK_ASSIGN]
+    CHECK_BY_LANG["rs"] = [CHECK_RS]
     MATH.clear()
     MATH.update(MATH_DEFAULT)
     MATH.update(cfg.math)
-LOG_PY = re.compile(
-    r"^(?:print\s*\(.*\bfile\s*=\s*sys\.std(?:err|out)|sys\.std(?:err|out)\.(?:write|flush)\s*\(|"
-    r"logging\.\w+\s*\(|log(?:ger)?\.(?:debug|info|warning|error|critical)\s*\()")
 RANKY = r"(?:[\w.]*rank[\w.]*|root|is_root|master|is_master|leader)"
 RANK0_IF = re.compile(rf"^if\s*\(\s*(?:{RANKY}\s*==\s*0|!\s*{RANKY}|is_root|master|is_master|\w*rank0\w*)\s*\)")
 
@@ -479,7 +499,116 @@ def _merge(spans, blank):
     return out
 
 
-def classify_boilerplate(path, text, stmts):
+def _boilerplate_lang(path, language=None):
+    if language == "python" or path.endswith(".py"):
+        return "py"
+    if language == "rust" or path.endswith(".rs"):
+        return "rs"
+    return "cpp"
+
+
+def _include_end(lines, idx, lang):
+    """Last 1-based line of an import/include statement starting at 1-based idx."""
+    n = len(lines)
+    s = lines[idx - 1]
+    if lang == "py":
+        if "(" in s and ")" not in s:
+            while idx < n and ")" not in lines[idx - 1]:
+                idx += 1
+        return idx
+    if lang == "rs":
+        depth = 0
+        while idx <= n:
+            code = lines[idx - 1].split("//", 1)[0]
+            depth += code.count("{") - code.count("}")
+            if depth <= 0 and ";" in code:
+                return idx
+            if idx == n:
+                return idx
+            idx += 1
+    return idx
+
+
+_RS_RAW_STR = re.compile(r'(?:[bc])?r(#*)"')
+_RS_CHAR = re.compile(r"b?'(?:\\(?:u\{[0-9A-Fa-f_]+\}|x[0-9A-Fa-f]{2}|.)|[^'\\])'")
+
+
+def _rs_macro_end(lines, idx):
+    """Last 1-based line of a Rust macro invocation starting at 1-based idx (used when statements are absent)."""
+    n = len(lines)
+    depth, opened = 0, False
+    str_state, block_depth = None, 0
+    while idx <= n:
+        line = lines[idx - 1]
+        i, m = 0, len(line)
+        while i < m:
+            if str_state is not None:
+                delim, is_raw = str_state
+                if is_raw:
+                    j = line.find(delim, i)
+                    if j < 0:
+                        break
+                    i = j + len(delim)
+                    str_state = None
+                else:
+                    ch = line[i]
+                    if ch == "\\":
+                        i += 2
+                    elif ch == '"':
+                        i += 1
+                        str_state = None
+                    else:
+                        i += 1
+                continue
+            if block_depth > 0:
+                if line[i:i + 2] == "/*":
+                    block_depth += 1
+                    i += 2
+                elif line[i:i + 2] == "*/":
+                    block_depth -= 1
+                    i += 2
+                else:
+                    i += 1
+                continue
+            ch = line[i]
+            if ch == "/" and line[i:i + 2] == "//":
+                break
+            if ch == "/" and line[i:i + 2] == "/*":
+                block_depth = 1
+                i += 2
+                continue
+            if ch in ("r", "b", "c") and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
+                rm = _RS_RAW_STR.match(line, i)
+                if rm:
+                    str_state = ('"' + rm.group(1), True)
+                    i = rm.end()
+                    continue
+            if ch == "'" or (ch == "b" and line[i:i + 2] == "b'" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_"))):
+                cm = _RS_CHAR.match(line, i)
+                if cm:
+                    i = cm.end()
+                    continue
+            if ch == '"':
+                str_state = ('"', False)
+                i += 1
+                continue
+            if ch in "([{":
+                depth += 1
+                opened = True
+            elif ch in ")]}":
+                depth -= 1
+                if opened and depth <= 0:
+                    return idx
+            i += 1
+        if opened and depth <= 0:
+            return idx
+        if idx == n:
+            return idx
+        idx += 1
+    return idx
+
+
+def classify_boilerplate(path, text, stmts, language=None):
     """Boilerplate spans of one file: [(start, end, kind, count)] sorted by start, never overlapping.
     kind: include (count: include or import lines), check (count: check statements), log (count: print
     statements), blank_comment (count: lines; runs of at least MIN_RUN). stmts: the statements rows of the
@@ -488,7 +617,7 @@ def classify_boilerplate(path, text, stmts):
     if lines and lines[-1] == "":
         lines.pop()
     n = len(lines)
-    py = path.endswith(".py")
+    lang = _boilerplate_lang(path, language)
     cl = _code_lines(path, lines)
     taken = [None] * (n + 2)
     spans = []
@@ -502,20 +631,18 @@ def classify_boilerplate(path, text, stmts):
         return all(taken[i] is None for i in range(a, b + 1))
 
     # include blocks: includes with blank or comment-only lines between them
-    rx = INCLUDE_PY if py else INCLUDE_CPP
+    rx = INCLUDE_BY_LANG[lang]
     i = 1
     while i <= n:
-        if rx.match(lines[i - 1]):
-            last, cnt, j = i, 1, i
+        if cl[i - 1] is False and rx.match(lines[i - 1]):
+            j = _include_end(lines, i, lang)
+            last, cnt = j, 1
             while j < n:
                 j += 1
                 s = lines[j - 1]
-                if rx.match(s):
+                if cl[j - 1] is False and rx.match(s):
+                    j = _include_end(lines, j, lang)
                     last, cnt = j, cnt + 1
-                    if py and "(" in s and ")" not in s:  # a multi-line import
-                        while j < n and ")" not in lines[j - 1]:
-                            j += 1
-                        last = j
                 elif cl[j - 1] is False:
                     break
             claim(i, last, "include", cnt)
@@ -527,7 +654,7 @@ def classify_boilerplate(path, text, stmts):
     by_start = {}
     for idx, sym, a, b, kind, par in sorted(stmts, key=lambda r: (r[2], -r[3])):
         by_start.setdefault(a, []).append((idx, sym, a, b, kind, par))
-    logrx = LOG_PY if py else LOG_CPP
+    logrx = LOG_BY_LANG[lang]
 
     def call_spans(rx_list, kinds=("call", "expr", "macro", "decl", "assign")):
         out = []
@@ -538,24 +665,34 @@ def classify_boilerplate(path, text, stmts):
                     break
         return out
 
-    # log: print statements; an if on rank 0 whose body is only prints is one span
+    # log: print statements; an if on rank 0 whose body is only prints is one span (C/C++)
     logs = call_spans([logrx])
-    if not stmts:  # no statements for the file: single lines
-        logs = [(i, i, None, None) for i in range(1, n + 1) if logrx.match(lines[i - 1].strip())]
-    logset = {(a, b, idx, sym) for a, b, idx, sym in logs}
+    if not stmts:  # no statements for the file: scan lines
+        if lang == "rs":
+            logs, k = [], 1
+            while k <= n:
+                if cl[k - 1] is False and logrx.match(lines[k - 1].strip()):
+                    end = _rs_macro_end(lines, k)
+                    logs.append((k, end, None, None))
+                    k = end + 1
+                else:
+                    k += 1
+        else:
+            logs = [(i, i, None, None) for i in range(1, n + 1) if cl[i - 1] is False and logrx.match(lines[i - 1].strip())]
     children = {}
     for idx, sym, a, b, kind, par in stmts:
         if par is not None:
             children.setdefault((sym, par), []).append((idx, a, b))
     log_by_id = {(sym, idx): (a, b) for a, b, idx, sym in logs}
     wrappers = []
-    for a, group in by_start.items():
-        for idx, sym, _, b, kind, par in group:
-            head = _join(lines, a, a)
-            if kind == "if" and not py and RANK0_IF.match(head) and (sym, idx) not in log_by_id:
-                kids = children.get((sym, idx), [])
-                if kids and all((sym, k) in log_by_id for k, _, _ in kids):
-                    wrappers.append((a, b, len(kids), idx, sym))
+    if lang == "cpp":
+        for a, group in by_start.items():
+            for idx, sym, _, b, kind, par in group:
+                head = _join(lines, a, a)
+                if kind == "if" and RANK0_IF.match(head) and (sym, idx) not in log_by_id:
+                    kids = children.get((sym, idx), [])
+                    if kids and all((sym, k) in log_by_id for k, _, _ in kids):
+                        wrappers.append((a, b, len(kids), idx, sym))
     inside = set()
     for a, b, cnt, idx, sym in wrappers:
         for k, _, _ in children[(sym, idx)]:
@@ -566,14 +703,25 @@ def classify_boilerplate(path, text, stmts):
     for a, b, cnt in _merge(log_items, cl):
         claim(a, b, "log", cnt)
 
-    # check: check(...), PetscCall(...), CHKERRQ(...), small if (ierr) / if (info != 0) blocks
-    if not py:
-        chk = call_spans([CHECK_CALL, CHECK_ASSIGN])
+    # check: C/C++ error checks or Rust assertion macros
+    chk_rxs = CHECK_BY_LANG.get(lang)
+    if chk_rxs:
+        chk = call_spans(chk_rxs)
+        if not stmts and lang == "rs":
+            chk, k = [], 1
+            while k <= n:
+                if cl[k - 1] is False and CHECK_RS.match(lines[k - 1].strip()):
+                    end = _rs_macro_end(lines, k)
+                    chk.append((k, end, None, None))
+                    k = end + 1
+                else:
+                    k += 1
         items = [(a, b, 1) for a, b, _, _ in chk]
-        for a, group in by_start.items():
-            for idx, sym, _, b, kind, par in group:
-                if kind == "if" and b - a + 1 <= CHECK_IF_MAX_LINES and CHECK_IF.match(_join(lines, a, a)):
-                    items.append((a, b, 1))
+        if lang == "cpp":
+            for a, group in by_start.items():
+                for idx, sym, _, b, kind, par in group:
+                    if kind == "if" and b - a + 1 <= CHECK_IF_MAX_LINES and CHECK_IF.match(_join(lines, a, a)):
+                        items.append((a, b, 1))
         items = [x for x in items if free(x[0], x[1])]
         # keep the outermost of nested items
         items.sort(key=lambda x: (x[0], -x[1]))
@@ -665,7 +813,11 @@ def write_readability(db, cid, files, content, knowledge_dir, math_dir, log=lamb
     brows = []
     for path, f in sorted(files.items()):
         if f["text"]:
-            for a, b, kind, n in classify_boilerplate(path, f["text"], stm.get(f["id"], [])):
+            try:
+                flang = f["language"]
+            except (KeyError, IndexError):
+                flang = None
+            for a, b, kind, n in classify_boilerplate(path, f["text"], stm.get(f["id"], []), flang):
                 brows.append((path, a, b, kind, n))
     db.executemany("INSERT INTO boilerplate VALUES (?,?,?,?,?)", brows)
     counts["boilerplate"] = len(brows)

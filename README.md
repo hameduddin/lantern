@@ -735,7 +735,7 @@ directory's `lantern.toml`, else defaults. Every command that reads it (`index`,
     name = "vesuvius"                       # default: the directory name
 
     [index]
-    languages = ["cpp", "python"]           # which file extensions to store and index
+    languages = ["cpp", "python"]           # cpp, c, python, typescript, javascript, rust
     indexer = "auto"                        # auto | scip-clang | libclang
     compdb = "build/compile_commands.json"  # relative to the repo; --compdb overrides
     extra_args = []                         # appended to every compile command (libclang)
@@ -940,6 +940,9 @@ All produce the same records (`lantern/model.py`) and share the loader (`lantern
   aliases, enums, namespaces, JSDoc comments, ES module and CommonJS `require` imports (including
   `.js` -> `.ts`/`.tsx` ESM resolution), cross-file calls, type uses, inheritance, and control-flow
   `statements` for `fill-regions` and Level 4 region slicing.
+* `lantern/backends/rust/` (languages = ["rust"]): stdlib-only deterministic Rust and Cargo
+  workspace indexer. Resolves Cargo targets, module trees, `pub use` re-exports, traits, impls,
+  method and macro calls, test scopes, external crate dependencies, and structured `statements`.
 
 ## Roadmap
 

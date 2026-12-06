@@ -32,6 +32,7 @@ from lantern.generate.precompute import (
     trim_templates,
 )
 from lantern.generate.settings import resolve_generate_settings
+from lantern.kinds import TYPE_NOTE_KINDS_SET
 from lantern.prepare.util import HEADER_EXTS, IndexView, folder_of
 
 IMPL_EXTS = {"c", "cc", "cpp", "cxx", "cu", "m", "mm"}
@@ -335,7 +336,7 @@ def _slice_opaque(lines, path, syms, func_in_deg, gs):
         defined_syms = [
             s for s in syms
             if s["is_defined"] and s["start_line"] and s["end_line"]
-            and s["kind"] in FUNC_KINDS | {"class", "struct", "class_template"}
+            and s["kind"] in FUNC_KINDS | TYPE_NOTE_KINDS_SET
         ]
         used_sym_ids = set()
         for k in range(strata):
@@ -473,7 +474,7 @@ def extract_file_evidence(pkg_dir, repo, paths=None, gs=None, cfg=None):
             fsyms = sorted(syms_by_fid.get(fid, []), key=lambda s: (s["start_line"] or 0, s["qualified_name"]))
             top_syms = [
                 s for s in fsyms
-                if s["kind"] in FUNC_KINDS | {"class", "struct", "enum", "union", "class_template"}
+                if s["kind"] in FUNC_KINDS | TYPE_NOTE_KINDS_SET
             ]
             sigs = [
                 f"{s['kind']} {trim_templates(s['qualified_name'], 64)}"
@@ -607,7 +608,7 @@ def build_file_atoms(pkg_dir, paths=None):
 
     decls_by_file = {}
     for d in load_pkg(pkg_dir, "skeleton/declarations.jsonl"):
-        if d.get("kind") in FUNC_KINDS | {"class", "struct", "enum", "class_template"}:
+        if d.get("kind") in FUNC_KINDS | TYPE_NOTE_KINDS_SET:
             decls_by_file.setdefault(d["path"], []).append(d.get("qualified_name") or d.get("name"))
 
     wanted = sorted(set(paths) & set(inv)) if paths is not None else sorted(inv)

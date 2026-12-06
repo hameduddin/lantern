@@ -21,6 +21,7 @@ import re
 
 from lantern import comments
 from lantern.citations import case_of_key, lines_outside
+from lantern.kinds import PUBLIC_KINDS, TYPE_NOTE_KINDS
 from lantern.prepare.packs import HEADER_EXTS, Context, concept_tree
 from lantern.prepare.util import (FUNCTION_KINDS, IndexView, dumps, folder_of, is_function, symbol_comment,
                                   write_json)
@@ -39,7 +40,6 @@ THRESHOLDS = {
     "questions": {"count": 40, "score_min": 0.80},  # provisional
 }
 SECTION_KINDS_CITED = ("rationale", "limitation", "validation")  # step 13 document coverage
-TYPE_NOTE_KINDS = ("class", "struct", "union", "enum", "class_template")
 BT = chr(96)  # backtick
 NAME = r"[A-Za-z_~][A-Za-z0-9_]*(?:(?:::|\.)~?[A-Za-z_][A-Za-z0-9_]*)*"
 CIT_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")
@@ -771,8 +771,11 @@ def _claim(ctx, names, calls, added, kind, item, target, body, k):
     pa, pb = {ix.sym_path(s) for s in subj}, {ix.sym_path(o) for o in other}
     if any((a, b) in added or (b, a) in added for a in pa for b in pb):
         return dict(row, status="ok", evidence="an added edge")
-    if any((ctx.inv.get(p) or {}).get("language") == "python" for p in pa | pb):
+    langs = {(ctx.inv.get(p) or {}).get("language") for p in pa | pb}
+    if "python" in langs:
         return dict(row, status="unchecked", why="Python: calls through objects are not in the index")
+    if "rust" in langs:
+        return dict(row, status="unchecked", why="Rust: trait, closure and macro calls may not be in the index")
     return dict(row, status="miss", why="no such call in the index or the added edges")
 
 
@@ -813,24 +816,30 @@ def public_symbols(ctx):
     if os.path.exists(p):
         with open(p, encoding="utf-8") as f:
             eps = {(e["name"], e["path"]) for e in json.load(f)}
+    test_scope_sids = {ft["symbol_id"] for ft in ix.facts("test_scope") if ft["symbol_id"] is not None}
+    vis_by_sid = {ft["symbol_id"]: ft["value"] for ft in ix.facts("visibility") if ft["symbol_id"] is not None}
     out, plain, sets = set(), [], {}
     for sid, s in ix.symbols.items():
         path = ix.sym_path(sid)
         inv = ctx.inv.get(path) or {}
+        lang = inv.get("language") or (ix.files.get(s["file_id"]) or {}).get("language")
         name, kind = s["qualified_name"] or s["name"], s["kind"]
         parent = ix.symbols.get(s["parent_id"]) if s["parent_id"] else None
         if not name or "(anonymous" in name or "(unnamed" in name or "(lambda" in name:  # unnamed entities
             continue
         if (name, path) in eps:
             out.add((name, path, kind))
-        elif inv.get("class") == "test":
+        elif inv.get("class") == "test" or sid in test_scope_sids:
             continue
-        elif inv.get("language") == "python":
+        elif lang == "python":
             if name.split(".")[-1].startswith("_"):
                 continue
             if kind in ("function", "class") and (parent is None or parent["kind"] == "module"):
                 out.add((name, path, kind))
             elif kind == "method" and parent and parent["kind"] == "class" and not parent["name"].startswith("_"):
+                out.add((name, path, kind))
+        elif lang == "rust":
+            if s["is_defined"] and kind in PUBLIC_KINDS and vis_by_sid.get(sid) == "pub":
                 out.add((name, path, kind))
         elif kind == "macro":
             if (used_in.get(sid) or set()) - {path}:
@@ -876,7 +885,9 @@ def _deleted(ix, sid):
 
 PUBLIC_RULE = ("C and C++: functions, classes, structs, unions, enums and namespace variables declared or defined "
                "in a header, macros used in another file; Python: module-level functions and classes and methods of "
-               "public classes without a leading underscore; entry points always; test files only their test cases")
+               "public classes without a leading underscore; Rust: defined pub items outside #[cfg(test)] "
+               "(module re-exports are approximated by item-level pub, excluding pub(crate), pub(super) and pub(in)); "
+               "entry points always; test files only their test cases")
 OVERLOAD_RULE = ("functions are grouped by qualified name across files: one note (name or name@path, in any of "
                  "the set's files) serves the set; the set is listed under its non-deleted definition; functions "
                  "declared = delete need no note (deleted_left_out lists them)")

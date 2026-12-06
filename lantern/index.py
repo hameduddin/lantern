@@ -10,6 +10,7 @@ import time
 
 from lantern import backends, plugins
 from lantern.backends import python_backend, ts_backend
+from lantern.backends import rust as rust_backend
 from lantern.config import CXX, TS_JS, load_config
 from lantern.model import IndexData, RelRec
 
@@ -45,7 +46,8 @@ def collect_files(repo, cfg):
     else:
         paths = []
         for d, dirs, names in os.walk(repo):
-            dirs[:] = [x for x in dirs if not x.startswith(".")]
+            dirs[:] = [x for x in dirs if not x.startswith(".")
+                       and not os.path.isfile(os.path.join(d, x, "CACHEDIR.TAG"))]
             for n in names:
                 paths.append(os.path.relpath(os.path.join(d, n), repo).replace(os.sep, "/"))
     from lantern.prepare.util import drop_packages
@@ -67,6 +69,8 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
     plugin = plugins.load(cfg.plugin, repo, os.path.dirname(cfg.source) if cfg.source else None)
     files = collect_files(repo, cfg)
     log(f"{len(files)} files to store")
+    if not files and "rust" not in cfg.languages and os.path.isfile(os.path.join(repo, "Cargo.toml")):
+        log('hint: found Cargo.toml; add languages = ["rust"] under [index] in lantern.toml')
     t0 = time.time()
     data = None
     if any(lang in CXX for lang in cfg.languages):
@@ -81,6 +85,11 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
         if ts_files:
             ts = ts_backend.run(repo, cfg, ts_files, log)
             data = ts if data is None else merge(data, ts)
+    if "rust" in cfg.languages:
+        rs_files = [p for p in files if cfg.language_of(p) == "rust"]
+        if rs_files:
+            rs = rust_backend.run(repo, cfg, rs_files, log)
+            data = rs if data is None else merge(data, rs)
     if data is None:
         data = IndexData(indexer="none")
     shown = data.warnings if max_warnings is None else data.warnings[:max_warnings]
@@ -105,7 +114,7 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
                    (cfg.name, repo, cfg.to_json()))
         project_id = db.execute("SELECT id FROM projects WHERE name=?", (cfg.name,)).fetchone()[0]
         db.execute("DELETE FROM commits WHERE project_id=? AND hash=?", (project_id, head))
-        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        now = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
         cur = db.execute("INSERT INTO commits (project_id, hash, dirty, branch, indexed_at, indexer) "
                          "VALUES (?,?,?,?,?,?)", (project_id, head, 0, branch, now, data.indexer))
         commit_id = cur.lastrowid
@@ -114,7 +123,7 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
                            (commit_id,)).fetchone()[0]
         db.execute("UPDATE commits SET dirty=? WHERE id=?", (1 if dirty else 0, commit_id))
         ctx = plugins.Context(repo, cfg, db, commit_id)
-        counts["facts"] = plugins.run_facts(plugin, ctx, log)
+        counts["facts"] = counts.get("facts", 0) + plugins.run_facts(plugin, ctx, log)
     db.execute("ANALYZE")
     db.close()
     log(f"commit {head or '(no git)'}" + (f", {dirty} files differ from it" if dirty else ""))
@@ -131,6 +140,7 @@ def merge(a, b):
     a.paths |= b.paths
     a.warnings += b.warnings
     a.statements.update(b.statements)
+    a.facts += b.facts
     return a
 
 
@@ -236,8 +246,20 @@ def load(db, commit_id, repo, cfg, plugin, files, blobs, data):
             st.append((commit_id, file_ids[path], sid, i, a, b, kind, parent, json.dumps(parts, separators=(",", ":"))))
     db.executemany("INSERT INTO statements (commit_id, file_id, symbol_id, idx, start_line, end_line, kind, "
                    "parent_idx, parts) VALUES (?,?,?,?,?,?,?,?,?)", st)
+    fact_rows = []
+    for ft in getattr(data, "facts", ()):
+        fid = file_ids.get(ft.path) if ft.path else None
+        sid = sym_ids.get(ft.symbol_key) if ft.symbol_key else None
+        if ft.path and fid is None:
+            continue
+        if ft.symbol_key and sid is None:
+            continue
+        fact_rows.append((commit_id, sid, fid, ft.line, ft.kind, ft.value, ft.source or data.indexer))
+    db.executemany("INSERT INTO facts (commit_id, symbol_id, file_id, line, kind, value, source) "
+                   "VALUES (?,?,?,?,?,?,?)", fact_rows)
     return {"files": len(file_ids), "modules": len(module_ids), "symbols": len(sym_ids),
-            "occurrences": len(occ), "relationships": len(rels), "statements": len(st)}
+            "occurrences": len(occ), "relationships": len(rels), "statements": len(st),
+            "facts": len(fact_rows)}
 
 
 def _slice(lines, start, end):

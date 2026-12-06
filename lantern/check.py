@@ -42,7 +42,7 @@ def _h(s):
 
 def code_lines(lines, a, b, path, kinds=None):
     """Code lines of lines a..b (1-based) as the region rules count them: blank lines, comment-only lines (such as
-    equation tags), lone closing braces and namespace openers do not count.
+    equation tags), lone closing braces, and namespace or module openers do not count.
 
     Pass precomputed ``kinds = comments.scan(lines, path)`` when calling repeatedly on the same file.
     """
@@ -59,6 +59,7 @@ def code_lines(lines, a, b, path, kinds=None):
         if lines[i].strip()
         and (i >= len(kinds) or kinds[i] != "comment")
         and not re.match(r"\s*(inline\s+)?namespace\b.*\{\s*$", lines[i])
+        and not re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{\s*$", lines[i])
         and not re.match(r"\s*[})\]]+[\s;,)]*$", lines[i])
     )
 

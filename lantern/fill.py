@@ -26,6 +26,7 @@ covered; a line holding only closing brackets or braces directly after a covered
 import ast
 import datetime
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -33,13 +34,12 @@ import sqlite3
 from lantern import knowledge as K
 from lantern import comments
 from lantern.config import resolve_config
+from lantern.kinds import FUNCTION_KINDS_SET as FUNC, TYPE_NOTE_KINDS_SET as TYPE
 from lantern.prepare.util import is_test_path, settings
 
 VERSION = "1"
 GEN = "lantern fill-regions"
 BT = chr(96)  # a backtick: generated text writes code names as code
-FUNC = {"function", "method", "constructor", "destructor", "function_template"}
-TYPE = {"class", "struct", "union", "enum", "class_template"}
 CLOSER = re.compile(r"^\s*[})\]]+[\s;,)]*(//.*)?$")
 DASH = {0x2014: "-", 0x2013: "-"}
 
@@ -90,6 +90,230 @@ def uncovered(lines, regions):
     return out, cov
 
 
+_RS_RAW_STR = re.compile(r'(?:[bc])?r(#*)"')
+_RS_CHAR = re.compile(r"b?'(?:\\(?:u\{[0-9A-Fa-f_]+\}|x[0-9A-Fa-f]{2}|.)|[^'\\])'")
+
+
+def _scan_rust_line(line, str_state, block_depth):
+    """Strip Rust strings, raw strings, char literals, and comments from one line.
+    Returns (code_text, str_state, block_depth) left open at end of line."""
+    code = []
+    i, n = 0, len(line)
+    while i < n:
+        if str_state is not None:
+            delim, is_raw = str_state
+            if is_raw:
+                j = line.find(delim, i)
+                if j < 0:
+                    break
+                i = j + len(delim)
+                str_state = None
+            else:
+                ch = line[i]
+                if ch == "\\":
+                    i += 2
+                elif ch == '"':
+                    i += 1
+                    str_state = None
+                else:
+                    i += 1
+            continue
+        if block_depth > 0:
+            if line[i:i + 2] == "/*":
+                block_depth += 1
+                i += 2
+            elif line[i:i + 2] == "*/":
+                block_depth -= 1
+                i += 2
+            else:
+                i += 1
+            continue
+        ch = line[i]
+        if ch == "/" and line[i:i + 2] == "//":
+            break
+        if ch == "/" and line[i:i + 2] == "/*":
+            block_depth = 1
+            i += 2
+            continue
+        if ch in ("r", "b", "c") and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
+            rm = _RS_RAW_STR.match(line, i)
+            if rm:
+                str_state = ('"' + rm.group(1), True)
+                i = rm.end()
+                continue
+        if ch == "'" or (ch == "b" and line[i:i + 2] == "b'" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_"))):
+            cm = _RS_CHAR.match(line, i)
+            if cm:
+                i = cm.end()
+                continue
+        if ch == '"':
+            str_state = ('"', False)
+            i += 1
+            continue
+        code.append(ch)
+        i += 1
+    return "".join(code), str_state, block_depth
+
+
+def _scan_rust(lines, kinds):
+    """Classify Rust structural lines (1-based line sets): uses/mod decls, inner/outer attributes,
+    inline mod openers, and non-empty impl headers."""
+    uses, inner_attrs, outer_attrs, mod_opens, impl_headers = set(), set(), set(), set(), set()
+    n = len(lines)
+    in_str = [False] * n
+    ends_in_str = [False] * n
+    code_of = [""] * n
+    str_state, block_depth = None, 0
+    for idx_line, ln in enumerate(lines):
+        in_str[idx_line] = str_state is not None
+        code_of[idx_line], str_state, block_depth = _scan_rust_line(ln, str_state, block_depth)
+        ends_in_str[idx_line] = str_state is not None
+
+    def _next_code_line(start_idx):
+        for j in range(start_idx, n):
+            if kinds[j] == "code" and not in_str[j] and lines[j].strip():
+                return lines[j].strip()
+        return ""
+
+    i = 0
+    while i < n:
+        if kinds[i] != "code" or in_str[i]:
+            i += 1
+            continue
+        s = lines[i].strip()
+        # Inner attribute: #![...]
+        if s.startswith("#!["):
+            depth = 0
+            j = i
+            while j < n:
+                if kinds[j] == "code":
+                    inner_attrs.add(j + 1)
+                    code = code_of[j]
+                    depth += code.count("[") - code.count("]")
+                    if depth <= 0 and not ends_in_str[j]:
+                        break
+                j += 1
+            i = j + 1
+            continue
+        # Outer attribute: #[...]
+        if s.startswith("#["):
+            depth = 0
+            j = i
+            while j < n:
+                if kinds[j] == "code":
+                    outer_attrs.add(j + 1)
+                    code = code_of[j]
+                    depth += code.count("[") - code.count("]")
+                    if depth <= 0 and not ends_in_str[j]:
+                        break
+                j += 1
+            i = j + 1
+            continue
+        # use ...; or extern crate ...; (possibly multi-line)
+        if re.match(r"^(?:pub(?:\([^)]*\))?\s+)?(?:use|extern\s+crate)\b", s):
+            j = i
+            while j < n:
+                if kinds[j] == "code":
+                    uses.add(j + 1)
+                    if ";" in code_of[j]:
+                        break
+                j += 1
+            i = j + 1
+            continue
+        # External module declaration: mod foo;
+        if re.match(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;", s):
+            uses.add(i + 1)
+            i += 1
+            continue
+        # Inline module opener: mod foo { (only when body is non-empty)
+        if re.match(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{\s*(?://.*)?$", s):
+            if not _next_code_line(i + 1).startswith("}"):
+                mod_opens.add(i + 1)
+            i += 1
+            continue
+        # impl header: [unsafe] impl ... { (only when body is non-empty and header does not close on same line)
+        if re.match(r"^(?:unsafe\s+)?impl\b", s):
+            j = i
+            hdr = []
+            opened = False
+            closed_same = False
+            while j < n:
+                if kinds[j] == "code":
+                    hdr.append(j + 1)
+                    code = code_of[j]
+                    if "{" in code:
+                        opened = True
+                        after = code.split("{", 1)[1]
+                        if "}" in after:
+                            closed_same = True
+                        break
+                    if ";" in code:
+                        break
+                j += 1
+            if opened and not closed_same and not _next_code_line(j + 1).startswith("}"):
+                impl_headers.update(hdr)
+            i = j + 1
+            continue
+        i += 1
+    return uses, inner_attrs, outer_attrs, mod_opens, impl_headers
+
+
+def _load_fact_tests(con, cid, fid):
+    """Load test_case facts for a file from the index facts table (generic across backends)."""
+    out = []
+    try:
+        rows = con.execute(
+            "SELECT line, value FROM facts WHERE commit_id=? AND file_id=? AND kind='test_case' ORDER BY line",
+            (cid, fid),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return out
+    for ln, val in rows:
+        try:
+            payload = json.loads(val) if val else {}
+        except ValueError:
+            payload = {}
+        name = payload.get("name")
+        if not name:
+            continue
+        a = ln or payload.get("line") or 1
+        b = payload.get("end_line") or a
+        out.append({"a": a, "b": b, "name": name, "tags": list(payload.get("tags") or []),
+                    "macro": payload.get("macro") or "test"})
+    return out
+
+
+_RUST_TEST_ATTR = re.compile(r"^\s*#\[\s*(?:[\w:]+::)?test(?:\s*\(|\s*\])")
+
+
+def _find_rust_tests(lines, kinds, syms, outer_attrs):
+    """Fallback Rust #[test] detector when no test_case facts are present in the index."""
+    out = []
+    for s in syms:
+        if s["kind"] not in FUNC or not s["defd"] or not s["a"] or not s["b"]:
+            continue
+        a = s["a"]
+        found = False
+        # Check the symbol's own start line and contiguous attribute lines directly above it
+        if _RUST_TEST_ATTR.match(lines[a - 1]):
+            found = True
+        else:
+            j = a - 1
+            while j >= 1:
+                if not lines[j - 1].strip() or kinds[j - 1] == "comment":
+                    j -= 1
+                    continue
+                if j in outer_attrs:
+                    if _RUST_TEST_ATTR.match(lines[j - 1]):
+                        found = True
+                    j -= 1
+                    continue
+                break
+        if found:
+            out.append({"a": a, "b": s["b"], "name": s["name"], "tags": [], "macro": "#[test]"})
+    return out
+
+
 class FileCtx:
     def __init__(self, con, cid, path, lines, test_macros=None, lang="cpp"):
         self.path, self.lines, self.lang = path, lines, lang
@@ -106,7 +330,23 @@ class FileCtx:
             if kind not in ("parameter",) and name and not name.startswith("("):
                 self.occ.setdefault(ln, []).append((name, kind))
         self.kind, self.pp = scan_lines(lines, path)
-        self.tests = find_tests(path, lines, test_macros) if test_macros and lang in ("cpp", "c") else []
+        self.rs_uses = set()
+        self.rs_inner_attrs = set()
+        self.rs_outer_attrs = set()
+        self.rs_mod_opens = set()
+        self.rs_impl_headers = set()
+        if lang == "rust":
+            (self.rs_uses, self.rs_inner_attrs, self.rs_outer_attrs,
+             self.rs_mod_opens, self.rs_impl_headers) = _scan_rust(lines, self.kind)
+        fact_tests = _load_fact_tests(con, cid, fid)
+        if fact_tests:
+            self.tests = fact_tests
+        elif test_macros and lang in ("cpp", "c"):
+            self.tests = find_tests(path, lines, test_macros)
+        elif lang == "rust":
+            self.tests = _find_rust_tests(lines, self.kind, self.syms, self.rs_outer_attrs)
+        else:
+            self.tests = []
         self.py_imports = set()
         self.py_mod_doc = set()
         self.py_decorators = set()
@@ -198,6 +438,11 @@ def unit_of(ctx, i, notes_by_q):
             return (("cmt",), "cmt", None)
     if k == "comment":
         return (("cmt",), "cmt", None)
+    if ctx.lang == "rust":
+        if i in ctx.rs_uses or i in ctx.rs_inner_attrs:
+            return (("inc",), "inc", None)
+        if i in ctx.rs_mod_opens or i in ctx.rs_impl_headers:
+            return (("nsline", i), "nsopen", None)
     t = ctx.type_at(i)
     if ctx.pp[i - 1]:
         if s.startswith("#include"):
@@ -277,15 +522,24 @@ def runs_for(ctx, unc, cov):
     # template headers, attributes and Python decorators directly above a function or type join it
     merged = []
     for r in runs:
-        if merged and merged[-1]["typ"] == "decl" and r["typ"] in ("func", "type") and r["a"] == merged[-1]["b"] + 1:
-            if ctx.lang == "python":
-                is_hdr = all(j in ctx.py_decorators or ctx.lines[j - 1].strip().startswith("@")
-                             for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
-            else:
-                is_hdr = all(ctx.lines[j - 1].strip().startswith(("template", "[[")) or ctx.lines[j - 1].strip().startswith(("class ", "typename ", ">"))
-                             for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
-            if is_hdr:
-                r["a"] = merged.pop()["a"]
+        if merged and merged[-1]["typ"] == "decl":
+            if ctx.lang == "rust":
+                gap_blank = r["a"] > merged[-1]["b"] and all(
+                    not ctx.lines[j - 1].strip() for j in range(merged[-1]["b"] + 1, r["a"]))
+                if r["typ"] in ("func", "type", "test", "nsopen", "inc") and gap_blank:
+                    is_hdr = all(j in ctx.rs_outer_attrs
+                                 for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
+                    if is_hdr:
+                        r["a"] = merged.pop()["a"]
+            elif r["typ"] in ("func", "type") and r["a"] == merged[-1]["b"] + 1:
+                if ctx.lang == "python":
+                    is_hdr = all(j in ctx.py_decorators or ctx.lines[j - 1].strip().startswith("@")
+                                 for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
+                else:
+                    is_hdr = all(ctx.lines[j - 1].strip().startswith(("template", "[[")) or ctx.lines[j - 1].strip().startswith(("class ", "typename ", ">"))
+                                 for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
+                if is_hdr:
+                    r["a"] = merged.pop()["a"]
         merged.append(r)
     return merged
 
@@ -296,7 +550,7 @@ def names_in(ctx, a, b, limit=8):
         for n, kind in ctx.occ.get(i, []):
             if n not in seen and kind in ("field", "method", "function", "constructor", "destructor", "variable",
                                           "enumerator", "type_alias", "macro", "function_template", "struct", "class",
-                                          "enum", "namespace_alias", "typedef"):
+                                          "enum", "trait", "namespace_alias", "typedef"):
                 seen.add(n)
                 out.append(n)
     more = len(out) - limit
@@ -312,11 +566,109 @@ def type_words(sym):
     return {"class_template": "class template"}.get(sym["kind"], sym["kind"])
 
 
+def _rust_balanced_group(s, pos, open_ch, close_ch):
+    """Read a balanced delimited group starting at s[pos]; returns (inner, end_pos) or (None, pos)."""
+    if pos >= len(s) or s[pos] != open_ch:
+        return None, pos
+    depth = 0
+    i = pos
+    while i < len(s):
+        if open_ch == "<" and s[i:i + 2] == "->":
+            i += 2
+            continue
+        if s[i] == open_ch:
+            depth += 1
+        elif s[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return s[pos + 1:i], i + 1
+        i += 1
+    return None, pos
+
+
+def _split_top_commas(text):
+    """Split a Rust parameter list on top-level commas, respecting nested (), [], {}, <>."""
+    out, cur, depth = [], [], 0
+    i, n = 0, len(text)
+    while i < n:
+        if text[i:i + 2] == "->":
+            cur.append("->")
+            i += 2
+            continue
+        ch = text[i]
+        if ch in "([{<":
+            depth += 1
+            cur.append(ch)
+        elif ch in ")]}>":
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            part = "".join(cur).strip()
+            if part:
+                out.append(part)
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    part = "".join(cur).strip()
+    if part:
+        out.append(part)
+    return out
+
+
+_RUST_QUAL_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?|default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s+"
+)
+_RUST_SELF_RE = re.compile(r"^(?:&(?:'\w+\s+)?)?(?:mut\s+)?self(?:\s*:\s*.+)?$")
+
+
+def _rust_function_note(sig, kind):
+    """Summarize a Rust function or method signature in plain English."""
+    s = re.sub(r"\s+", " ", sig).strip()
+    while s.startswith("#["):
+        _, end = _rust_balanced_group(s, 1, "[", "]")
+        if end == 1:
+            break
+        s = s[end:].lstrip()
+    while True:
+        m = _RUST_QUAL_RE.match(s)
+        if not m:
+            break
+        s = s[m.end():]
+    m_fn = re.match(r"^fn\s+(?:r#)?\w+\s*", s)
+    if m_fn:
+        s = s[m_fn.end():]
+        if s.startswith("<"):
+            _, end = _rust_balanced_group(s, 0, "<", ">")
+            if end > 0:
+                s = s[end:].lstrip()
+    if not s.startswith("("):
+        return f"A {kind}."
+    params_raw, end = _rust_balanced_group(s, 0, "(", ")")
+    if params_raw is None:
+        return f"A {kind}."
+    plist = _split_top_commas(params_raw)
+    if plist and _RUST_SELF_RE.match(plist[0]):
+        plist = plist[1:]
+    n = len(plist)
+    takes = "takes no parameters" if n == 0 else ("takes one parameter" if n == 1 else f"takes {n} parameters")
+    rest = s[end:].strip()
+    ret = ""
+    if rest.startswith("->"):
+        ret = rest[2:].strip()
+        ret = re.split(r"\bwhere\b|\{|;", ret, maxsplit=1)[0].strip()
+    if not ret or ret == "()":
+        return f"A {kind} that {takes} and returns nothing."
+    return f"A {kind} that {takes} and returns a value."
+
+
 def standard_function_note(sym, lang="cpp"):
     """A note for a function without a written one: what the signature says in words, not its text."""
     sig = (sym["sig"] or "").strip()
     kind = {"method": "member function", "constructor": "constructor", "destructor": "destructor",
             "function_template": "function template"}.get(sym["kind"], "function")
+    if lang == "rust":
+        return _rust_function_note(sig, kind)
     if lang == "python":
         m = re.match(r"^(?:async\s+)?(?:def\s+\w+)?\s*\((.*)\)\s*(?:->\s*(.+))?$", sig)
         if not m:
@@ -360,6 +712,51 @@ def _join(items):
 
 def preamble_note(ctx, a, b):
     """What the leading includes/imports, defines and declarations of a file pull in, in words."""
+    if ctx.lang == "rust":
+        crates, mods, std_crates = [], [], set()
+        local_n = n_attrs = 0
+        for i in range(a, b + 1):
+            if ctx.kind[i - 1] != "code":
+                continue
+            s = ctx.lines[i - 1].strip()
+            if s.startswith("#!["):
+                n_attrs += 1
+                continue
+            m_use = re.match(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?([A-Za-z_]\w*)", s)
+            m_ext = re.match(r"^(?:pub(?:\([^)]*\))?\s+)?extern\s+crate\s+([A-Za-z_]\w*)", s)
+            m_mod = re.match(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;", s)
+            if m_use or m_ext:
+                root = (m_use or m_ext).group(1)
+                if root in ("std", "core", "alloc"):
+                    std_crates.add(root)
+                elif root in ("crate", "self", "super"):
+                    local_n += 1
+                elif root not in crates:
+                    crates.append(root)
+            elif m_mod:
+                nm = m_mod.group(1)
+                if nm not in mods:
+                    mods.append(nm)
+        out = []
+        imp_bits = []
+        if crates:
+            shown = crates[:5]
+            more = len(crates) - len(shown)
+            imp_bits.append(_join(shown) + (f" and {more} other crate{'s' if more != 1 else ''}" if more else ""))
+        if local_n:
+            imp_bits.append("local crate modules")
+        if std_crates:
+            imp_bits.append("the Rust standard library" if "std" in std_crates else _join(sorted(std_crates)))
+        if imp_bits:
+            out.append("Imports from " + _join(imp_bits) + ".")
+        if mods:
+            shown = mods[:5]
+            more = len(mods) - len(shown)
+            out.append(f"Declares submodule{'s' if len(mods) != 1 else ''} "
+                       + _join(shown) + (f" and {more} more" if more else "") + ".")
+        if n_attrs:
+            out.append(f"Sets {n_attrs} crate or module attribute{'s' if n_attrs != 1 else ''}.")
+        return " ".join(out) or "Module header and imports."
     if ctx.lang == "python":
         mods = []
         rel_n = 0
@@ -461,7 +858,7 @@ def count_words(kinds):
     names = {"method": "member function", "function": "function", "field": "data member", "variable": "variable",
              "enumerator": "enumerator", "type_alias": "type alias", "macro": "macro", "constructor": "constructor",
              "destructor": "destructor", "function_template": "function template", "struct": "struct", "class": "class",
-             "enum": "enum", "typedef": "typedef", "namespace_alias": "namespace alias"}
+             "enum": "enum", "trait": "trait", "typedef": "typedef", "namespace_alias": "namespace alias"}
     c = {}
     for k in kinds:
         c[names.get(k, "name")] = c.get(names.get(k, "name"), 0) + 1
@@ -511,6 +908,7 @@ def describe(ctx, r, notes, first_of_type):
     if typ == "test":
         text = "\n".join(lines[a - 1:b])
         nchk = len(re.findall(r"\b(?:REQUIRE|CHECK|EXPECT_|ASSERT_|BOOST_(?:CHECK|REQUIRE))\w*\s*\(", text))
+        nchk += len(re.findall(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*[\(\[{]", text))
         nsec = len(re.findall(r"\bSECTION\s*\(", text))
         bits = [f"{nchk} check{'s' if nchk != 1 else ''}"] if nchk else []
         if nsec:
@@ -544,6 +942,8 @@ def describe(ctx, r, notes, first_of_type):
                 "A function-like macro: the preprocessor pastes its body in before compilation." if m and m.group(2)
                 else "A constant or flag the preprocessor substitutes before compilation.")
         return "preprocessor", "Preprocessor", "Directives the compiler front end handles before the code is parsed."
+    if typ == "inc":
+        return "using", "Imports", preamble_note(ctx, a, b)
     if typ == "using":
         return "using", "Using declarations", "Gives names a shorter or local spelling; it adds no new code."
     if typ == "cmt":
@@ -555,6 +955,9 @@ def describe(ctx, r, notes, first_of_type):
         if got:
             return "declaration", got[0], got[1]
     code = next((x.strip() for x in (lines[i - 1] for i in range(a, b + 1)) if x.strip() and not x.strip().startswith(("//", "/*", "*"))), first)
+    if ctx.lang == "rust" and re.match(r"^(?:unsafe\s+)?impl\b", code):
+        hdr = clean(code.split("{", 1)[0])[:60]
+        return "declaration", hdr or "Implementation block", "A trait or inherent implementation block."
     ms = re.match(r"^(?:template\s*<.*>\s*)?(struct|class|enum class|enum|union)\s+(\w+)\b[^;(]*(\{|$)", code)
     if ms:
         return "class", f"{ms.group(1)} {ms.group(2)}", (
@@ -615,6 +1018,8 @@ def _normalize(ctx, runs):
 
 
 def _pre_ok(ctx, it):
+    if ctx.lang == "rust":
+        return it["typ"] in ("cmt", "inc")
     body = [ctx.lines[i - 1] for i in range(it["a"], it["b"] + 1) if ctx.lines[i - 1].strip() and ctx.kind[i - 1] != "comment"]
     if it["typ"] == "decl":
         return bool(body) and all(FWD.match(x) or FWDNS.match(x) for x in body)
@@ -734,7 +1139,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     paths = [(r[0], r[1] or "cpp") for r in con.execute(
-        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python', 'typescript', 'javascript') ORDER BY path", (cid,))]
+        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python', 'typescript', 'javascript', 'rust') ORDER BY path", (cid,))]
     cfg = resolve_config(config, repo=repo, knowledge=knowledge)
     s = settings(cfg)
     comments.configure(cfg.comments, cfg.comment_labels)

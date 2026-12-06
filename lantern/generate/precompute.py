@@ -19,11 +19,15 @@ from collections import Counter
 from lantern import comments
 from lantern.check import FUNCTION_SECTIONS_OVER, code_lines
 from lantern.config import resolve_config
+from lantern.kinds import (
+    FUNCTION_KINDS_SET as FUNC_KINDS,
+    TYPE_NOTE_KINDS_SET,
+    TYPE_SYMBOL_KINDS,
+)
 from lantern.prepare.util import IndexView, folder_of, is_function, settings, tokens
 from lantern.fill import LIBS as DEFAULT_LIBS
 
 DASH_MAP = {0x2014: "-", 0x2013: "-"}
-FUNC_KINDS = {"function", "method", "constructor", "destructor", "function_template"}
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*<([^>]+)>')
 PY_IMPORT_RE = re.compile(r'^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_]*)|import\s+([A-Za-z_][A-Za-z0-9_]*))')
 BOLD_TERM_RE = re.compile(r'\*\*([A-Za-z][A-Za-z0-9 _\-/]{2,40})\*\*\s*(?::|-|is\b|are\b|refers\b)')
@@ -98,7 +102,8 @@ _DIRECTIVE_NOISE_RE = re.compile(
 _CODE_PUNCT_RE = re.compile(r"(?:;\s*$|[{}]|==|!=|<=|>=|->|::|\+=|-=|\w+\s*=\s*[^=]|\b\w+\s*\([^)]*\)\s*;?\s*$)")
 _CODE_START_RE = re.compile(
     r"^\s*(?:#\s*(?:include|define|ifdef|ifndef|endif|pragma)\b|"
-    r"(?:if|for|while|switch|return|def|class|import|from|using|typedef|namespace|struct|template)\b)"
+    r"(?:if|for|while|switch|return|def|class|import|from|using|typedef|namespace|struct|template|"
+    r"fn|pub|let|match|impl|enum|trait|mod|use|loop|unsafe|async)\b)"
 )
 _DOXY_ARG_TAG_RE = re.compile(r"[@\\](?:param(?:\[(?:in|out|in,out)\])?|tparam|file|retval|throw|throws|exception|see|sa|ref|ingroup|defgroup|addtogroup|relates|fn|var|class|struct)\s+\S+", re.I)
 _DOXY_BARE_TAG_RE = re.compile(r"[@\\](?:brief|details|return|returns|note|warning|deprecated|since|author|date|copyright|pre|post|invariant|par|code|endcode|p|c|a|b|e)\b", re.I)
@@ -258,13 +263,13 @@ def _tarjan_scc(nodes, adj):
 
 def _detect_externals(ix, cfg):
     """Detect external libraries included or imported by indexed files, with file evidence."""
-    patterns = []
+    cfg_patterns = []
     if cfg and getattr(cfg, "libraries", None):
         for name, pat in sorted(cfg.libraries.items()):
-            patterns.append((name, re.compile(pat)))
+            cfg_patterns.append((name, re.compile(pat)))
+    compiled = list(cfg_patterns)
     for pat, name in DEFAULT_LIBS:
-        patterns.append((name, re.compile(pat)))
-    compiled = patterns
+        compiled.append((name, re.compile(pat)))
 
     found_prefixes = {}  # lib_name -> set of include prefixes
     found_files = {}     # lib_name -> set of source paths
@@ -272,6 +277,31 @@ def _detect_externals(ix, cfg):
     other_py = Counter()
     indexed_stems = {os.path.splitext(os.path.basename(p))[0] for p in ix.file_by_path}
     indexed_roots = {p.split("/")[0] for p in ix.file_by_path if "/" in p}
+
+    # Generic backend external_use facts (works for Rust and any future backend emitting them)
+    fact_rows = []
+    if hasattr(ix, "facts"):
+        for ft in ix.facts("external_use"):
+            p = ix.path(ft["file_id"]) if ft.get("file_id") is not None else None
+            val = (ft.get("value") or "").strip()
+            if p and val:
+                fact_rows.append((p, val))
+    elif getattr(ix, "db", None) is not None:
+        try:
+            for p, val in ix.db.execute(
+                "SELECT f.path, ft.value FROM facts ft JOIN files f ON f.id=ft.file_id "
+                "WHERE ft.commit_id=? AND ft.kind='external_use'",
+                (ix.cid,),
+            ):
+                if p and (val or "").strip():
+                    fact_rows.append((p, val.strip()))
+        except sqlite3.OperationalError:
+            pass
+    for path, val in fact_rows:
+        matched_name = next((name for name, rx in cfg_patterns if rx.search(val)), None)
+        lib_name = matched_name or val
+        found_prefixes.setdefault(lib_name, set()).add(val)
+        found_files.setdefault(lib_name, set()).add(path)
 
     for path, frow in sorted(ix.file_by_path.items()):
         text = frow.get("text") or ""
@@ -585,7 +615,7 @@ def concept_dossier(pkg_dir, max_symbols_per_cluster=8, max_docs=25):
 
     decls_by_file = {}
     for d in decls_rows:
-        if d.get("kind") in FUNC_KINDS or d.get("kind") in ("class", "struct", "enum", "class_template"):
+        if d.get("kind") in FUNC_KINDS | TYPE_NOTE_KINDS_SET:
             decls_by_file.setdefault(d["path"], []).append(d)
 
     # Map file -> document sections mentioning it (excluding process/review/agent docs)
@@ -827,9 +857,9 @@ def _cpp_func_statements(con, cid, fid, start_line, end_line):
             cur = by_idx[cur][1]
         if nested:
             continue
-        if kind in ("for", "range_for", "while", "do"):
+        if kind in ("for", "range_for", "while", "do", "loop"):
             sk = "loop"
-        elif kind in ("if", "switch", "try", "catch", "throw"):
+        elif kind in ("if", "switch", "match", "try", "catch", "throw"):
             sk = "check"
         elif kind in ("return",):
             sk = "return"
@@ -1159,7 +1189,7 @@ def extract_glossary_candidates(pkg_dir, index_path, limit=60):
                 )}
                 if not core_paths:
                     core_paths = set(fpaths.values()) - test_paths
-                type_kinds = ("class", "struct", "class_template", "enum", "concept", "typedef", "type_alias")
+                type_kinds = tuple(sorted(TYPE_SYMBOL_KINDS))
                 placeholders = ",".join("?" for _ in type_kinds)
                 sym_rows = con.execute(
                     f"SELECT id, name, qualified_name, file_id, documentation FROM symbols "
@@ -1248,7 +1278,6 @@ REL_WEIGHTS = {
     "includes": 0.3,
     "uses": 0.2,
 }
-TYPE_SYMBOL_KINDS = {"class", "struct", "class_template", "enum", "concept", "union", "typedef", "type_alias"}
 
 
 def select_by_mass_and_tokens(ranked, fmt_fn, edge_mass=0.70, min_k=2, max_tokens=80):
