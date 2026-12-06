@@ -756,8 +756,11 @@
     const btn = mk("button", "ai-btn", '<span class="ai-dot off"></span>AI');
     btn.id = "ai-btn"; btn.type = "button"; btn.title = "Connect or open AI assistant";
     btn.addEventListener("click", () => { if (!ST.connected) openConnectModal(); else openDrawer(!ST.drawerOpen); });
+    const xport = top.querySelector && top.querySelector(".xport");
     const help = document.getElementById("help-btn");
-    if (help && help.parentNode === top) top.insertBefore(btn, help); else top.appendChild(btn);
+    if (xport && xport.parentNode === top) top.insertBefore(btn, xport);
+    else if (help && help.parentNode === top) top.insertBefore(btn, help);
+    else top.appendChild(btn);
   }
   function detectTarget(node) {
     if (!node || typeof node.closest !== "function") return null;

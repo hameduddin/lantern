@@ -940,6 +940,8 @@
     { g: "Diagrams", id: "margins", label: "White space around a diagram", choices: [["on", "roomy"], ["off", "tight"]], dflt: "on" },
     { g: "Architecture", id: "archview", label: "Architecture opens as", choices: [["layers", "layers"], ["matrix", "matrix"], ["focus", "focus"]], dflt: "layers", when: function () { return HAS_LAYERS; } },
     { g: "Architecture", id: "archout", label: "Tests, tools and other files", choices: [["on", "shown in a strip"], ["off", "hidden"]], dflt: "on", when: function () { return HAS_LAYERS; } },
+    { g: "Code", id: "notes", label: "Code annotations (A)", choices: ONOFF, dflt: "on",
+      get: function () { return SET.notes ? "on" : "off"; }, set: function (v) { setNotes(v === "on"); } },
     { g: "Code", id: "fold", label: "Fold boilerplate", choices: ONOFF, dflt: "on" },
     { g: "Code", id: "rawhl", label: "Syntax colours in the raw view", choices: ONOFF, dflt: "on",
       get: function () { return SET.rawhl === false ? "off" : "on"; }, set: function (v) { SET.rawhl = v === "on"; } },
@@ -4084,16 +4086,15 @@
     var id = tid(href), fs = factsFor(id), out = [];
     if (fs.length) BADGES.forEach(function (fn) { (fn(id, fs) || []).forEach(function (b) { out.push(b); }); });
     var acts = ACTIONS.filter(function (a) { return a.run && (!a.when || a.when(id)); });
-    var rv = revPanelHtml(href, id);
-    if (!out.length && !acts.length) return rv;
-    return rv + '<div class="acts">' + out.map(function (b) { return '<span class="badge" title="' + esc(b.title || "") + '">' + esc(b.text) + "</span>"; }).join("") +
+    if (!out.length && !acts.length) return "";
+    return '<div class="acts">' + out.map(function (b) { return '<span class="badge" title="' + esc(b.title || "") + '">' + esc(b.text) + "</span>"; }).join("") +
       acts.map(function (a) { return '<button type="button" data-act="' + esc(a.id) + '" data-of="' + esc(href) + '" title="' + esc(a.title || a.label) + '">' + esc(a.label) + "</button>"; }).join("") + "</div>";
   }
   function extBottom(href) {
     var id = tid(href);
     return TABS.filter(function (t) { return t.render && (!t.when || t.when(id)); }).map(function (t) {
       return "<h3>" + esc(typeof t.label === "function" ? t.label(id) : t.label || t.id) + "</h3>" + t.render(href, id);
-    }).join("");
+    }).join("") + revBottomCardHtml(id);
   }
   registerBadge(function (id, fs) {
     var by = {};
@@ -4101,7 +4102,12 @@
     return Object.keys(by).map(function (k) { return { text: k + (by[k] > 1 ? " " + by[k] : ""), title: "facts of kind " + k + " about " + id }; });
   });
   window.Lantern = { registerTab: registerTab, registerAction: registerAction, registerBadge: registerBadge, factsFor: factsFor, id: tid };
-  function setPanel(href, html) { $("panel").innerHTML = extTop(href) + html + extBottom(href); eqFit($("panel")); paint($("panel")); }
+  function setPanel(href, html) {
+    revRenderSideChip(tid(href));
+    $("panel").innerHTML = extTop(href) + html + extBottom(href);
+    eqFit($("panel"));
+    paint($("panel"));
+  }
 
 
   // ------------------------------------------------------------------ text in the diagram boxes
@@ -6029,12 +6035,79 @@
     c.filesReviewed = Object.keys(seenFile).length;
     return c;
   }
+  var MORE_MODE_LABELS = { index: "Index", docs: "Docs", stats: "Stats", reviews: "Reviews" };
+  function moreModesToggle(on) {
+    var m = $("more-modes"), b = $("more-modes-btn");
+    if (!m || !b) return;
+    if (on == null) on = m.hidden;
+    m.hidden = !on;
+    b.setAttribute("aria-expanded", on ? "true" : "false");
+  }
   function revUpdateNavBadge() {
-    var link = $("modes") && $("modes").querySelector ? $("modes").querySelector('a[data-mode="reviews"]') : null;
-    if (!link) return;
     var c = revStatusCounts();
     var openFlags = c.question + c.suspect + c.follow_up;
-    link.innerHTML = "Reviews" + (openFlags ? '<span class="rv-badge" title="' + openFlags + ' open flags">' + openFlags + "</span>" : (c.total ? '<span class="rv-badge">' + c.total + "</span>" : ""));
+    var badge = openFlags ? '<span class="rv-badge" title="' + openFlags + ' open flags">' + openFlags + "</span>" : (c.total ? '<span class="rv-badge">' + c.total + "</span>" : "");
+    var mm = $("more-modes");
+    var link = mm && mm.querySelector ? mm.querySelector('a[data-mode="reviews"]') : null;
+    if (link) link.innerHTML = "<span>Reviews</span>" + badge;
+    var mb = $("more-modes-btn");
+    if (mb) {
+      var activeLbl = MORE_MODE_LABELS[MODE] || "More";
+      mb.innerHTML = esc(activeLbl) + (openFlags ? ' <span class="rv-badge" title="' + openFlags + ' open flags">' + openFlags + "</span>" : "") + " &#9662;";
+      if (mb.classList) mb.classList.toggle("on", !!MORE_MODE_LABELS[MODE]);
+    }
+  }
+  function revSideMenuToggle(on) {
+    var m = $("side-rev") && $("side-rev").querySelector ? $("side-rev").querySelector(".rv-menu") : null;
+    var b = $("side-rev") && $("side-rev").querySelector ? $("side-rev").querySelector(".rv-chip") : null;
+    if (!m || !b) return;
+    if (on == null) on = m.hidden;
+    m.hidden = !on;
+    b.setAttribute("aria-expanded", on ? "true" : "false");
+  }
+  function revRenderSideChip(target) {
+    var box = $("side-rev");
+    if (!box) return;
+    if (!target || target === "stats" || target === "docs" || target === "reviews") {
+      box.innerHTML = "";
+      return;
+    }
+    var r = revPrimary(target);
+    var curSt = r ? (r.status || "") : "";
+    var labels = { reviewed: "&#10003; Reviewed", question: "? Question", suspect: "! Suspect", follow_up: "Follow-up" };
+    var chipLbl = curSt ? labels[curSt] : (r && r.body ? "Note" : "Review");
+    var hasNote = !!(r && r.body);
+    box.innerHTML = '<button type="button" class="rv-chip' + (curSt ? " st-" + curSt : "") + '" data-rvchip="1" aria-haspopup="true" aria-expanded="false" title="Review status and notes (r: reviewed, q: question)">' +
+      chipLbl + ' &#9662;</button><div class="rv-menu" role="menu" hidden>' +
+      REV_STATUSES.map(function (s) {
+        return '<button type="button" role="menuitem" class="' + (curSt === s[0] ? "on" : "") + '" data-rvst="' + s[0] + '" data-rvt="' + esc(target) + '">' +
+          '<span class="rv-dot st-' + s[0] + '"></span>' + s[1] + (curSt === s[0] ? " &#10003;" : "") + "</button>";
+      }).join("") +
+      (curSt ? '<button type="button" role="menuitem" data-rvst="" data-rvt="' + esc(target) + '">Clear status</button>' : "") +
+      '<div class="rv-msep"></div>' +
+      '<button type="button" role="menuitem" data-rvedit="' + esc(target) + '">' + (hasNote ? "Edit note..." : "+ Add note...") + "</button></div>";
+  }
+  function revBottomCardHtml(target) {
+    if (!target || target === "stats" || target === "docs" || target === "reviews") return "";
+    var r = revPrimary(target);
+    var editing = REV.editingTarget === target;
+    var stale = revIsStale(r);
+    if (!editing && !(r && (r.body || (r.tags && r.tags.length) || stale))) return "";
+    if (editing) {
+      return '<div class="rv-bottom"><div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b></div>' +
+        '<form class="rv-editor" data-rvform="' + esc(target) + '">' +
+        '<textarea name="body" placeholder="Write your review note (stays in this browser unless exported)...">' + esc(r ? r.body : "") + "</textarea>" +
+        '<input type="text" name="tags" placeholder="Tags (comma-separated, e.g. perf, safety)" value="' + esc(r && r.tags ? r.tags.join(", ") : "") + '">' +
+        '<div class="rv-edrow"><button type="submit" class="rv-btn prim">Save note</button>' +
+        '<button type="button" class="rv-btn" data-rvcancel="1">Cancel</button>' +
+        (r ? '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button>' : "") + "</div></form></div></div>";
+    }
+    return '<div class="rv-bottom"><div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b><span>' + esc(String(r.updated_at || "").slice(0, 10)) + "</span>" +
+      (stale ? '<span class="rv-stale">Changed since review</span>' : "") +
+      '<button type="button" class="rv-btn" style="margin-left:auto" data-rvedit="' + esc(target) + '">Edit</button>' +
+      '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button></div>' +
+      (r.body ? '<p class="rv-note-text">' + esc(r.body) + "</p>" : "") +
+      (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div></div>";
   }
   function revDotHtml(target) {
     var r = revPrimary(target);
@@ -6544,6 +6617,12 @@
     Array.prototype.forEach.call($("modes").querySelectorAll("a"), function (a) {
       a.classList.toggle("on", a.getAttribute("data-mode") === MODE);
     });
+    if ($("more-modes") && $("more-modes").querySelectorAll) {
+      Array.prototype.forEach.call($("more-modes").querySelectorAll("a"), function (a) {
+        a.classList.toggle("on", a.getAttribute("data-mode") === MODE);
+      });
+    }
+    revUpdateNavBadge();
     $("view").scrollTop = 0;
     $("panel").scrollTop = 0;
     CV = null;
@@ -6740,11 +6819,14 @@
     }
     applyVopts();
     $("ptitle").textContent = D.project.title;
-    $("commit").textContent = (D.project.commit || "").slice(0, 12) + (D.project.branch ? " on " + D.project.branch : "");
-    $("commit").title = "The commit this page shows";
+    var cInfo = (D.project.commit || "").slice(0, 12) + (D.project.branch ? " on " + D.project.branch : "");
+    if ($("home")) $("home").title = D.project.title + (cInfo ? " (" + cInfo + ")" : "") + " - Back to the overview";
+    if ($("commit")) { $("commit").textContent = cInfo; $("commit").title = "The commit this page shows"; }
     $("modes").hidden = false;
     if (!HAS_LAYERS) Array.prototype.forEach.call($("modes").querySelectorAll('[data-mode="build"]'), function (a) { a.hidden = true; });
-    if (D.docs.length) Array.prototype.forEach.call($("modes").querySelectorAll('[data-mode="docs"]'), function (a) { a.hidden = false; });
+    if (D.docs.length && $("more-modes") && $("more-modes").querySelectorAll) {
+      Array.prototype.forEach.call($("more-modes").querySelectorAll('[data-mode="docs"]'), function (a) { a.hidden = false; });
+    }
     revInit();
     revUpdateNavBadge();
     applyLayout();
@@ -6760,11 +6842,12 @@
     lkInit();
     window.addEventListener("hashchange", render);
     window.addEventListener("pagehide", logFlush);
-    $("notes").addEventListener("change", function () { setNotes(!!this.checked); });
+    if (cb && cb.addEventListener) cb.addEventListener("change", function () { setNotes(!!this.checked); });
     xpInit();
     $("help-btn").addEventListener("click", function () {
       logEv("help", "open");
       if (isCanvas()) { lkOpen("help", false); return; }
+      revRenderSideChip("");
       $("panel").innerHTML = helpPanel(); $("panel").scrollTop = 0;
       if (!SET.panel) togglePanel();
     });
@@ -6865,6 +6948,11 @@
       if (vr) { e.preventDefault(); e.stopPropagation(); voptReset(vr.getAttribute("data-vreset") === "undo"); return; }
       var vo = t.closest("[data-vopt]");
       if (vo) { e.preventDefault(); voptSet(vo.getAttribute("data-vopt"), vo.getAttribute("data-v")); return; }
+      if (t.closest("#more-modes-btn")) { e.preventDefault(); moreModesToggle(); return; }
+      if (t.closest("#more-modes a")) { moreModesToggle(false); }
+      else if (!t.closest("#more-modes")) { moreModesToggle(false); }
+      if (t.closest("[data-rvchip]")) { e.preventDefault(); revSideMenuToggle(); return; }
+      if (!t.closest("#side-rev")) { revSideMenuToggle(false); }
       if (t.closest("#export-btn")) { e.preventDefault(); xpToggle(); return; }
       var xb = t.closest("[data-xp]");
       if (xb) { e.preventDefault(); xpSave(xb.getAttribute("data-xp")); return; }
@@ -6879,10 +6967,14 @@
       var rved = t.closest("[data-rvedit]");
       if (rved) {
         e.preventDefault();
+        revSideMenuToggle(false);
         REV.editingTarget = rved.getAttribute("data-rvedit");
         revRefreshAll();
         var rta = document.querySelector(".rv-editor textarea");
-        if (rta) rta.focus();
+        if (rta) {
+          if (rta.scrollIntoView) rta.scrollIntoView({ block: "nearest" });
+          rta.focus();
+        }
         return;
       }
       var rvpo = t.closest("[data-rvpopopen]");
@@ -7065,7 +7157,9 @@
       var k = e.key, cv = isCanvas();
       if (k === "Escape") {
         e.preventDefault();
-        if ($("xmenu") && !$("xmenu").hidden) xpToggle(false);
+        if ($("more-modes") && !$("more-modes").hidden) moreModesToggle(false);
+        else if ($("side-rev") && $("side-rev").querySelector && $("side-rev").querySelector(".rv-menu:not([hidden])")) revSideMenuToggle(false);
+        else if ($("xmenu") && !$("xmenu").hidden) xpToggle(false);
         else if (FOCUS) setFocus(false);
         else if ($("moremenu") && $("moremenu").parentNode) closeMoreMenu();
         else if ($("ladmenu") && $("ladmenu").parentNode) closeLadderMenu();
