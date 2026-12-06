@@ -1,4 +1,4 @@
-"""Command line: lantern index | prepare | packs | checks | generate | build-db | build | reanchor | stamp | check | fill-regions | serve | info."""
+"""Command line: lantern index | prepare | packs | checks | generate | plain | build-db | build | reanchor | stamp | check | fill-regions | serve | info."""
 
 import argparse
 import os
@@ -113,8 +113,29 @@ def main(argv=None):
     p.add_argument("--llm-context-tokens", type=int, help="auto-scale batch token budgets for small-context local models (e.g. 8192)")
     p.add_argument("--update", action="store_true",
                    help="incremental update: re-anchor shifted regions, prune deleted files, place new files, and regenerate only stale items")
+    p.add_argument("--plain", action="store_true",
+                   help="run a plain-English LLM rewrite pass over generated knowledge prose")
     p.add_argument("--dry-run", action="store_true", help="print the exact query plan and exit without calling any LLM")
     p.add_argument("--json", action="store_true", help="with --dry-run, print the query plan as JSON")
+    p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
+
+    p = sub.add_parser("plain", help="rewrite knowledge prose in plain English using an LLM")
+    p.add_argument("knowledge", help="knowledge directory to rewrite in plain English")
+    p.add_argument("--backend",
+                   choices=["none", "claude-cli", "agy-cli", "anthropic-api", "openai", "deepseek",
+                            "gemini", "gemini-api", "openai-compat", "cmd"],
+                   default="claude-cli", help="stateless LLM backend (default claude-cli)")
+    p.add_argument("--model", help="model name for the plain-English pass (defaults to backend's fast model)")
+    p.add_argument("--backend-cmd", dest="backend_cmd",
+                   help="shell command for --backend cmd (JSON on stdin -> JSON on stdout)")
+    p.add_argument("--base-url", help="base URL for --backend openai-compat (e.g. local Ollama/vLLM)")
+    p.add_argument("--cache", help="cache directory for LLM query responses")
+    p.add_argument("--workers", type=int, default=4, help="parallel workers for batch queries (default 4)")
+    p.add_argument("--only", help="optional category or file-glob filter (e.g. files,symbols or src/**)")
+    p.add_argument("--batch-tokens", type=int, default=8000, help="target input tokens per batch query (default 8000)")
+    p.add_argument("--llm-timeout", type=int, default=240, help="per-call LLM timeout in seconds (default 240)")
+    p.add_argument("--dry-run", action="store_true", help="print the rewrite plan and exit without calling any LLM")
+    p.add_argument("--json", action="store_true", help="with --dry-run, print the rewrite summary as JSON")
     p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
 
     p = sub.add_parser("serve", help="serve the web page for an index")
@@ -206,6 +227,8 @@ def main(argv=None):
     p.add_argument("--base-url", help="base URL for --backend openai-compat")
     p.add_argument("--workers", type=int, default=4, help="parallel workers for batch queries (default 4)")
     p.add_argument("--skip-documented", action="store_true", help="skip symbols that already have a doc comment in source")
+    p.add_argument("--plain", action="store_true",
+                   help="run a plain-English LLM rewrite pass over knowledge and region prose before building the viewer")
     p.add_argument("--no-fill", action="store_true", help="skip deterministic fill-regions step")
     p.add_argument("--embed-db", action="store_true", help="embed the knowledge database in the Export menu")
     p.add_argument("--snapshot", action="store_true", help="embed the indexed source files at HEAD in the Export menu")
@@ -266,11 +289,14 @@ def main(argv=None):
         return 0 if r.get("pass") else 1
     if a.cmd == "generate":
         import json
+
         from lantern.generate.driver import run_generation
         from lantern.generate.llm import LLMError
 
         if not os.path.isdir(a.package) or not os.path.isfile(os.path.join(a.package, "MANIFEST.json")):
             sys.exit(f"lantern generate: {a.package!r} is not a lantern prepare package")
+        if a.plain and a.backend == "none":
+            sys.exit("lantern generate: --plain requires an LLM backend (pass --backend other than none)")
         repo = a.repo
         if not repo:
             with open(os.path.join(a.package, "MANIFEST.json"), encoding="utf-8") as f:
@@ -304,6 +330,7 @@ def main(argv=None):
             "llm_max_tokens": a.llm_max_tokens,
             "llm_context_tokens": a.llm_context_tokens,
         }
+        log = (lambda _: None) if (a.dry_run and a.json) else (lambda m: print(m, flush=True))
         try:
             res = run_generation(
                 a.package, a.knowledge, repo, level=a.level, only=a.only,
@@ -313,10 +340,57 @@ def main(argv=None):
                 skip_documented=a.skip_documented, audit_n=a.audit,
                 workers=a.workers, settings_overrides=gen_overrides,
                 dry_run=a.dry_run, config=a.config, update=a.update,
-                log=(lambda _: None) if (a.dry_run and a.json) else (lambda m: print(m, flush=True)),
+                log=log,
             )
+            if a.plain:
+                from lantern.generate.plain import run_plain
+
+                plain_res = run_plain(
+                    a.knowledge,
+                    backend_name=a.backend,
+                    model=a.model_fast,
+                    cmd=a.backend_cmd,
+                    base_url=a.base_url,
+                    cache_dir=a.cache,
+                    workers=a.workers,
+                    dry_run=a.dry_run,
+                    timeout=a.llm_timeout or 240,
+                    config=a.config,
+                    log=log,
+                )
+                if a.dry_run and a.json:
+                    res["plain"] = plain_res
         except (LLMError, ValueError) as e:
             sys.exit(f"lantern generate: {e}")
+        if a.dry_run and a.json:
+            print(json.dumps(res, indent=2, sort_keys=True))
+        return 0
+    if a.cmd == "plain":
+        if not os.path.isdir(a.knowledge):
+            sys.exit(f"lantern plain: no such directory: {a.knowledge}")
+        import json
+
+        from lantern.generate.llm import LLMError
+        from lantern.generate.plain import run_plain
+        log = (lambda _: None) if (a.dry_run and a.json) else (lambda m: print(m, flush=True))
+        try:
+            res = run_plain(
+                a.knowledge,
+                backend_name=a.backend,
+                model=a.model,
+                cmd=a.backend_cmd,
+                base_url=a.base_url,
+                cache_dir=a.cache,
+                workers=a.workers,
+                only=a.only,
+                dry_run=a.dry_run,
+                batch_tokens=a.batch_tokens,
+                timeout=a.llm_timeout,
+                config=a.config,
+                log=log,
+            )
+        except (LLMError, ValueError) as e:
+            sys.exit(f"lantern plain: {e}")
         if a.dry_run and a.json:
             print(json.dumps(res, indent=2, sort_keys=True))
         return 0
@@ -424,6 +498,8 @@ def main(argv=None):
             sys.exit(f"no such directory: {a.repo}")
         if bool(a.out) == bool(a.out_dir):
             sys.exit("lantern run: give exactly one of --out <page.html> or --dir <outdir>")
+        if a.plain and a.backend == "none":
+            sys.exit("lantern run: --plain requires an LLM backend (pass --backend other than none)")
         work = os.path.abspath(a.work or os.path.join(os.path.dirname(os.path.abspath(a.out or a.out_dir)), ".lantern-work"))
         os.makedirs(work, exist_ok=True)
         idx_db = os.path.join(work, "index.sqlite")
@@ -455,6 +531,24 @@ def main(argv=None):
         if not a.no_fill:
             log("==> [4/6] fill-regions")
             fill_run(kdir, idx_db, a.repo, write=True, log=log, config=a.config)
+        if a.plain:
+            from lantern.generate.plain import run_plain
+
+            log("==> [4b/6] plain-english pass")
+            try:
+                run_plain(
+                    kdir,
+                    backend_name=a.backend,
+                    model=a.model_fast,
+                    cmd=a.backend_cmd,
+                    base_url=a.base_url,
+                    cache_dir=cache_dir,
+                    workers=a.workers,
+                    config=a.config,
+                    log=log,
+                )
+            except (LLMError, ValueError) as e:
+                sys.exit(f"lantern run: {e}")
         log("==> [5/6] build-db")
         build_db(idx_db, kdir, kdb_path, math_dir=a.math, log=log, config=a.config)
         log("==> [6/6] build")

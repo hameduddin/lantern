@@ -37,7 +37,7 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
 
 ## Commands
 
-    lantern run      <repo> (--out <page.html> | --dir <outdir>) [--level 0..4] [--only <scope>] [--update]
+    lantern run      <repo> (--out <page.html> | --dir <outdir>) [--level 0..4] [--only <scope>] [--update] [--plain]
                      [--backend <claude-cli|agy-cli|anthropic-api|openai|deepseek|gemini|openai-compat|cmd|none>]
                      [--workers N] [--skip-documented] [--embed-db] [--math <dir>] [--compdb <file>] [--config lantern.toml]
     lantern index    <repo> --db <name.index.sqlite> [--compdb <compile_commands.json>] [--config lantern.toml] [--jobs N]
@@ -45,8 +45,9 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
     lantern packs    <package> (--knowledge <dir> | --pilot --files <a,b,...|@list>) --pack-tokens N [--style <card.md>]
     lantern checks   <package> <check> [options] [--out <result.json>]      # exit 0 pass, 1 fail
     lantern generate <package> --knowledge <repo>/docs/lantern [--repo <repo>] --level <0..4>
-                     [--only <scope>] [--update] [--backend <claude-cli|agy-cli|anthropic-api|openai|deepseek|gemini|openai-compat|cmd|none>]
+                     [--only <scope>] [--update] [--plain] [--backend <claude-cli|agy-cli|anthropic-api|openai|deepseek|gemini|openai-compat|cmd|none>]
                      [--model-high <m>] [--model-fast <m>] [--skip-documented] [--audit N] [--workers N] [--dry-run]
+    lantern plain    <knowledge> [--backend <name>] [--model <m>] [--only <filter>] [--workers N] [--dry-run] [--json]
     lantern build-db --index <name.index.sqlite> --knowledge <repo>/docs/lantern --math <repo>/docs/math
                      --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
     lantern build    --db <name.lantern.sqlite> (--out <page.html> | --dir <outdir>) [--cache <dir>] [--dot <path>] [--texbin <dir>]
@@ -617,6 +618,11 @@ hash under `.lantern-cache/llm/` (override with `--cache`), human-reviewed items
 to `N` notes against their exact source lines. Backends: `claude-cli` (single-shot `--tools ""`),
 `anthropic-api`, `openai-compat` (OpenAI, Ollama, vLLM), `gemini-api`, or `cmd` (`--backend-cmd`,
 JSON on stdin -> JSON on stdout).
+
+**Plain-English rewrite (`lantern plain`, `--plain`).** `lantern plain <knowledge>` runs an LLM pass that
+rewrites jargon-heavy knowledge prose into clearer plain English while preserving `[[links]]`, math, and
+human-reviewed items. Passing `--plain` to `lantern generate` or `lantern run` runs this pass automatically
+(after `fill-regions` and before `build-db` in `lantern run`).
 
 **Chunked folder builds (`lantern build --dir <outdir>`).** For large codebases where a single HTML
 file becomes heavy, `--dir <outdir>` writes a lightweight `index.html` plus `data/*.js` chunks
