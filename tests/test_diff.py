@@ -18,6 +18,7 @@ from lantern.diff import (
     DEFAULT_MAX_PATCH_FILE_LINES,
     DiffError,
     compute_diff,
+    format_diff_markdown,
     format_diff_text,
     parse_rev_args,
     resolve_and_compute_diff,
@@ -385,6 +386,38 @@ class CommitDiffTests(unittest.TestCase):
             same_diff = compute_diff(ix2, kdb2, kdb_path=kdb2, old_kdb_path=ix2)
             self.assertEqual(same_diff["dependencies"]["layer_breaks_added"], [])
             self.assertEqual(same_diff["dependencies"]["layer_breaks_removed"], [])
+
+            # Markdown formatter + CI gate (--fail-on-layer-break returns 2 when new break added, 0 when none)
+            md = format_diff_markdown(diff)
+            self.assertIn("## Lantern Architecture Diff", md)
+            self.assertIn("### New Layer Breaks (1)", md)
+            self.assertIn("`core.py`", md)
+            self.assertIn("<details><summary>Changed files", md)
+
+            md_out = os.path.join(td, "pr-summary.md")
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc_fail = cli_main([
+                    "diff", "--from-db", kdb1, "--to-db", kdb2, "--kdb", kdb2,
+                    "--markdown", "--out", md_out, "--fail-on-layer-break",
+                ])
+            self.assertEqual(rc_fail, 2)
+            self.assertIn("CI gate failed: 1 new layer break", err.getvalue())
+            with open(md_out, encoding="utf-8") as f:
+                written_md = f.read()
+            self.assertIn("### New Layer Breaks (1)", written_md)
+
+            # Same DB vs same DB has 0 new breaks -> CI gate passes (exit 0)
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc_ok = cli_main([
+                    "diff", "--from-db", kdb2, "--to-db", kdb2, "--kdb", kdb2,
+                    "--markdown", "--fail-on-layer-break",
+                ])
+            self.assertEqual(rc_ok, 0)
+
+            # --json and --markdown together must be rejected
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                cli_main(["diff", "--from-db", kdb1, "--to-db", kdb2, "--json", "--markdown"])
 
 
 if __name__ == "__main__":

@@ -1587,3 +1587,208 @@ def format_diff_text(diff: dict[str, Any], *, stat_only: bool = False, max_items
             lines.append(f"  ! {st}{r['target']} ({r['reason']}): {r['body'][:100]}")
 
     return "\n".join(lines)
+
+
+def _md_cell(text: Any) -> str:
+    """Escape text safely for a Markdown table cell."""
+    return str(text or "").replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip()
+
+
+def _md_code(text: Any) -> str:
+    """Wrap text in an inline Markdown code span safe against backticks and table pipes."""
+    s = _md_cell(text)
+    if not s:
+        return "` `"
+    # Use a backtick fence longer than any backtick run inside s
+    runs = re.findall(r"`+", s)
+    fence = "`" * (max((len(r) for r in runs), default=0) + 1)
+    pad = " " if s.startswith("`") or s.endswith("`") else ""
+    return f"{fence}{pad}{s}{pad}{fence}"
+
+
+def format_diff_markdown(
+    diff: dict[str, Any],
+    *,
+    stat_only: bool = False,
+    max_items: int = 30,
+    title: str = "Lantern Architecture Diff",
+) -> str:
+    """Format a diff payload as a GitHub/GitLab-ready Markdown PR summary."""
+    cf = diff.get("from") or {}
+    ct = diff.get("to") or {}
+    s = diff.get("summary") or {}
+    files = diff.get("files") or {}
+    syms = diff.get("symbols") or {}
+    deps = diff.get("dependencies") or {}
+    kn = diff.get("knowledge") or {}
+
+    from_lbl = cf.get("label") or cf.get("short") or "(from)"
+    to_lbl = ct.get("label") or ct.get("short") or "(to)"
+
+    out = [
+        f"## {title}",
+        "",
+        f"**Range:** {_md_code(from_lbl)} -> {_md_code(to_lbl)}",
+        "",
+    ]
+
+    for w in diff.get("warnings") or []:
+        out.append(f"> **Warning:** {_md_cell(w)}")
+    if diff.get("warnings"):
+        out.append("")
+
+    # Compact summary table
+    out += [
+        "| Metric | Change |",
+        "| --- | --- |",
+        (
+            f"| Files | +{s.get('files_added', 0)} added, ~{s.get('files_modified', 0)} modified, "
+            f"-{s.get('files_removed', 0)} removed, R{s.get('files_renamed', 0)} renamed |"
+        ),
+        f"| Lines | +{s.get('lines_added', 0)} / -{s.get('lines_removed', 0)} |",
+        (
+            f"| Symbols | +{s.get('symbols_added', 0)} added, ~{s.get('symbols_modified', 0)} modified, "
+            f"-{s.get('symbols_removed', 0)} removed, >{s.get('symbols_moved', 0)} moved |"
+        ),
+        f"| File edges | +{s.get('edges_added', 0)} / -{s.get('edges_removed', 0)} |",
+        f"| Layer breaks | +{s.get('layer_breaks_added', 0)} added / -{s.get('layer_breaks_removed', 0)} resolved |",
+    ]
+    if s.get("stale_items") or s.get("orphaned_notes") or s.get("affected_reviews"):
+        out.append(
+            f"| Knowledge & reviews | {s.get('stale_items', 0)} stale, "
+            f"{s.get('orphaned_notes', 0)} orphaned, {s.get('affected_reviews', 0)} affected reviews |"
+        )
+    out.append("")
+
+    # Prominent layer break section (always shown even under --stat if any changed!)
+    breaks_add = deps.get("layer_breaks_added") or []
+    breaks_rem = deps.get("layer_breaks_removed") or []
+    if breaks_add:
+        out += [
+            f"### New Layer Breaks ({len(breaks_add)})",
+            "",
+            "| From | Source Layer | To | Target Layer | Refs |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for b in breaks_add[:max_items]:
+            refs = f"{b.get('includes', 0)} inc, {b.get('calls', 0)} calls, {b.get('other', 0)} other"
+            out.append(
+                f"| {_md_code(b.get('from'))} | {_md_cell(b.get('lfrom'))} | "
+                f"{_md_code(b.get('to'))} | {_md_cell(b.get('lto'))} | {refs} |"
+            )
+        if len(breaks_add) > max_items:
+            out.append(f"\n*... and {len(breaks_add) - max_items} more new layer breaks.*")
+        out.append("")
+
+    if breaks_rem:
+        out += [
+            f"### Resolved Layer Breaks ({len(breaks_rem)})",
+            "",
+            "| From | Source Layer | To | Target Layer |",
+            "| --- | --- | --- | --- |",
+        ]
+        for b in breaks_rem[:max_items]:
+            out.append(
+                f"| {_md_code(b.get('from'))} | {_md_cell(b.get('lfrom'))} | "
+                f"{_md_code(b.get('to'))} | {_md_cell(b.get('lto'))} |"
+            )
+        if len(breaks_rem) > max_items:
+            out.append(f"\n*... and {len(breaks_rem) - max_items} more resolved layer breaks.*")
+        out.append("")
+
+    if stat_only:
+        return "\n".join(out).rstrip() + "\n"
+
+    # Signature changes (high-signal API diff)
+    sig_changes = [x for x in (syms.get("modified") or []) if x.get("signature_changed")]
+    if sig_changes:
+        out += [
+            f"### Signature Changes ({len(sig_changes)})",
+            "",
+            "| Symbol | Kind | File | Old Signature | New Signature |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for x in sig_changes[:max_items]:
+            out.append(
+                f"| {_md_code(x.get('qualified_name') or x.get('name'))} | {_md_cell(x.get('kind'))} | "
+                f"{_md_code(x.get('path'))} | {_md_code(x.get('old_signature') or '-')} | "
+                f"{_md_code(x.get('signature') or '-')} |"
+            )
+        if len(sig_changes) > max_items:
+            out.append(f"\n*... and {len(sig_changes) - max_items} more signature changes.*")
+        out.append("")
+
+    # Collapsible changed files
+    file_rows: list[tuple[str, str, str]] = []
+    for f in files.get("added") or []:
+        file_rows.append(("Added", _md_code(f["path"]), f"+{f.get('lines', 0)}"))
+    for f in files.get("modified") or []:
+        file_rows.append(("Modified", _md_code(f["path"]), f"+{f.get('added_lines', 0)} / -{f.get('removed_lines', 0)}"))
+    for f in files.get("renamed") or []:
+        delta = f"+{f.get('added_lines', 0)} / -{f.get('removed_lines', 0)}" if f.get("modified") else "unchanged"
+        file_rows.append(("Renamed", f"{_md_code(f['old_path'])} -> {_md_code(f['path'])}", delta))
+    for f in files.get("removed") or []:
+        file_rows.append(("Removed", _md_code(f["path"]), f"-{f.get('lines', 0)}"))
+    if file_rows:
+        out += [
+            f"<details><summary>Changed files ({len(file_rows)})</summary>",
+            "",
+            "| Status | Path | Lines |",
+            "| --- | --- | --- |",
+        ]
+        for status, path_md, delta in file_rows[:max_items]:
+            out.append(f"| {status} | {path_md} | {delta} |")
+        if len(file_rows) > max_items:
+            out.append(f"\n*... and {len(file_rows) - max_items} more files.*")
+        out += ["", "</details>", ""]
+
+    # Collapsible changed symbols
+    sym_rows: list[tuple[str, str, str, str]] = []
+    for x in syms.get("added") or []:
+        sym_rows.append(("Added", _md_cell(x.get("kind")), _md_code(x.get("qualified_name")), _md_code(f"{x['path']}:{x.get('line', 0)}")))
+    for x in syms.get("modified") or []:
+        why = []
+        if x.get("signature_changed"):
+            why.append("sig")
+        if x.get("code_changed"):
+            why.append("code")
+        sym_rows.append((f"Modified ({','.join(why) or 'changed'})", _md_cell(x.get("kind")), _md_code(x.get("qualified_name")), _md_code(f"{x['path']}:{x.get('line', 0)}")))
+    for x in syms.get("moved") or []:
+        sym_rows.append(("Moved", _md_cell(x.get("kind")), _md_code(x.get("qualified_name")), f"{_md_code(x['old_path'])} -> {_md_code(x['path'])}"))
+    for x in syms.get("removed") or []:
+        sym_rows.append(("Removed", _md_cell(x.get("kind")), _md_code(x.get("qualified_name")), _md_code(f"{x['path']}:{x.get('line', 0)}")))
+    if sym_rows:
+        out += [
+            f"<details><summary>Changed symbols ({len(sym_rows)})</summary>",
+            "",
+            "| Status | Kind | Symbol | Location |",
+            "| --- | --- | --- | --- |",
+        ]
+        for status, kind, qname, loc in sym_rows[:max_items]:
+            out.append(f"| {status} | {kind} | {qname} | {loc} |")
+        if len(sym_rows) > max_items:
+            out.append(f"\n*... and {len(sym_rows) - max_items} more symbols.*")
+        out += ["", "</details>", ""]
+
+    # Knowledge & Review impact
+    aff_concepts = kn.get("affected_concepts") or []
+    aff_layers = kn.get("affected_layers") or []
+    aff_reviews = kn.get("affected_reviews") or []
+    if aff_concepts or aff_layers or aff_reviews:
+        out.append("### Architecture & Review Impact")
+        out.append("")
+        if aff_concepts:
+            c_list = ", ".join(f"**{_md_cell(c.get('title') or c.get('id'))}** ({len(c.get('changed_files') or [])})" for c in aff_concepts[:12])
+            out.append(f"- **Affected concepts:** {c_list}")
+        if aff_layers:
+            l_list = ", ".join(f"**{_md_cell(layer.get('title') or layer.get('id'))}** ({len(layer.get('changed_files') or [])})" for layer in aff_layers[:12])
+            out.append(f"- **Affected layers:** {l_list}")
+        if aff_reviews:
+            out.append(f"- **Affected review notes ({len(aff_reviews)}):**")
+            for r in aff_reviews[:10]:
+                st = f"[{_md_cell(r.get('status'))}] " if r.get("status") else ""
+                body = _md_cell((r.get("body") or "")[:120])
+                out.append(f"  - {st}{_md_code(r.get('target'))} ({_md_cell(r.get('reason'))})" + (f": {body}" if body else ""))
+        out.append("")
+
+    return "\n".join(out).rstrip() + "\n"

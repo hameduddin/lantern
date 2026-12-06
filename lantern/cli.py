@@ -232,7 +232,13 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     p.add_argument("--compdb", help="compile_commands.json path (for C/C++ repos)")
     p.add_argument("--jobs", type=int, help="parallel indexing workers")
     p.add_argument("--json", action="store_true", help="print full diff payload as JSON")
+    p.add_argument("--markdown", "--md", dest="markdown", action="store_true",
+                   help="print a GitHub/GitLab-ready Markdown PR architecture summary")
+    p.add_argument("--out", dest="out_file", help="write diff report (text, JSON, or Markdown) to a file")
+    p.add_argument("--max-items", type=int, default=None, help="maximum rows per section in text/Markdown output")
     p.add_argument("--stat", action="store_true", help="print compact counts only (skip patch generation)")
+    p.add_argument("--fail-on-layer-break", action="store_true",
+                   help="CI gate: exit with status 2 if the diff introduces any new layer break")
     p.add_argument("--build", action="store_true", help="embed diff into lantern.sqlite and rebuild the viewer")
     p.add_argument("--force", action="store_true", help="with --build, embed even if target commit differs from lantern.sqlite")
     p.add_argument("--open", dest="open_browser", action="store_true", help="with --build, open the viewer directly at #diff")
@@ -708,6 +714,7 @@ def main(argv=None):
 
         from lantern.diff import (
             DiffError,
+            format_diff_markdown,
             format_diff_text,
             kdb_commit_hash,
             resolve_and_compute_diff,
@@ -715,9 +722,11 @@ def main(argv=None):
         )
         from lantern.workspace import resolve_workspace
 
+        if a.json and a.markdown:
+            sys.exit("lantern diff: pass at most one of --json or --markdown")
         if a.open_browser and not a.build:
             sys.exit("lantern diff: --open requires --build")
-        log_fn = (lambda m: print(m, file=sys.stderr, flush=True)) if a.json else (lambda m: print(m, flush=True))
+        log_fn = (lambda m: print(m, file=sys.stderr, flush=True)) if (a.json or a.markdown) else (lambda m: print(m, flush=True))
         try:
             diff_data = resolve_and_compute_diff(
                 repo=a.repo,
@@ -731,7 +740,7 @@ def main(argv=None):
                 config_path=a.config,
                 compdb=a.compdb,
                 jobs=a.jobs,
-                include_patches=(not a.stat) or a.build,
+                include_patches=(not a.stat and not a.markdown) or a.build,
                 log=log_fn,
             )
         except DiffError as e:
@@ -765,9 +774,34 @@ def main(argv=None):
                 webbrowser.open(url)
 
         if a.json:
-            print(json.dumps(diff_data, indent=2, ensure_ascii=False))
+            rendered = json.dumps(diff_data, indent=2, ensure_ascii=False)
+        elif a.markdown:
+            lim = max(1, a.max_items) if a.max_items is not None else 30
+            rendered = format_diff_markdown(diff_data, stat_only=a.stat, max_items=lim)
         else:
-            print(format_diff_text(diff_data, stat_only=a.stat))
+            lim = max(1, a.max_items) if a.max_items is not None else 40
+            rendered = format_diff_text(diff_data, stat_only=a.stat, max_items=lim)
+
+        if a.out_file:
+            out_dir = os.path.dirname(os.path.abspath(a.out_file))
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            with open(a.out_file, "w", encoding="utf-8") as f:
+                f.write(rendered + ("" if rendered.endswith("\n") else "\n"))
+            log_fn(f"wrote diff report to {a.out_file}")
+        else:
+            print(rendered, end="" if rendered.endswith("\n") else "\n")
+
+        if a.fail_on_layer_break:
+            n_new_breaks = int((diff_data.get("summary") or {}).get("layer_breaks_added") or 0)
+            if n_new_breaks > 0:
+                print(
+                    f"lantern diff: CI gate failed: {n_new_breaks} new layer break"
+                    f"{'s' if n_new_breaks != 1 else ''} introduced",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return 2
         return 0
 
     if a.cmd == "reviews":

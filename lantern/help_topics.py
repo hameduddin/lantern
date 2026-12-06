@@ -230,7 +230,8 @@ Read built-in manuals for llm, config, levels, plumbing, all, or any subcommand.
 .TP
 .B lantern diff [revA] [revB]
 Compare two commits or databases (files, symbols, file dependencies, layer breaks,
-and affected knowledge/review notes). Pass --build to embed into the viewer at #diff.
+and affected knowledge/review notes). Pass --markdown for PR summaries,
+--fail-on-layer-break for CI gating (exit code 2), or --build to embed into #diff.
 .TP
 .B lantern reviews export|import --db <db> --file <json>
 Export or merge reader review notes and flags.
