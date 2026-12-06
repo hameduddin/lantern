@@ -36,6 +36,7 @@ from lantern.prepare.testcases import cases_of
 from lantern.prepare.util import IndexView
 from lantern.prepare.util import settings as prepare_settings
 from lantern.readability import classify_boilerplate
+from lantern.reanchor import line_hashes, reanchor, stamp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
@@ -486,6 +487,179 @@ class TestRustSymbolsDocsAndGraph(unittest.TestCase):
         spans = classify_boilerplate("tests/url_log.rs", url_src, [], language="rust")
         self.assertEqual(spans, [(2, 2, "log", 1)])
 
+    def test_macro_use_mod_resolves_calls_and_isolates_test_scope(self):
+        repo = os.path.join(self.tmp, "macro_use_repo")
+        idx = os.path.join(self.tmp, "macro_use_index.sqlite")
+        _write_files(repo, {
+            "lantern.toml": '[project]\nname = "macdemo"\n[index]\nlanguages = ["rust"]\n',
+            "Cargo.toml": '[package]\nname = "macdemo"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": (
+                "#[macro_use]\n"
+                "mod macros;\n"
+                "#[macro_use(picked_mac)]\n"
+                "mod selective;\n"
+                "#[macro_use]\n"
+                "mod inline_macs {\n"
+                "    macro_rules! inline_mac {\n"
+                "        ($v:expr) => { $v + 3 };\n"
+                "    }\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "#[macro_use]\n"
+                "mod test_macros;\n"
+                "mod worker;\n\n"
+                "pub fn from_root(x: i32) -> i32 {\n"
+                "    let a = shared_mac!(x);\n"
+                "    let b = picked_mac!(a);\n"
+                "    let c = inline_mac!(b);\n"
+                "    let _ = hidden_mac!(c);\n"
+                "    let _ = test_only_mac!(c);\n"
+                "    c\n"
+                "}\n"
+            ),
+            "src/macros.rs": (
+                "macro_rules! shared_mac {\n"
+                "    ($v:expr) => { $v + 1 };\n"
+                "}\n\n"
+                "#[cfg(test)]\n"
+                "macro_rules! cfg_test_mac {\n"
+                "    ($v:expr) => { $v };\n"
+                "}\n"
+            ),
+            "src/selective.rs": (
+                "macro_rules! picked_mac {\n"
+                "    ($v:expr) => { $v * 2 };\n"
+                "}\n\n"
+                "macro_rules! hidden_mac {\n"
+                "    ($v:expr) => { $v };\n"
+                "}\n"
+            ),
+            "src/test_macros.rs": (
+                "macro_rules! test_only_mac {\n"
+                "    ($v:expr) => { $v };\n"
+                "}\n"
+            ),
+            "src/worker.rs": (
+                "pub fn from_sibling(v: i32) -> i32 {\n"
+                "    let _ = cfg_test_mac!(v);\n"
+                "    shared_mac!(v)\n"
+                "}\n"
+            ),
+        })
+
+        run_index(repo, db_path=idx, log=lambda _: None)
+        con = sqlite3.connect(idx)
+        try:
+            calls = set(con.execute(
+                "SELECT s1.name, f1.path, s2.name, f2.path FROM relationships r "
+                "JOIN symbols s1 ON s1.id = r.src_symbol_id "
+                "JOIN files f1 ON f1.id = s1.file_id "
+                "JOIN symbols s2 ON s2.id = r.dst_symbol_id "
+                "JOIN files f2 ON f2.id = s2.file_id "
+                "WHERE r.kind = 'calls'"
+            ).fetchall())
+            self.assertIn(("from_root", "src/lib.rs", "shared_mac", "src/macros.rs"), calls)
+            self.assertIn(("from_root", "src/lib.rs", "picked_mac", "src/selective.rs"), calls)
+            self.assertIn(("from_root", "src/lib.rs", "inline_mac", "src/lib.rs"), calls)
+            self.assertIn(("from_sibling", "src/worker.rs", "shared_mac", "src/macros.rs"), calls)
+            self.assertFalse(any(dst == "hidden_mac" for _, _, dst, _ in calls), calls)
+            self.assertFalse(any(dst == "test_only_mac" for _, _, dst, _ in calls), calls)
+            self.assertFalse(any(dst == "cfg_test_mac" for _, _, dst, _ in calls), calls)
+        finally:
+            con.close()
+
+        ix = IndexView(idx)
+        try:
+            file_calls = {
+                (ix.path(r["sf"]), ix.path(r["df"]))
+                for r in ix.rels
+                if r["kind"] == "calls" and r["sf"] is not None and r["df"] is not None
+            }
+            self.assertIn(("src/lib.rs", "src/macros.rs"), file_calls)
+            self.assertIn(("src/worker.rs", "src/macros.rs"), file_calls)
+        finally:
+            ix.db.close()
+
+    def test_anonymous_const_block_indexes_impl_without_underscore_symbol(self):
+        repo = os.path.join(self.tmp, "anon_const_repo")
+        idx = os.path.join(self.tmp, "anon_const_index.sqlite")
+        _write_files(repo, {
+            "lantern.toml": '[project]\nname = "constdemo"\n[index]\nlanguages = ["rust"]\n',
+            "Cargo.toml": '[package]\nname = "constdemo"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": (
+                "pub trait Runner {\n"
+                "    fn run(&self) -> i32;\n"
+                "}\n\n"
+                "pub struct Worker {\n"
+                "    pub base: i32,\n"
+                "}\n\n"
+                "const _: () = {\n"
+                "    fn const_helper(x: i32) -> i32 {\n"
+                "        x + 1\n"
+                "    }\n\n"
+                "    impl Runner for Worker {\n"
+                "        fn run(&self) -> i32 {\n"
+                "            const_helper(self.base)\n"
+                "        }\n"
+                "    }\n"
+                "};\n\n"
+                "#[cfg(test)]\n"
+                "const _: () = {\n"
+                "    pub struct TestWorker;\n\n"
+                "    impl Runner for TestWorker {\n"
+                "        fn run(&self) -> i32 {\n"
+                "            0\n"
+                "        }\n"
+                "    }\n"
+                "};\n"
+            ),
+        })
+
+        run_index(repo, db_path=idx, log=lambda _: None)
+        con = sqlite3.connect(idx)
+        try:
+            underscore_rows = con.execute("SELECT id, kind FROM symbols WHERE name = '_'").fetchall()
+            self.assertEqual(underscore_rows, [])
+
+            worker_id = con.execute(
+                "SELECT id FROM symbols WHERE name = 'Worker' AND kind = 'struct'"
+            ).fetchone()[0]
+            runner_id = con.execute(
+                "SELECT id FROM symbols WHERE name = 'Runner' AND kind = 'trait'"
+            ).fetchone()[0]
+            worker_run_id = con.execute(
+                "SELECT id FROM symbols WHERE name = 'run' AND kind = 'method' AND parent_id = ?",
+                (worker_id,),
+            ).fetchone()[0]
+            trait_run_id = con.execute(
+                "SELECT id FROM symbols WHERE name = 'run' AND kind = 'method' AND parent_id = ?",
+                (runner_id,),
+            ).fetchone()[0]
+            helper_id = con.execute(
+                "SELECT id FROM symbols WHERE name = 'const_helper' AND kind = 'function'"
+            ).fetchone()[0]
+
+            rels = set(con.execute(
+                "SELECT kind, src_symbol_id, dst_symbol_id FROM relationships"
+            ).fetchall())
+            self.assertIn(("inherits", worker_id, runner_id), rels)
+            self.assertIn(("overrides", worker_run_id, trait_run_id), rels)
+            self.assertIn(("calls", worker_run_id, helper_id), rels)
+
+            # #[cfg(test)] const _: () = { ... } preserves test_scope isolation
+            test_worker_id = con.execute(
+                "SELECT id FROM symbols WHERE name = 'TestWorker' AND kind = 'struct'"
+            ).fetchone()[0]
+            test_sids = {
+                r[0] for r in con.execute(
+                    "SELECT symbol_id FROM facts WHERE kind = 'test_scope' AND symbol_id IS NOT NULL"
+                )
+            }
+            self.assertIn(test_worker_id, test_sids)
+            self.assertNotIn(("inherits", test_worker_id, runner_id), rels)
+        finally:
+            con.close()
+
 
 class TestRustStatements(unittest.TestCase):
     def test_structured_statement_constructs(self):
@@ -768,6 +942,123 @@ class TestRustEndToEndPipeline(unittest.TestCase):
                 res = json.loads(r.stdout)
                 self.assertEqual(res["nerrors"], 0, res)
                 self.assertEqual(res["bad"], [], res)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_reanchor_shifts_rust_regions_and_coverage_passes(self):
+        tmp = tempfile.mkdtemp(prefix="lantern_rust_reanchor_")
+        try:
+            repo = os.path.join(tmp, "repo")
+            idx = os.path.join(tmp, "index.sqlite")
+            pkg = os.path.join(tmp, "pkg")
+            kdir = os.path.join(tmp, "knowledge")
+
+            lib_src = (
+                "pub struct Counter {\n"
+                "    pub value: i32,\n"
+                "}\n\n"
+                "impl Counter {\n"
+                "    pub fn inc(&self, step: i32) -> i32 {\n"
+                "        self.value + step\n"
+                "    }\n"
+                "}\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    use super::*;\n\n"
+                "    #[test]\n"
+                "    fn counts() {\n"
+                "        let c = Counter { value: 1 };\n"
+                "        assert_eq!(c.inc(2), 3);\n"
+                "    }\n"
+                "}\n"
+            )
+            _write_files(repo, {
+                "lantern.toml": '[project]\nname = "reanchordemo"\n[index]\nlanguages = ["rust"]\n',
+                "Cargo.toml": '[package]\nname = "reanchordemo"\nversion = "0.1.0"\nedition = "2021"\n',
+                "src/lib.rs": lib_src,
+            })
+
+            run_index(repo, db_path=idx, log=lambda _: None)
+            prepare(repo, pkg, index=idx, log=lambda _: None)
+
+            src_lines = lib_src.split("\n")
+            regions = [
+                {
+                    "lines": [1, 3],
+                    "kind": "group",
+                    "title": "Counter type",
+                    "plain": "Holds the integer counter state.",
+                    "sha256": line_hashes(src_lines, 1, 3)[0],
+                },
+                {
+                    "lines": [6, 8],
+                    "kind": "function",
+                    "title": "Increment counter",
+                    "plain": "Adds the requested step to the current value.",
+                    "sha256": line_hashes(src_lines, 6, 8)[0],
+                },
+            ]
+            _write_files(kdir, {
+                "project.json": json.dumps({
+                    "name": "reanchordemo",
+                    "title": "Reanchor Demo",
+                    "summary": "Small Rust crate for reanchor and coverage checks.",
+                }),
+                "concepts.json": json.dumps({
+                    "concepts": [
+                        {
+                            "id": "root",
+                            "title": "Root",
+                            "plain": "Crate implementation and manifest.",
+                            "members": ["Cargo.toml", "src/lib.rs"],
+                        }
+                    ],
+                    "flows": [],
+                }),
+                "files/Cargo.toml.json": json.dumps({
+                    "path": "Cargo.toml",
+                    "note": {"plain": "Package manifest for the demo crate."},
+                }),
+                "files/src/lib.rs.json": json.dumps({
+                    "path": "src/lib.rs",
+                    "note": {"plain": "Counter struct, increment method, and unit test."},
+                    "symbols": {
+                        "reanchordemo::Counter@src/lib.rs": {
+                            "plain": "Integer counter state holder."
+                        },
+                        "reanchordemo::Counter::inc@src/lib.rs": {
+                            "plain": "Returns value plus step."
+                        },
+                        "tests::counts@src/lib.rs": {
+                            "plain": "Verifies Counter::inc adds step to value."
+                        },
+                    },
+                    "regions": regions,
+                }),
+            })
+
+            stamp(kdir, repo, index=idx, log=lambda _: None)
+
+            cov = prepare_checks.coverage(pkg, kdir)
+            self.assertTrue(cov["pass"], cov)
+            for gate_name in ("file notes", "regions", "public symbol notes", "test case notes"):
+                self.assertTrue(cov["gates"][gate_name]["pass"], cov["gates"][gate_name])
+
+            # Insert 3 lines at the top of src/lib.rs and reanchor regions
+            prefix = "// Top banner line 1\n// Top banner line 2\n\n"
+            with open(os.path.join(repo, "src", "lib.rs"), "w", encoding="utf-8") as fh:
+                fh.write(prefix + lib_src)
+
+            rep = reanchor(kdir, repo, write=True, log=lambda _: None, today="2026-12-06")
+            self.assertEqual(rep["failed"], [])
+            shifted = knowledge_mod.load(kdir)["regions"]["src/lib.rs"]
+            self.assertEqual([r["lines"] for r in shifted], [[4, 6], [9, 11]])
+
+            # Re-index after edit and confirm moved regions pass check without region errors
+            run_index(repo, db_path=idx, log=lambda _: None)
+            errs = check_mod.check(kdir, idx, repo, log=lambda _: None)
+            region_errs = [e for e in errs if e.startswith("regions ")]
+            self.assertEqual(region_errs, [], errs)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

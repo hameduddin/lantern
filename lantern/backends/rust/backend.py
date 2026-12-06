@@ -442,6 +442,40 @@ def _attrs_have_macro_export(tokens: list[Token], attrs: list[tuple[int, int]]) 
     return False
 
 
+def _attrs_macro_use(
+    tokens: list[Token],
+    attrs: list[tuple[int, int]],
+) -> tuple[bool, frozenset[str] | None]:
+    """Return (has_macro_use, allowed_macro_names_or_None) for outer attributes on a module."""
+    has_macro_use = False
+    allow_all = False
+    names: set[str] = set()
+    for a_s, a_e in attrs:
+        if a_e - a_s < 4 or tokens[a_s].text != "#":
+            continue
+        i = a_s + 2 if tokens[a_s + 1].text == "[" else a_s + 3
+        limit = a_e - 1
+        if i < limit and tokens[i].text == "::":
+            i += 1
+        if i >= limit or tokens[i].kind != "IDENT" or strip_raw(tokens[i].text) != "macro_use":
+            continue
+        i += 1
+        if i < limit and tokens[i].text == "::":
+            continue
+        has_macro_use = True
+        if i < limit and tokens[i].text == "(":
+            close = find_matching(tokens, i, "(", ")", limit)
+            if close is not None:
+                for seg_s, seg_e in split_top_level(tokens, i + 1, close, ","):
+                    if seg_s < seg_e and tokens[seg_s].kind == "IDENT":
+                        names.add(strip_raw(tokens[seg_s].text))
+        else:
+            allow_all = True
+    if not has_macro_use:
+        return False, None
+    return True, (None if allow_all else frozenset(names))
+
+
 def _attrs_proc_macro_kind(tokens: list[Token], attrs: list[tuple[int, int]]) -> str | None:
     for a_s, a_e in attrs:
         p = _attr_path(tokens, a_s, a_e)
@@ -776,6 +810,7 @@ class _RustIndexer:
         self.resolved_alias_keys: dict[str, str] = {}
 
         # Pass 1 -> Pass 2 queues
+        self.macro_use_mods: list[tuple[str, str, frozenset[str] | None, bool]] = []
         self.uses: list[_UseEntry] = []
         self.impls: list[_ImplInfo] = []
         self.trait_supers: list[_TraitSuperSite] = []
@@ -808,7 +843,8 @@ class _RustIndexer:
                 macro_depth=0,
             )
 
-        # Pass 2: fixed-point pub use propagation, includes, impls/inherits/overrides, bodies
+        # Pass 2: #[macro_use] propagation, fixed-point pub use, includes, impls/inherits/overrides, bodies
+        self._propagate_macro_uses()
         self._propagate_uses()
         self._emit_use_includes()
         self._resolve_type_aliases()
@@ -1247,6 +1283,9 @@ class _RustIndexer:
                             scope.local_submods.add(mname)
                         if inline_mods and (not item_is_test or child_scope.is_test_scope):
                             child_scope.parent_mod_id = mod_id
+                        has_macro_use, allowed_macros = _attrs_macro_use(tokens, attrs)
+                        if has_macro_use:
+                            self.macro_use_mods.append((mod_id, child_file, allowed_macros, item_is_test))
                     i = k + 1
                     continue
                 if k < end and tokens[k].text == "{":
@@ -1287,6 +1326,9 @@ class _RustIndexer:
                                 is_test_scope=item_is_test,
                             )
                         self._bind_scope_submod(scope, mname, child_mod_id, vis == "pub", item_is_test)
+                        has_macro_use, allowed_macros = _attrs_macro_use(tokens, attrs)
+                        if has_macro_use:
+                            self.macro_use_mods.append((mod_id, child_mod_id, allowed_macros, item_is_test))
                         self._parse_items(
                             rel=rel,
                             tokens=tokens,
@@ -1479,6 +1521,7 @@ class _RustIndexer:
                     in_extern=in_extern,
                     extra_generics=frozenset(),
                     bind_in_scope=True,
+                    macro_depth=macro_depth,
                 )
                 continue
 
@@ -2442,6 +2485,7 @@ class _RustIndexer:
                     extra_generics=extra_generics,
                     bind_in_scope=False,
                     impl_info=impl_info,
+                    macro_depth=macro_depth,
                 )
                 continue
 
@@ -2584,6 +2628,7 @@ class _RustIndexer:
         extra_generics: frozenset[str],
         bind_in_scope: bool,
         impl_info: _ImplInfo | None = None,
+        macro_depth: int = 0,
     ) -> int:
         lines = self.lines[rel]
         k = kw_idx + 1
@@ -2596,8 +2641,33 @@ class _RustIndexer:
         semi = self._find_top_level(tokens, k + 1, end, ";")
         end_idx = (semi + 1) if semi is not None else end
 
-        # Skip anonymous `const _: () = ...;`
+        # Anonymous `const _: ... = { ... };`: emit no `_` symbol, descend into block items
         if vname == "_":
+            if tokens[kw_idx].text == "const" and not in_extern:
+                limit = semi if semi is not None else end
+                colon_idx = self._find_top_level(tokens, k + 1, limit, ":")
+                eq_idx = self._find_top_level(
+                    tokens, (colon_idx + 1) if colon_idx is not None else (k + 1), limit, "="
+                )
+                if eq_idx is not None:
+                    rhs = eq_idx + 1
+                    if rhs < limit and tokens[rhs].kind == "IDENT" and tokens[rhs].text in ("const", "unsafe"):
+                        rhs += 1
+                    if rhs < limit and tokens[rhs].text == "{":
+                        close = find_matching(tokens, rhs, "{", "}", limit)
+                        if close is not None:
+                            self._parse_items(
+                                rel=rel,
+                                tokens=tokens,
+                                start=rhs + 1,
+                                end=close,
+                                mod_id=mod_id,
+                                mod_node=mod_node,
+                                inline_mods=inline_mods,
+                                in_test_scope=in_test_scope,
+                                macro_depth=macro_depth,
+                                in_extern=False,
+                            )
             return end_idx
 
         limit = semi if semi is not None else end
@@ -2815,20 +2885,22 @@ class _RustIndexer:
                 if hit is not None:
                     return hit
                 if want == "macro":
-                    # Textual macro scope: walk enclosing inline modules, then crate root
+                    # Textual macro scope: walk enclosing modules up to crate root
                     cur = scope.parent_mod_id
                     while cur is not None:
                         psc = self.mod_scopes.get(cur)
                         if psc is None:
                             break
-                        if psc.file_path == scope.file_path and first in psc.macros:
+                        if first in psc.macros:
                             sk, _, df = psc.macros[first]
-                            return ("sym", sk, df)
+                            if scope.is_test_scope or sk not in self.test_scope_keys:
+                                return ("sym", sk, df)
                         cur = psc.parent_mod_id
                     rsc = self.mod_scopes.get(scope.crate_root)
                     if rsc is not None and first in rsc.macros:
                         sk, _, df = rsc.macros[first]
-                        return ("sym", sk, df)
+                        if scope.is_test_scope or sk not in self.test_scope_keys:
+                            return ("sym", sk, df)
                 target_root = self._resolve_crate_root(scope, first)
                 if target_root is not None:
                     return ("mod", target_root, self.mod_scopes[target_root].file_path)
@@ -2925,6 +2997,39 @@ class _RustIndexer:
                 return None
             return self._lookup_in_scope(sc, seg, cross_crate=cross_crate, want=want)
         return None
+
+    def _propagate_macro_uses(self) -> None:
+        """Propagate `macro_rules!` from `#[macro_use] mod ...` children into parent scopes."""
+        if not self.macro_use_mods:
+            return
+        ordered = [e for e in self.macro_use_mods if not e[3]] + [
+            e for e in self.macro_use_mods if e[3]
+        ]
+        for _ in range(_MAX_REEXPORT_ROUNDS):
+            changed = False
+            for parent_mod_id, child_mod_id, allowed_names, is_test in ordered:
+                parent_scope = self.mod_scopes.get(parent_mod_id)
+                child_scope = self.mod_scopes.get(child_mod_id)
+                if parent_scope is None or child_scope is None or parent_scope is child_scope:
+                    continue
+                mod_is_test = is_test or child_scope.is_test_scope
+                for mname, (sk, _is_pub, df) in child_scope.macros.items():
+                    if allowed_names is not None and mname not in allowed_names:
+                        continue
+                    macro_is_test = mod_is_test or (sk in self.test_scope_keys)
+                    if macro_is_test and not parent_scope.is_test_scope:
+                        continue
+                    if mname in parent_scope.local_macros:
+                        continue
+                    prev = parent_scope.macros.get(mname)
+                    prev_is_test = prev is not None and prev[0] in self.test_scope_keys
+                    if macro_is_test and prev is not None and not prev_is_test:
+                        continue
+                    if prev is None or (not macro_is_test and prev_is_test):
+                        parent_scope.macros[mname] = (sk, False, df)
+                        changed = True
+            if not changed:
+                break
 
     def _propagate_uses(self) -> None:
         """Fixed-point propagation of `use` and `pub use` re-exports across modules and crates."""
