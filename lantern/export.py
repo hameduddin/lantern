@@ -176,10 +176,17 @@ def _worktree(repo, skip):
     if not repo or not os.path.isdir(repo):
         raise ExportError(f"--snapshot-worktree: no directory at {repo or '(none recorded)'} (give --repo)")
     skip = [os.path.realpath(s) for s in skip if s]
+    _internal_dirs = {".git", ".lantern", ".lantern-work", ".lantern-cache"}
 
-    def skipped(full):
+    def skipped(full, rel=""):
         r = os.path.realpath(full)
-        return any(r == s or r.startswith(s + os.sep) for s in skip)
+        if any(r == s or r.startswith(s + os.sep) for s in skip):
+            return True
+        if rel:
+            top = rel.split("/", 1)[0]
+            if top in _internal_dirs:
+                return True
+        return False
 
     untracked = set()
     if _is_git(repo):
@@ -192,13 +199,13 @@ def _worktree(repo, skip):
         rels, base = [], repo
         for d, dirs, files in os.walk(repo):
             linked = [x for x in dirs if os.path.islink(os.path.join(d, x))]  # a link to a folder is a link
-            dirs[:] = sorted(x for x in dirs if x != ".git" and x not in linked and not skipped(os.path.join(d, x)))
+            dirs[:] = sorted(x for x in dirs if x not in _internal_dirs and x not in linked and not skipped(os.path.join(d, x)))
             rels += [os.path.relpath(os.path.join(d, f), repo).replace(os.sep, "/") for f in files + linked]
         rels.sort()
     out = []
     for rel in rels:
         full = os.path.join(base, rel)
-        if not os.path.lexists(full) or skipped(full):
+        if not os.path.lexists(full) or skipped(full, rel):
             continue
         if os.path.islink(full):
             out.append((rel, 0o120000, full))

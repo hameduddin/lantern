@@ -997,12 +997,111 @@ def probe_local_harnesses() -> list[dict[str, Any]]:
     return found
 
 
+class OpenAICompatStreamHarness(BaseHarness):
+    """Streaming OpenAI-compatible HTTP SSE harness (Ollama, LM Studio, OpenRouter, OpenAI, DeepSeek)."""
+
+    kind = "openai-compat"
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str | None = None,
+        api_key_env: str | None = None,
+        label: str | None = None,
+        timeout: int = 180,
+    ):
+        self.base_url = (base_url or "http://127.0.0.1:11434/v1").rstrip("/")
+        if self.base_url.endswith("/chat/completions"):
+            self.base_url = self.base_url[: -len("/chat/completions")].rstrip("/")
+        self.model = model or ""
+        self.api_key_env = api_key_env or ""
+        self.label = label or f"OpenAI-compatible ({self.base_url})"
+        self.timeout = timeout
+
+    def _resolve_model(self) -> str:
+        if self.model:
+            return self.model
+        from lantern.llm_config import _probe_models_url
+
+        models = _probe_models_url(f"{self.base_url}/models", timeout=2.0)
+        if models:
+            self.model = models[0]
+            return self.model
+        return "openrouter/free" if "openrouter.ai" in self.base_url else "gpt-4.1-mini"
+
+    def stream_prompt(
+        self,
+        session_id: str,
+        system_prompt: str,
+        prompt_text: str,
+        on_event: EventCallback,
+        cancel_event: threading.Event | None = None,
+    ) -> str:
+        import urllib.error
+        import urllib.request
+
+        api_key = os.environ.get(self.api_key_env, "") if self.api_key_env else ""
+        model = self._resolve_model()
+        body = {
+            "model": model,
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt_text},
+            ],
+        }
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        if "openrouter.ai" in self.base_url:
+            headers["X-Title"] = "Lantern"
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        acc: list[str] = []
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                for raw_line in resp:
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    delta = (((chunk.get("choices") or [{}])[0].get("delta")) or {}).get("content") or ""
+                    if delta:
+                        acc.append(delta)
+                        on_event({"type": "delta", "text": delta})
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", "replace")[:300]
+            except OSError:
+                pass
+            raise RuntimeError(f"{self.label} HTTP {exc.code}: {err_body or exc}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise RuntimeError(f"{self.label} connection error: {exc}") from exc
+        return "".join(acc)
+
+
 def select_harness(
     harness_kind: str = "auto",
     agent_cmd: str | list[str] | None = None,
     model: str | None = None,
     cwd: str | None = None,
     opencode_url: str = "http://127.0.0.1:4096",
+    base_url: str | None = None,
+    api_key_env: str | None = None,
+    label: str | None = None,
 ) -> BaseHarness:
     """Instantiate the requested harness or auto-select the best local one."""
     if agent_cmd:
@@ -1014,6 +1113,13 @@ def select_harness(
         return ClaudeStreamHarness(binary="claude", model=model, cwd=cwd)
     if kind == "opencode":
         return OpenCodeHarness(base_url=opencode_url, model=model)
+    if kind == "openai-compat":
+        return OpenAICompatStreamHarness(
+            base_url=base_url or "http://127.0.0.1:11434/v1",
+            model=model,
+            api_key_env=api_key_env,
+            label=label,
+        )
     if kind == "acp":
         raise ValueError("harness_kind='acp' requires agent_cmd")
 
@@ -1028,6 +1134,10 @@ def select_harness(
             return ACPHarness(cmd=[by_id["opencode"]["path"], "acp"], cwd=cwd)
         if "gemini" in by_id:
             return ACPHarness(cmd=[by_id["gemini"]["path"], "--experimental-acp"], cwd=cwd)
+        if "ollama" in by_id and by_id["ollama"].get("healthy"):
+            return OpenAICompatStreamHarness(base_url=by_id["ollama"]["url"] + "/v1", model=model, label="Ollama")
+        if "lmstudio" in by_id and by_id["lmstudio"].get("healthy"):
+            return OpenAICompatStreamHarness(base_url=by_id["lmstudio"]["url"] + "/v1", model=model, label="LM Studio")
         # Fallback to Claude CLI (will report clean error if invoked when uninstalled)
         return ClaudeStreamHarness(binary="claude", model=model, cwd=cwd)
 

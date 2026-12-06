@@ -871,6 +871,7 @@ def run_assist_server(
     port: int = 8766,
     open_browser: bool = False,
     log: Callable[[str], None] = print,
+    harness: BaseHarness | None = None,
 ) -> None:
     """Start the local Lantern Assist bridge server and block until Ctrl-C."""
     srv = create_server(
@@ -883,6 +884,7 @@ def run_assist_server(
         model=model,
         host=host,
         port=port,
+        harness=harness,
     )
     actual_port = srv.server_port
     base_url = f"http://{host}:{actual_port}"

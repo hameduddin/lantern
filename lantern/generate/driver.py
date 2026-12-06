@@ -2944,9 +2944,91 @@ def plan_generation(pkg_dir, knowledge_dir, repo, level=1, only=None, skip_docum
     }
 
 
+def plan_all_levels(pkg_dir, knowledge_dir, repo, only=None, skip_documented=False,
+                    cache_dir=None, backend_name="claude-cli", model_high=None, model_fast=None,
+                    cfg=None, update=False):
+    """Compute exact plans for levels 0..4 in a single pass (for interactive level picker and --estimate)."""
+    p4 = plan_generation(
+        pkg_dir, knowledge_dir, repo, level=4, only=only, skip_documented=skip_documented,
+        cache_dir=cache_dir, backend_name=backend_name, model_high=model_high, model_fast=model_fast,
+        cfg=cfg, update=update,
+    )
+    # Level 2 is the only stage not included in level 4's stage list (L3 supersedes L2 file notes).
+    gs = p4["settings"]
+    inv_rows = load_pkg(pkg_dir, "skeleton/inventory.json")
+    inv = {r["path"]: r for r in inv_rows}
+    eff_only = "stale" if (update and not only) else only
+    selected = select_scope(pkg_dir, knowledge_dir, only=eff_only, repo=repo, level=2,
+                            skip_documented=skip_documented, cfg=cfg)
+    l1_stages = [s for s in p4["stages"] if s["stage"].startswith("L1:")]
+    l3_stages = [s for s in p4["stages"] if s["stage"].startswith("L3:")]
+    l4_stages = [s for s in p4["stages"] if s["stage"].startswith("L4:")]
+    l0_stages = [s for s in p4["stages"] if s["stage"].startswith("L0:")]
+
+    # Estimate L2 file_notes stage once (files not already covered by L1 descriptors)
+    desc_covered = set()
+    if l1_stages and gs.get("use_descriptors") and inv:
+        atoms_all = build_file_atoms(pkg_dir)
+        core_atoms = [a for a in atoms_all if a["class"] == "code"]
+        if not core_atoms:
+            core_atoms = [a for a in atoms_all if a["class"] != "test"] or atoms_all
+        for a in core_atoms:
+            desc_covered.update(a["files"])
+    l2_paths = [p for p in selected if p not in desc_covered]
+    if l2_paths:
+        q_l2 = _build_l2_queries(
+            pkg_dir, knowledge_dir, l2_paths,
+            batch_tokens=int(gs["file_note_batch_tokens"]),
+            batch_files=int(gs["file_note_batch_files"]),
+            repo=repo, gs=gs,
+        )
+        cache = ResponseCache(cache_dir) if cache_dir else ResponseCache(None)
+        cached_n = 0
+        toks = 0
+        for q in q_l2:
+            toks += q.input_tokens
+            ckey = cache.key_for(q.kind, q.system, q.prompt, q.schema, backend_name, model_fast)
+            if cache.has(ckey):
+                cached_n += 1
+        l2_stages = [{
+            "stage": "L2:file_notes",
+            "queries": len(q_l2),
+            "cached": cached_n,
+            "to_run": len(q_l2) - cached_n,
+            "input_tokens": toks,
+            "tier": "fast",
+        }]
+    else:
+        l2_stages = []
+
+    def _pack(lv, st_list):
+        tot = sum(s["queries"] for s in st_list)
+        cac = sum(s["cached"] for s in st_list)
+        tok = sum(s["input_tokens"] for s in st_list)
+        return {
+            "level": lv,
+            "level_description": LEVELS[lv],
+            "indexed_files": p4["indexed_files"],
+            "selected_files": p4["selected_files"],
+            "stages": st_list,
+            "total_queries": tot,
+            "cached_queries": cac,
+            "queries_to_run": tot - cac,
+            "estimated_input_tokens": tok,
+        }
+
+    return {
+        0: _pack(0, l0_stages),
+        1: _pack(1, l0_stages + l1_stages),
+        2: _pack(2, l0_stages + l1_stages + l2_stages),
+        3: _pack(3, l0_stages + l1_stages + l3_stages),
+        4: _pack(4, l0_stages + l1_stages + l3_stages + l4_stages),
+    }
+
+
 def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=None,
                    summarizer_backend=None, backend_name="claude-cli", model_high=None, model_fast=None,
-                   cmd=None, base_url=None, cache_dir=None, skip_documented=False,
+                   cmd=None, base_url=None, api_key_env=None, cache_dir=None, skip_documented=False,
                    audit_n=0, workers=1, batch_tokens=None, batch_files=None,
                    map_reduce_threshold=None, settings_overrides=None,
                    dry_run=False, config=None, log=print, date=None, update=False):
@@ -3030,7 +3112,7 @@ def run_generation(pkg_dir, knowledge_dir, repo, level=0, only=None, backend=Non
     if backend is None:
         backend = make_backend(
             backend_name, model_high=model_high, model_fast=model_fast,
-            cmd=cmd, base_url=base_url,
+            cmd=cmd, base_url=base_url, api_key_env=api_key_env,
             timeout=int(gs["llm_timeout"]), max_tokens=int(gs["llm_max_tokens"]),
         )
     if backend is None:

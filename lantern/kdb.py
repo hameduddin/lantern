@@ -420,7 +420,7 @@ def _search(db, cid):
 
 _DOC_SKIP_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "target", "build", "dist",
-    "__pycache__", ".lantern-cache", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    "__pycache__", ".lantern", ".lantern-work", ".lantern-cache", ".mypy_cache", ".pytest_cache", ".ruff_cache",
 }
 _DOC_ROOT_PREFIXES = (
     "readme", "changelog", "changes", "history", "contributing", "architecture",

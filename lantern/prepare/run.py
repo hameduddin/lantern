@@ -60,6 +60,8 @@ def _index_inputs(repo, cfg):
         files.append([p, sha256_file(os.path.join(repo, p))])
     conf = json.loads(cfg.to_json())
     conf.pop("source", None)
+    conf.pop("llm", None)
+    conf.pop("build", None)
     comp = cfg.compdb if os.path.isabs(cfg.compdb or "") else os.path.join(repo, cfg.compdb or "")
     return {"files": sha256_json(files), "config": sha256_json(conf), "lantern": __version__,
             "compdb": sha256_file(comp) if cfg.compdb and os.path.isfile(comp) else None}, dict(files)
@@ -191,13 +193,13 @@ def check_out(repo, out, cfg):
         raise SystemExit(f"lantern prepare: --out {out} is a file")
 
 
-def prepare(repo, out, config_path=None, since=None, index=None, log=print):
+def prepare(repo, out, config_path=None, since=None, index=None, log=print, compdb=None):
     t_start = time.time()
     repo = os.path.realpath(repo)
     out = os.path.abspath(out)
     if since and os.path.realpath(since) == os.path.realpath(out):
         raise SystemExit("lantern prepare: --since must name another package than --out")
-    cfg = load_config(repo, config_path)
+    cfg = load_config(repo, config_path, compdb=compdb)
     check_out(repo, out, cfg)
     from lantern import comments
 

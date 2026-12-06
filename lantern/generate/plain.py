@@ -589,6 +589,7 @@ def run_plain(
     model=None,
     cmd=None,
     base_url=None,
+    api_key_env=None,
     cache_dir=None,
     workers=4,
     only=None,
@@ -616,6 +617,7 @@ def run_plain(
             model_fast=model,
             cmd=cmd,
             base_url=base_url,
+            api_key_env=api_key_env,
             timeout=int(timeout or 240),
             max_tokens=max_tokens,
         )

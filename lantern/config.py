@@ -25,9 +25,11 @@ TS_JS = ("typescript", "javascript")
 
 DEFAULT_EXCLUDE = [
     "third_party/**", "thirdparty/**", "external/**", "extern/**", "vendor/**",
-    "node_modules/**", "dist/**", ".next/**",
+    "node_modules/**", "dist/**", ".next/**", "target/**", ".venv/**", "venv/**",
     "build/**", "build-*/**", "build_*/**", "cmake-build-*/**", ".git/**",
+    ".lantern/**", ".lantern-work/**", ".lantern-cache/**",
 ]
+_ALWAYS_EXCLUDE = (".lantern/**", ".lantern-work/**", ".lantern-cache/**")
 
 
 @dataclass
@@ -65,6 +67,10 @@ class Config:
     prepare: dict = field(default_factory=dict)
     # [generate]: settings of lantern generate (defaults in lantern/generate/settings.py GENERATE_DEFAULTS)
     generate: dict = field(default_factory=dict)
+    # [llm]: unified LLM provider defaults (default, fast, base_url, api_key_env, workers, timeout)
+    llm: dict = field(default_factory=dict)
+    # [build]: build defaults (default_level, single_file, exports, work)
+    build: dict = field(default_factory=dict)
     source: str = ""  # file the config came from
 
     def extensions(self):
@@ -82,7 +88,7 @@ class Config:
                 ".sh": "shell", ".txt": "text"}.get(ext, "text")
 
     def excluded(self, rel):
-        return match_any(rel, self.exclude)
+        return match_any(rel, _ALWAYS_EXCLUDE) or match_any(rel, self.exclude)
 
     def wanted(self, rel):
         if self.excluded(rel):
@@ -110,19 +116,79 @@ class Config:
         return json.dumps(d, indent=1, sort_keys=True)
 
 
+def _find_compdb(repo):
+    if not repo or not os.path.isdir(repo):
+        return ""
+    for rel in ("compile_commands.json", os.path.join("build", "compile_commands.json"),
+                os.path.join("out", "compile_commands.json")):
+        if os.path.isfile(os.path.join(repo, rel)):
+            return rel
+    return ""
+
+
+def detect_repo_languages(repo, compdb=None):
+    """Auto-detect indexable languages in repo when no lantern.toml specifies [index] languages.
+
+    Includes C/C++ only when a compile_commands.json exists (or --compdb was given) or when
+    C/C++ is the sole language found, avoiding indexer crashes on mixed repos without a compdb.
+    Returns (languages_list, detected_compdb).
+    """
+    if not repo or not os.path.isdir(repo):
+        return ["cpp"], ""
+    found_compdb = compdb or _find_compdb(repo)
+    ext_to_lang = {}
+    for lang, exts in LANGUAGE_EXTENSIONS.items():
+        for ext in exts:
+            ext_to_lang[ext] = lang
+    counts = {}
+    skip_dirs = {
+        ".git", ".hg", ".svn", ".lantern", ".lantern-work", ".lantern-cache",
+        ".venv", "venv", "node_modules", "target", "build", "dist", ".next",
+        "third_party", "thirdparty", "vendor", "__pycache__",
+    }
+    scanned = 0
+    for cur, dirs, files in os.walk(repo):
+        if os.path.isfile(os.path.join(cur, "CACHEDIR.TAG")):
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in skip_dirs and not d.startswith(".") and not os.path.islink(os.path.join(cur, d))
+        )
+        for fn in files:
+            ext = os.path.splitext(fn)[1].lower()
+            lang = ext_to_lang.get(ext)
+            if lang:
+                counts[lang] = counts.get(lang, 0) + 1
+            scanned += 1
+            if scanned >= 4000:
+                break
+        if scanned >= 4000:
+            break
+    if not counts:
+        return ["cpp"], found_compdb
+    non_cxx = [l for l in ("rust", "python", "typescript", "javascript") if counts.get(l)]
+    cxx = [l for l in ("cpp", "c") if counts.get(l)]
+    if non_cxx and not found_compdb:
+        return non_cxx, ""
+    return cxx + non_cxx, found_compdb
+
+
 def config_near(path):
     """The configuration for a knowledge directory or a repository: <path>/lantern.toml, else
-    <path>/docs/lantern/lantern.toml, else the defaults."""
+    <path>/docs/lantern/lantern.toml, else auto-detected defaults."""
     for p in (os.path.join(path, "lantern.toml"), os.path.join(path, "docs", "lantern", "lantern.toml")):
         if os.path.exists(p):
             return load_config(path, p)
+    if path and os.path.isdir(path):
+        return load_config(path)
     return Config()
 
 
 def resolve_config(config=None, repo=None, knowledge=None):
     """The one lookup every command uses: --config when given, else the repository's lantern.toml
-    (<repo>/lantern.toml, <repo>/docs/lantern/lantern.toml), else the knowledge directory's, else the
-    defaults."""
+    (<repo>/lantern.toml, <repo>/docs/lantern/lantern.toml), else the knowledge directory's, else
+    auto-detected defaults."""
     if config:
         if not os.path.exists(config):
             raise SystemExit(f"config file not found: {config}")
@@ -132,6 +198,8 @@ def resolve_config(config=None, repo=None, knowledge=None):
             for p in (os.path.join(d, "lantern.toml"), os.path.join(d, "docs", "lantern", "lantern.toml")):
                 if os.path.exists(p):
                     return load_config(repo or d, p)
+    if repo and os.path.isdir(repo):
+        return load_config(repo)
     return Config()
 
 
@@ -140,20 +208,27 @@ def load_config(repo, config_path=None, compdb=None):
     path = config_path or next((p for p in (os.path.join(repo, "lantern.toml"),
                                             os.path.join(repo, "docs", "lantern", "lantern.toml"))
                                 if os.path.exists(p)), os.path.join(repo, "lantern.toml"))
+    has_explicit_langs = False
     if os.path.exists(path):
         with open(path, "rb") as f:
             data = tomllib.load(f)
         cfg.source = os.path.abspath(path)
+        has_explicit_langs = "languages" in (data.get("index") or {})
         apply(cfg, data)
     elif config_path:
         raise SystemExit(f"config file not found: {config_path}")
+    if not has_explicit_langs and repo and os.path.isdir(repo):
+        langs, detected_compdb = detect_repo_languages(repo, compdb=compdb or cfg.compdb)
+        cfg.languages = langs
+        if detected_compdb and not cfg.compdb:
+            cfg.compdb = detected_compdb
     if compdb:
         cfg.compdb = compdb
     return cfg
 
 
 def apply(cfg, data):
-    known = {"project", "index", "paths", "modules", "plugin", "conventions", "math", "prepare", "generate"}
+    known = {"project", "index", "paths", "modules", "plugin", "conventions", "math", "prepare", "generate", "llm", "build"}
     unknown = set(data) - known
     if unknown:
         raise SystemExit(f"lantern.toml: unknown sections {sorted(unknown)}")
@@ -187,6 +262,8 @@ def apply(cfg, data):
     cfg.math = dict(data.get("math", {}))
     cfg.prepare = dict(data.get("prepare", {}))
     cfg.generate = dict(data.get("generate", {}))
+    cfg.llm = dict(data.get("llm", {}))
+    cfg.build = dict(data.get("build", {}))
     plug = data.get("plugin", {})
     cfg.plugin = plug.get("module", "")
     cfg.plugin_options = {k: v for k, v in plug.items() if k != "module"}

@@ -229,22 +229,49 @@ class AnthropicAPIBackend(LLMBackend):
 
 
 class OpenAICompatBackend(LLMBackend):
-    """OpenAI-compatible /v1/chat/completions endpoint (OpenAI/ChatGPT, DeepSeek, Ollama, vLLM, LiteLLM)."""
+    """OpenAI-compatible /v1/chat/completions endpoint (OpenAI, OpenRouter, DeepSeek, Ollama, LM Studio, vLLM)."""
 
     name = "openai-compat"
 
     def __init__(self, model_high="gpt-4.1", model_fast="gpt-4.1-mini",
                  timeout=180, api_key=None, api_key_env="OPENAI_API_KEY", base_url=None,
-                 backend_name="openai-compat", max_tokens=8192):
+                 backend_name="openai-compat", max_tokens=8192, require_api_key=False, extra_headers=None):
         super().__init__(model_high=model_high, model_fast=model_fast, timeout=timeout)
         self.name = backend_name
         self.api_key_env = api_key_env or "OPENAI_API_KEY"
         self.api_key = api_key if api_key is not None else (os.environ.get(self.api_key_env) or "")
-        self.base_url = (base_url or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+        self.require_api_key = bool(require_api_key)
+        raw_url = (base_url or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
+        if raw_url.endswith("/chat/completions"):
+            raw_url = raw_url[: -len("/chat/completions")].rstrip("/")
+        self.base_url = raw_url
         self.max_tokens = int(max_tokens or 8192)
+        self.extra_headers = dict(extra_headers or {})
+
+    def _post(self, body, headers):
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
     def call(self, system, prompt, schema, tier="fast", model=None):
+        if self.require_api_key and not self.api_key:
+            raise LLMError(f"{self.api_key_env} is not set (required for {self.name})")
         m = model or self.model_for(tier)
+        if not m:
+            # Query /models once for local servers like Ollama / LM Studio
+            from lantern.llm_config import _probe_models_url
+
+            avail = _probe_models_url(f"{self.base_url}/models", timeout=2.0)
+            if not avail:
+                raise LLMError(f"{self.name}: no model specified and none reported at {self.base_url}/models")
+            m = avail[0]
+            self.model_high = self.model_high or m
+            self.model_fast = self.model_fast or m
         body = {
             "model": m,
             "max_tokens": self.max_tokens,
@@ -254,20 +281,35 @@ class OpenAICompatBackend(LLMBackend):
             ],
             "response_format": {"type": "json_object"},
         }
-        headers = {"content-type": "application/json"}
+        headers = {"content-type": "application/json", **self.extra_headers}
         if self.api_key:
             headers["authorization"] = f"Bearer {self.api_key}"
-        req = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
+            raw = self._post(body, headers)
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8", "replace")[:400]
+            except OSError:
+                pass
+            if e.code == 400 and "response_format" in body:
+                # Some local servers / free-tier models reject response_format=json_object
+                body2 = {k: v for k, v in body.items() if k != "response_format"}
+                try:
+                    raw = self._post(body2, headers)
+                except urllib.error.HTTPError as e2:
+                    b2 = ""
+                    try:
+                        b2 = e2.read().decode("utf-8", "replace")[:400]
+                    except OSError:
+                        pass
+                    raise LLMError(f"{self.name} HTTP {e2.code}: {b2 or e2}") from e2
+                except (urllib.error.URLError, OSError, json.JSONDecodeError) as e2:
+                    raise LLMError(f"{self.name} request failed: {e2}") from e2
+            else:
+                raise LLMError(f"{self.name} HTTP {e.code}: {err_body or e}") from e
         except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
-            raise LLMError(f"openai-compat request failed: {e}") from e
+            raise LLMError(f"{self.name} request failed: {e}") from e
         text = (((raw.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
         data = _extract_json(text)
         u = raw.get("usage") or {}
@@ -380,6 +422,122 @@ class AgyCLIBackend(LLMBackend):
         return data, usage
 
 
+class CodexCLIBackend(LLMBackend):
+    """Stateless one-shot Codex CLI wrapper (codex exec --sandbox read-only -, prompt on stdin)."""
+
+    name = "codex-cli"
+
+    def __init__(self, model_high=None, model_fast=None, timeout=240, binary="codex"):
+        super().__init__(model_high=model_high, model_fast=model_fast, timeout=timeout)
+        self.binary = binary
+
+    def call(self, system, prompt, schema, tier="fast", model=None):
+        exe = shutil.which(self.binary)
+        if not exe:
+            raise LLMError(f"codex CLI binary {self.binary!r} not found on PATH")
+        m = model or self.model_for(tier)
+        full_prompt = (
+            f"{system}\n\nReturn ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
+            f"{json.dumps(schema)}\n\n{prompt}"
+        )
+        cmd = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check"]
+        if m:
+            cmd += ["-m", m]
+        cmd.append("-")
+        try:
+            proc = subprocess.run(
+                cmd, input=full_prompt, text=True, capture_output=True,
+                timeout=self.timeout, cwd=tempfile.gettempdir(), check=False,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise LLMError(f"codex CLI timed out after {self.timeout}s") from e
+        except OSError as e:
+            raise LLMError(f"failed to run codex CLI: {e}") from e
+        if proc.returncode != 0:
+            raise LLMError(f"codex CLI exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:400]}")
+        data = _extract_json(proc.stdout)
+        return data, {"model": m or self.name, "input_tokens": 0, "output_tokens": 0}
+
+
+class GeminiCLIBackend(LLMBackend):
+    """Stateless one-shot Gemini CLI wrapper (prompt on stdin, -o json)."""
+
+    name = "gemini-cli"
+
+    def __init__(self, model_high=None, model_fast=None, timeout=240, binary="gemini"):
+        super().__init__(model_high=model_high, model_fast=model_fast, timeout=timeout)
+        self.binary = binary
+
+    def call(self, system, prompt, schema, tier="fast", model=None):
+        exe = shutil.which(self.binary)
+        if not exe:
+            raise LLMError(f"gemini CLI binary {self.binary!r} not found on PATH")
+        m = model or self.model_for(tier)
+        full_prompt = (
+            f"{system}\n\nReturn ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
+            f"{json.dumps(schema)}\n\n{prompt}"
+        )
+        cmd = [exe, "-o", "json"]
+        if m:
+            cmd += ["-m", m]
+        try:
+            proc = subprocess.run(
+                cmd, input=full_prompt, text=True, capture_output=True,
+                timeout=self.timeout, cwd=tempfile.gettempdir(), check=False,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise LLMError(f"gemini CLI timed out after {self.timeout}s") from e
+        except OSError as e:
+            raise LLMError(f"failed to run gemini CLI: {e}") from e
+        if proc.returncode != 0:
+            raise LLMError(f"gemini CLI exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:400]}")
+        out_txt = proc.stdout
+        try:
+            env = _extract_json(out_txt)
+            if isinstance(env, dict) and isinstance(env.get("response"), str):
+                out_txt = env["response"]
+        except LLMError:
+            pass
+        data = _extract_json(out_txt)
+        return data, {"model": m or self.name, "input_tokens": 0, "output_tokens": 0}
+
+
+class OpenCodeCLIBackend(LLMBackend):
+    """Stateless one-shot OpenCode CLI wrapper (opencode run, prompt on stdin)."""
+
+    name = "opencode"
+
+    def __init__(self, model_high=None, model_fast=None, timeout=240, binary="opencode"):
+        super().__init__(model_high=model_high, model_fast=model_fast, timeout=timeout)
+        self.binary = binary
+
+    def call(self, system, prompt, schema, tier="fast", model=None):
+        exe = shutil.which(self.binary)
+        if not exe:
+            raise LLMError(f"opencode CLI binary {self.binary!r} not found on PATH")
+        m = model or self.model_for(tier)
+        full_prompt = (
+            f"{system}\n\nReturn ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
+            f"{json.dumps(schema)}\n\n{prompt}"
+        )
+        cmd = [exe, "run"]
+        if m:
+            cmd += ["-m", m]
+        try:
+            proc = subprocess.run(
+                cmd, input=full_prompt, text=True, capture_output=True,
+                timeout=self.timeout, cwd=tempfile.gettempdir(), check=False,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise LLMError(f"opencode CLI timed out after {self.timeout}s") from e
+        except OSError as e:
+            raise LLMError(f"failed to run opencode CLI: {e}") from e
+        if proc.returncode != 0:
+            raise LLMError(f"opencode CLI exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:400]}")
+        data = _extract_json(proc.stdout)
+        return data, {"model": m or self.name, "input_tokens": 0, "output_tokens": 0}
+
+
 class CommandBackend(LLMBackend):
     """Generic subprocess adapter: sends {system, prompt, schema, tier, model} JSON on stdin, reads JSON on stdout."""
 
@@ -391,12 +549,12 @@ class CommandBackend(LLMBackend):
 
     def call(self, system, prompt, schema, tier="fast", model=None):
         if not self.command:
-            raise LLMError("--backend cmd requires --cmd")
+            raise LLMError("--backend cmd requires --backend-cmd (or --llm cmd:<command>)")
         m = model or self.model_for(tier)
         payload = json.dumps({"system": system, "prompt": prompt, "schema": schema, "tier": tier, "model": m})
         try:
             proc = subprocess.run(self.command, shell=True, input=payload, text=True,
-                                  capture_output=True, timeout=self.timeout)
+                                  capture_output=True, timeout=self.timeout, check=False)
         except (OSError, subprocess.SubprocessError) as e:
             raise LLMError(f"cmd backend failed: {e}") from e
         if proc.returncode != 0:
@@ -407,28 +565,110 @@ class CommandBackend(LLMBackend):
 
 def make_backend(name, model_high=None, model_fast=None, cmd=None, base_url=None,
                  api_key_env=None, timeout=240, max_tokens=8192):
-    """Instantiate a backend by name (claude-cli, agy-cli, anthropic-api, openai, deepseek, gemini-api, openai-compat, cmd)."""
+    """Instantiate a backend by canonical or short name (or unified --llm spec)."""
     if name in (None, "none"):
         return None
-    if name == "claude-cli":
+    if name == "auto" or (isinstance(name, str) and (":" in name or name.startswith(("http://", "https://")))):
+        from lantern.llm_config import no_llm_hint, parse_llm_spec
+
+        res = parse_llm_spec(
+            name, model_high=model_high, model_fast=model_fast,
+            base_url=base_url, api_key_env=api_key_env, cmd=cmd,
+        )
+        if res.backend_name == "none":
+            raise LLMError(no_llm_hint())
+        return make_backend(
+            res.backend_name,
+            model_high=res.model_high,
+            model_fast=res.model_fast,
+            cmd=res.cmd,
+            base_url=res.base_url,
+            api_key_env=res.api_key_env,
+            timeout=timeout,
+            max_tokens=max_tokens,
+        )
+    if name in ("claude", "claude-cli", "claude-code"):
         return ClaudeCLIBackend(model_high=model_high or "sonnet", model_fast=model_fast or "haiku", timeout=timeout)
-    if name == "agy-cli":
+    if name in ("codex", "codex-cli"):
+        return CodexCLIBackend(model_high=model_high, model_fast=model_fast, timeout=timeout)
+    if name == "gemini-cli":
+        return GeminiCLIBackend(model_high=model_high, model_fast=model_fast, timeout=timeout)
+    if name in ("agy", "agy-cli"):
         return AgyCLIBackend(model_high=model_high or "gemini-4-carbon-medium",
                              model_fast=model_fast or "gemini-4-hydrogen-low", timeout=timeout)
-    if name == "anthropic-api":
+    if name in ("opencode", "opencode-cli"):
+        return OpenCodeCLIBackend(model_high=model_high, model_fast=model_fast, timeout=timeout)
+    if name in ("anthropic", "anthropic-api"):
         return AnthropicAPIBackend(model_high=model_high or "claude-sonnet-4-5",
                                    model_fast=model_fast or "claude-haiku-4-5",
                                    timeout=timeout, max_tokens=max_tokens)
-    if name in ("openai", "openai-compat"):
-        return OpenAICompatBackend(model_high=model_high or "gpt-4.1", model_fast=model_fast or "gpt-4.1-mini",
-                                   timeout=timeout, api_key_env=api_key_env or "OPENAI_API_KEY",
-                                   base_url=base_url, backend_name=name, max_tokens=max_tokens)
-    if name == "deepseek":
-        return OpenAICompatBackend(model_high=model_high or "deepseek-chat",
-                                   model_fast=model_fast or "deepseek-chat",
-                                   timeout=timeout, api_key_env=api_key_env or "DEEPSEEK_API_KEY",
-                                   base_url=base_url or "https://api.deepseek.com/v1",
-                                   backend_name="deepseek", max_tokens=max_tokens)
+    if name in ("openrouter", "openrouter-api"):
+        return OpenAICompatBackend(
+            model_high=model_high or "openrouter/free",
+            model_fast=model_fast or "openrouter/free",
+            timeout=timeout,
+            api_key_env=api_key_env or "OPENROUTER_API_KEY",
+            base_url=base_url or "https://openrouter.ai/api/v1",
+            backend_name="openrouter",
+            max_tokens=max_tokens,
+            require_api_key=True,
+            extra_headers={"X-Title": "Lantern"},
+        )
+    if name == "ollama":
+        return OpenAICompatBackend(
+            model_high=model_high or "",
+            model_fast=model_fast or "",
+            timeout=timeout,
+            api_key_env=api_key_env or "OLLAMA_API_KEY",
+            base_url=base_url or "http://127.0.0.1:11434/v1",
+            backend_name="ollama",
+            max_tokens=max_tokens,
+            require_api_key=False,
+        )
+    if name in ("lmstudio", "lm-studio"):
+        return OpenAICompatBackend(
+            model_high=model_high or "",
+            model_fast=model_fast or "",
+            timeout=timeout,
+            api_key_env=api_key_env or "LMSTUDIO_API_KEY",
+            base_url=base_url or "http://127.0.0.1:1234/v1",
+            backend_name="lmstudio",
+            max_tokens=max_tokens,
+            require_api_key=False,
+        )
+    if name in ("openai", "openai-api"):
+        return OpenAICompatBackend(
+            model_high=model_high or "gpt-4.1",
+            model_fast=model_fast or "gpt-4.1-mini",
+            timeout=timeout,
+            api_key_env=api_key_env or "OPENAI_API_KEY",
+            base_url=base_url or "https://api.openai.com/v1",
+            backend_name="openai",
+            max_tokens=max_tokens,
+            require_api_key=True,
+        )
+    if name == "openai-compat":
+        return OpenAICompatBackend(
+            model_high=model_high or "",
+            model_fast=model_fast or "",
+            timeout=timeout,
+            api_key_env=api_key_env or "OPENAI_API_KEY",
+            base_url=base_url,
+            backend_name="openai-compat",
+            max_tokens=max_tokens,
+            require_api_key=False,
+        )
+    if name in ("deepseek", "deepseek-api"):
+        return OpenAICompatBackend(
+            model_high=model_high or "deepseek-chat",
+            model_fast=model_fast or "deepseek-chat",
+            timeout=timeout,
+            api_key_env=api_key_env or "DEEPSEEK_API_KEY",
+            base_url=base_url or "https://api.deepseek.com/v1",
+            backend_name="deepseek",
+            max_tokens=max_tokens,
+            require_api_key=True,
+        )
     if name in ("gemini", "gemini-api"):
         return GeminiAPIBackend(model_high=model_high or "gemini-2.5-pro", model_fast=model_fast or "gemini-2.5-flash",
                                 timeout=timeout, max_tokens=max_tokens)
