@@ -272,6 +272,14 @@
     const bgIds = [];
     [api.getPinned && api.getPinned(), ...ST.extraPins, ...att.ranked.slice(0, 3)].forEach((id) => { if (id && id !== focus.id && !bgIds.includes(id)) bgIds.push(id); });
     bgIds.slice(0, 4).forEach((id) => { const d = describeTarget(id); if (d && d !== id) sections.push({ id, label: "Related: " + id, tier: 2, text: d }); });
+    if (typeof api.getReviews === "function") {
+      const curTid = api.tid ? api.tid(api.getHash ? api.getHash() : "#") : focus.id;
+      const rvs = (api.getReviews(curTid) || []).filter((r) => r && (r.body || r.status === "question" || r.status === "suspect" || r.status === "follow_up"));
+      if (rvs.length) {
+        const rvTxt = rvs.map((r) => "[" + (r.status || "note") + "]" + (r.tags && r.tags.length ? " (" + r.tags.join(", ") + ")" : "") + (r.body ? ": " + r.body : "")).join("\n");
+        sections.push({ id: "reviews:" + curTid, label: "Your review notes", tier: 1, text: rvTxt });
+      }
+    }
 
     // Stateless browser-direct transports rebuild system each turn, so never replace Tier 0/1 with [unchanged].
     const allowDelta = !opts.forceFull && ST.cfg.transport === "local-harness";
@@ -1128,6 +1136,33 @@
   checkOpenRouterCallback();
   injectTopButton();
   refreshConnected();
+  window.__LANTERN_ASSIST_CAN_EXPORT_DB__ = () => !!(getHarnessToken() && ST.cfg.harnessKind === "lantern");
+  window.__LANTERN_ASSIST_EXPORT_DB__ = async (reviews, includeReviews) => {
+    const tok = getHarnessToken();
+    if (!tok || ST.cfg.harnessKind !== "lantern") return false;
+    const base = (ST.cfg.harnessUrl || (isHttp() ? location.origin : "http://127.0.0.1:8766")).replace(/\/$/, "");
+    try {
+      const r = await fetch(base + "/api/export-db", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok },
+        body: JSON.stringify({ include_reviews: includeReviews !== false, reviews: Array.isArray(reviews) ? reviews : [] })
+      });
+      if (!r.ok) return false;
+      const blob = await r.blob();
+      const cd = r.headers.get("Content-Disposition") || "";
+      const fm = /filename="([^"]+)"/.exec(cd);
+      const url = URL.createObjectURL(blob), el = document.createElement("a");
+      el.href = url; el.download = (fm && fm[1]) || "lantern-database-reviewed.zip";
+      document.body.appendChild(el); el.click(); document.body.removeChild(el);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      return true;
+    } catch (e) { return false; }
+  };
+  window.__LANTERN_ASSIST_SYNC_REVIEWS__ = (reviews) => {
+    const tok = getHarnessToken();
+    if (!tok || ST.cfg.harnessKind !== "lantern" || !ST.connected) return;
+    harnessPost("/api/reviews", { reviews }).catch(() => {});
+  };
   document.addEventListener("contextmenu", handleContextMenu);
   document.addEventListener("mouseup", handleCodeMouseUp);
   document.addEventListener("keydown", handleKeyDown, true);

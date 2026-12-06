@@ -549,13 +549,25 @@ def _db_without_root(db_path, root, log=print):
 
 
 def export_tags(exports):
-    """The script elements that carry the exports in the page (base64, no line breaks); every
-    attribute is escaped, since the name comes from the database."""
+    """The script elements that carry the exports in the page: inline base64 (single-file builds)
+    or a sidecar data-href relative link (chunked --dir builds); every attribute is escaped."""
     def a(v):
         return html.escape(str(v), quote=True)
 
-    return "".join(f'<script type="{TAG}" data-kind="{a(x["kind"])}" data-name="{a(x["name"])}" data-size="{len(x["data"])}">'
-                   + base64.b64encode(x["data"]).decode("ascii") + "</script>\n" for x in exports)
+    parts = []
+    for x in exports:
+        size = x["size"] if "size" in x else len(x.get("data") or b"")
+        if x.get("href"):
+            parts.append(
+                f'<script type="{TAG}" data-kind="{a(x["kind"])}" data-name="{a(x["name"])}" '
+                f'data-size="{size}" data-href="{a(x["href"])}"></script>\n'
+            )
+        else:
+            parts.append(
+                f'<script type="{TAG}" data-kind="{a(x["kind"])}" data-name="{a(x["name"])}" '
+                f'data-size="{size}">' + base64.b64encode(x["data"]).decode("ascii") + "</script>\n"
+            )
+    return "".join(parts)
 
 
 def read_exports(page_path):
@@ -564,13 +576,27 @@ def read_exports(page_path):
             page = f.read()
     except (OSError, UnicodeDecodeError) as e:
         raise ExportError(f"cannot read {page_path}: {getattr(e, 'strerror', None) or e}")
-    pat = re.compile(r'<script type="' + re.escape(TAG) + r'" data-kind="([^"<>]*)" data-name="([^"<>]*)" data-size="(\d+)">([A-Za-z0-9+/=]*)</script>')
+    pat = re.compile(
+        r'<script type="' + re.escape(TAG)
+        + r'" data-kind="([^"<>]*)" data-name="([^"<>]*)" data-size="(\d+)"(?: data-href="([^"<>]*)")?>([A-Za-z0-9+/=]*)</script>'
+    )
     out = []
+    base_dir = os.path.dirname(os.path.abspath(page_path))
     for m in pat.finditer(page):
-        try:
-            data = base64.b64decode(m.group(4), validate=True)
-        except ValueError:
-            raise ExportError(f"{page_path}: an export is not valid base64")
+        href = html.unescape(m.group(4)) if m.group(4) else ""
+        if href:
+            parts = _split(href)
+            full = os.path.join(base_dir, *parts)
+            try:
+                with open(full, "rb") as ef:
+                    data = ef.read()
+            except OSError as e:
+                raise ExportError(f"{page_path}: missing sidecar export {href}: {e}")
+        else:
+            try:
+                data = base64.b64decode(m.group(5), validate=True)
+            except ValueError:
+                raise ExportError(f"{page_path}: an export is not valid base64")
         out.append({"kind": html.unescape(m.group(1)), "name": html.unescape(m.group(2)), "data": data})
     return out
 

@@ -54,7 +54,8 @@ def _keep_one_commit(db, commit):
     return row[0]
 
 
-def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commit=None, log=print, config=None):
+def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commit=None, log=print, config=None,
+             reviews_path=None):
     """Write the knowledge database to out_path. Returns counts per table."""
     from lantern import build as B  # the math readers and the link resolver live with the renderer
 
@@ -304,12 +305,23 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     if unmatched:
         log(f"codemap: {len(unmatched)} identifiers do not occur in their file (view symbol_math_unmatched)")
 
+    # ---- repository documentation files (README, docs/*.md, etc.)
+    _collect_project_docs(db, root)
+
+    # ---- optional carried-over review notes (from prior DB or JSON export)
+    if reviews_path:
+        from lantern import reviews as REV
+
+        csha = db.execute("SELECT hash FROM commits WHERE id=?", (cid,)).fetchone()[0]
+        REV.merge_reviews(db, REV.load_reviews_source(reviews_path), default_commit=csha)
+
     db.executemany("INSERT INTO knowledge_meta VALUES (?,?)", sorted(meta.items()))
     db.commit()
 
     # ---- links: resolve the references with the renderer's own resolver, on the page data
     data = B.page_data(tmp, dot=False, render_math=False, log=lambda m: None)
     _links(db, data, content, root, cfg, index_path)
+    _compute_statistics(db, cid, data)
     _search(db, cid)
     db.commit()
     db.execute("VACUUM")
@@ -319,7 +331,8 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     counts = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in (
         "files", "symbols", "concepts", "flows", "layers", "file_notes", "symbol_notes", "regions", "statements",
         "links", "math_labels", "im_tags", "provenance", "facts", "search", "stale_items", "unreviewed_items",
-        "functions_without_regions", "unresolved_links", "symbol_math", "glossary", "glossary_matches", "boilerplate", "folders", "mentions")}
+        "functions_without_regions", "unresolved_links", "symbol_math", "glossary", "glossary_matches", "boilerplate",
+        "folders", "mentions", "project_docs", "review_notes")}
     db.close()
     log(f"wrote {out_path}: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
     return counts
@@ -399,9 +412,227 @@ def _search(db, cid):
     db.execute(ins + "SELECT 'eq:' || label, 'math', coalesce(title, section, label), coalesce(body, '') FROM math_labels")
     db.execute(ins + "SELECT 'file:' || path, 'code', path, text FROM files WHERE commit_id=?", (cid,))
     db.execute(ins + "SELECT 'file:' || path, 'text', path, coalesce(text, '') FROM extra_files")
+    db.execute(ins + "SELECT 'doc:' || path, 'doc', title, text FROM project_docs")
     db.execute(ins + "SELECT 'symbol:' || s.qualified_name || '@' || f.path, 'symbol', s.qualified_name, "
                "coalesce(s.signature, '') || ' ' || coalesce(s.documentation, '') FROM symbols s "
                "JOIN files f ON f.id=s.file_id WHERE s.commit_id=? AND s.kind != 'namespace'", (cid,))
+
+
+_DOC_SKIP_DIRS = {
+    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "target", "build", "dist",
+    "__pycache__", ".lantern-cache", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+}
+_DOC_ROOT_PREFIXES = (
+    "readme", "changelog", "changes", "history", "contributing", "architecture",
+    "design", "guide", "faq", "security", "overview", "manual", "install", "usage", "license",
+)
+_DOC_EXTS = {".md", ".markdown", ".rst", ".txt", ".adoc"}
+
+
+def _doc_title(rel_path, text):
+    lines = text.splitlines()[:25]
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("#"):
+            t = s.lstrip("#").strip()
+            if t:
+                return t[:140]
+        if s and i + 1 < len(lines) and set(lines[i + 1].strip()) in ({"="}, {"-"}) and len(lines[i + 1].strip()) >= 3:
+            return s[:140]
+    return os.path.basename(rel_path)
+
+
+def _doc_kind(rel_path):
+    ext = os.path.splitext(rel_path)[1].lower()
+    if ext in (".md", ".markdown"):
+        return "markdown"
+    if ext == ".rst":
+        return "rst"
+    return "text"
+
+
+def _collect_project_docs(db, root, max_files=60, max_bytes=512 * 1024):
+    """Collect existing repository documentation files (README, docs/*.md, etc.) into project_docs."""
+    if not root or not os.path.isdir(root):
+        return
+    found = []
+    # Top-level standard doc files
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return
+    for name in entries:
+        full = os.path.join(root, name)
+        if not os.path.isfile(full) or os.path.islink(full):
+            continue
+        low = name.lower()
+        stem, ext = os.path.splitext(low)
+        if (ext in _DOC_EXTS or (not ext and stem in _DOC_ROOT_PREFIXES)) and (
+            stem.startswith(_DOC_ROOT_PREFIXES) or ext in (".md", ".markdown", ".rst")
+        ):
+            found.append((name, full))
+    # docs/ or doc/ subdirectories (excluding docs/lantern)
+    for dname in ("docs", "doc", "documentation"):
+        dpath = os.path.join(root, dname)
+        if not os.path.isdir(dpath) or os.path.islink(dpath):
+            continue
+        for cur, dirs, filenames in os.walk(dpath):
+            rel_dir = os.path.relpath(cur, root).replace(os.sep, "/")
+            dirs[:] = sorted(
+                d for d in dirs
+                if d not in _DOC_SKIP_DIRS and not (rel_dir == "docs" and d == "lantern")
+            )
+            for fn in sorted(filenames):
+                ext = os.path.splitext(fn)[1].lower()
+                if ext not in _DOC_EXTS:
+                    continue
+                full = os.path.join(cur, fn)
+                if os.path.islink(full):
+                    continue
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                found.append((rel, full))
+    # Deduplicate and rank README first, then top-level, then docs/
+    seen = set()
+    rows = []
+    for rel, full in found:
+        if rel in seen or len(rows) >= max_files:
+            continue
+        seen.add(rel)
+        try:
+            st = os.stat(full)
+            if st.st_size <= 0 or st.st_size > max_bytes:
+                continue
+            with open(full, "rb") as f:
+                raw = f.read()
+            if b"\x00" in raw:
+                continue
+            text = raw.decode("utf-8", "replace")
+        except OSError:
+            continue
+        rows.append((rel, _doc_title(rel, text), _doc_kind(rel), len(raw), sha256_text(text), text))
+    rows.sort(key=lambda r: (0 if os.path.basename(r[0]).lower().startswith("readme") and "/" not in r[0] else (1 if "/" not in r[0] else 2), r[0].lower()))
+    db.executemany("INSERT OR REPLACE INTO project_docs VALUES (?,?,?,?,?,?)", rows)
+
+
+def _compute_statistics(db, cid, data):
+    """Compute deterministic project, dependency, and knowledge coverage statistics into statistics table."""
+    files = data.get("files") or []
+    symbols = data.get("symbols") or {}
+    concepts = data.get("concepts") or {}
+    layers = data.get("layers") or {}
+    fdeps = data.get("fdeps") or []
+    layer_breaks = data.get("layer_breaks") or []
+
+    total_lines = 0
+    total_code_lines = 0
+    total_blank_lines = 0
+    by_lang = defaultdict(lambda: {"files": 0, "lines": 0})
+    by_layer = defaultdict(lambda: {"id": "", "title": "", "files": 0, "lines": 0})
+    by_concept = defaultdict(lambda: {"id": "", "title": "", "files": 0, "lines": 0})
+    file_sizes = []
+    for f in files:
+        txt = f.get("text") or ""
+        lines = txt.splitlines() if txt else []
+        nlines = len(lines) if lines else int(f.get("lines") or 0)
+        nblank = sum(1 for ln in lines if not ln.strip())
+        total_lines += nlines
+        total_blank_lines += nblank
+        total_code_lines += max(0, nlines - nblank)
+        lang = f.get("lang") or "other"
+        by_lang[lang]["files"] += 1
+        by_lang[lang]["lines"] += nlines
+        lid = f.get("layer") or "(unassigned)"
+        ltitle = (layers.get(lid) or {}).get("title") or lid
+        by_layer[lid]["id"] = lid
+        by_layer[lid]["title"] = ltitle
+        by_layer[lid]["files"] += 1
+        by_layer[lid]["lines"] += nlines
+        cid_key = f.get("concept") or "(unassigned)"
+        ctitle = (concepts.get(cid_key) or {}).get("title") or cid_key
+        by_concept[cid_key]["id"] = cid_key
+        by_concept[cid_key]["title"] = ctitle
+        by_concept[cid_key]["files"] += 1
+        by_concept[cid_key]["lines"] += nlines
+        file_sizes.append({"path": f["path"], "lines": nlines, "lang": lang})
+
+    sym_by_kind = defaultdict(int)
+    sym_defs = 0
+    sym_decls = 0
+    for s in symbols.values():
+        k = s.get("k") or "other"
+        sym_by_kind[k] += 1
+        if s.get("o") or s.get("p"):
+            sym_defs += 1
+        else:
+            sym_decls += 1
+
+    fan_in = defaultdict(int)
+    fan_out = defaultdict(int)
+    edge_total = 0
+    for a, b, inc, calls, other in fdeps:
+        w = int(inc) + int(calls) + int(other)
+        if w > 0:
+            fan_out[a] += 1
+            fan_in[b] += 1
+            edge_total += 1
+
+    fn_count = db.execute("SELECT COUNT(*) FROM file_notes").fetchone()[0]
+    sn_count = db.execute("SELECT COUNT(*) FROM symbol_notes").fetchone()[0]
+    reg_count = db.execute("SELECT COUNT(*) FROM regions").fetchone()[0]
+    stale_count = db.execute("SELECT COUNT(*) FROM stale_items").fetchone()[0]
+    unrev_count = db.execute("SELECT COUNT(*) FROM unreviewed_items").fetchone()[0]
+    doc_count = db.execute("SELECT COUNT(*) FROM project_docs").fetchone()[0]
+    eq_count = db.execute("SELECT COUNT(*) FROM math_labels").fetchone()[0]
+    rel_count = db.execute("SELECT COUNT(*) FROM relationships WHERE commit_id=?", (cid,)).fetchone()[0]
+
+    stats = {
+        "summary": {
+            "files": len(files),
+            "lines": total_lines,
+            "non_blank_lines": total_code_lines,
+            "blank_lines": total_blank_lines,
+            "symbols": len(symbols),
+            "definitions": sym_defs,
+            "declarations": sym_decls,
+            "relationships": rel_count,
+            "file_edges": edge_total,
+            "concepts": len(concepts),
+            "layers": len(layers),
+            "layer_breaks": len(layer_breaks),
+            "docs": doc_count,
+            "equations": eq_count,
+        },
+        "coverage": {
+            "file_notes": fn_count,
+            "symbol_notes": sn_count,
+            "regions": reg_count,
+            "stale_items": stale_count,
+            "unreviewed_items": unrev_count,
+        },
+        "languages": sorted(
+            [{"lang": k, "files": v["files"], "lines": v["lines"]} for k, v in by_lang.items()],
+            key=lambda x: (-x["lines"], -x["files"], x["lang"]),
+        ),
+        "layers": sorted(by_layer.values(), key=lambda x: (-x["lines"], -x["files"], x["id"])),
+        "concepts": sorted(by_concept.values(), key=lambda x: (-x["lines"], -x["files"], x["id"]))[:30],
+        "symbols_by_kind": sorted(
+            [{"kind": k, "count": v} for k, v in sym_by_kind.items()],
+            key=lambda x: (-x["count"], x["kind"]),
+        ),
+        "largest_files": sorted(file_sizes, key=lambda x: (-x["lines"], x["path"]))[:15],
+        "top_fan_in": sorted(
+            [{"path": p, "count": c} for p, c in fan_in.items()],
+            key=lambda x: (-x["count"], x["path"]),
+        )[:15],
+        "top_fan_out": sorted(
+            [{"path": p, "count": c} for p, c in fan_out.items()],
+            key=lambda x: (-x["count"], x["path"]),
+        )[:15],
+    }
+    db.executemany(
+        "INSERT OR REPLACE INTO statistics VALUES (?,?)",
+        [(k, _j(v)) for k, v in stats.items()],
+    )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -452,3 +683,34 @@ def read_math(db):
 
 def read_extra(db):
     return {p: t for p, t in db.execute("SELECT path, text FROM extra_files ORDER BY path")}
+
+
+def read_docs(db):
+    try:
+        rows = db.execute("SELECT path, title, kind, size, sha256, text FROM project_docs ORDER BY rowid").fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [
+        {"path": r[0], "title": r[1], "kind": r[2], "size": r[3], "sha256": r[4], "text": r[5]}
+        for r in rows
+    ]
+
+
+def read_statistics(db):
+    try:
+        rows = db.execute("SELECT key, payload FROM statistics ORDER BY key").fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    out = {}
+    for k, p in rows:
+        try:
+            out[k] = json.loads(p)
+        except ValueError:
+            pass
+    return out
+
+
+def read_reviews(db):
+    from lantern import reviews as REV
+
+    return REV.read_reviews(db)

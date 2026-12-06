@@ -26,6 +26,11 @@
   D.layer_order = D.layer_order || [];
   D.layer_breaks = D.layer_breaks || [];
   D.ext_use = D.ext_use || {};
+  D.docs = D.docs || [];
+  D.stats = D.stats || {};
+  D.reviews = D.reviews || [];
+  var DOCS_BY_PATH = {};
+  D.docs.forEach(function (doc) { DOCS_BY_PATH[doc.path] = doc; });
   var HAS_LAYERS = D.layer_order.length > 0 && !!D.views.L;
   // which of the two views a file, code or symbol page belongs to: "flow" (Concepts, the
   // concepts and flows) or "build" (Architecture, the layers); set by the last concept or layer page
@@ -175,6 +180,10 @@
     if (h === "L" && HAS_LAYERS) return { t: "layers" };
     if ((m = /^L\/(layers|matrix|focus)(?:\/(.+))?$/.exec(h)) && HAS_LAYERS) return { t: "layers", av: m[1], fid: m[2] || "" };
     if (h === "I") return { t: "index" };
+    if (h === "stats") return { t: "stats" };
+    if (h === "docs") return { t: "docs" };
+    if ((m = /^doc\/(.+)$/.exec(h)) && DOCS_BY_PATH[m[1]]) return { t: "doc", path: m[1] };
+    if (h === "reviews") return { t: "reviews" };
     if ((m = /^l\/(.+)$/.exec(h)) && D.layers[m[1]] && HAS_LAYERS) return { t: "layer", id: m[1] };
     if ((m = /^f\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "file", path: m[1] };
     if ((m = /^code\/(.+?)(?::(\d+))?$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +(m[2] || 0) };
@@ -187,6 +196,9 @@
     if (r.t === "layers" || r.t === "layer") return HAS_LAYERS ? "build" : "flow";
     if (r.t === "folder") return "files";
     if (r.t === "index") return "index";
+    if (r.t === "stats") return "stats";
+    if (r.t === "docs" || r.t === "doc") return "docs";
+    if (r.t === "reviews") return "reviews";
     if (r.t === "top" || r.t === "concept" || r.t === "missing") return "flow";
     // a file, code or symbol page stays in the view it was opened from
     return MODE === "build" && !HAS_LAYERS ? "flow" : MODE;
@@ -213,6 +225,10 @@
     if (r.t === "symbol") { sym = D.symbols[r.id]; file = D.files[sym.f]; cid = file.concept; }
     if (r.t === "folder") return folderChain(r.path);
     if (r.t === "index") return [{ label: "Index", href: "#I", level: "index" }];
+    if (r.t === "stats") return [{ label: "Statistics", href: "#stats", level: "stats" }];
+    if (r.t === "docs") return [{ label: "Docs", href: "#docs", level: "docs" }];
+    if (r.t === "doc") return [{ label: "Docs", href: "#docs", level: "docs" }, { label: DOCS_BY_PATH[r.path].title || r.path, href: "#doc/" + r.path, level: "doc" }];
+    if (r.t === "reviews") return [{ label: "Reviews", href: "#reviews", level: "reviews" }];
     if (modeOf(r) === "files" && file) {
       out = folderChain(dirOf(file.path));
     } else if (modeOf(r) === "build") {
@@ -282,6 +298,9 @@
       var f = FILES[r.path];
       h = pathLinks(f.path) + ' <span class="locn">' + plural(lineCount(f), "line") + "</span>";
       copy = f.path;
+    } else if (r.t === "doc") {
+      var docObj = DOCS_BY_PATH[r.path];
+      if (docObj && docObj._c) out.push(docObj._c);
     } else if (r.t === "symbol") {
       var s = D.symbols[r.id], sf = D.files[s.f];
       h = pathLinks(sf.path, '<a href="#f/' + esc(sf.path) + '">' + esc(base(sf.path)) + "</a>") + ', <a href="#code/' + esc(sf.path) + ":" + s.l + '">lines ' + s.l + " to " + Math.max(s.l, s.e) + "</a>";
@@ -717,7 +736,10 @@
     flow: ["Overview", "Program", "Stage", "Group", "File", "Function"],
     build: ["Layers", "Layer", "File", "Function"],
     files: ["Root", "Folder", "File", "Function"],
-    index: ["Index"]
+    index: ["Index"],
+    stats: ["Stats"],
+    docs: ["Docs", "Document"],
+    reviews: ["Reviews"]
   };
   function levelName(r) {
     if (r.t === "top") return "Overview";
@@ -728,6 +750,10 @@
     if (r.t === "missing") return "";
     if (r.t === "folder") return r.path ? "Folder" : "Root";
     if (r.t === "index") return "Index";
+    if (r.t === "stats") return "Stats";
+    if (r.t === "docs") return "Docs";
+    if (r.t === "doc") return "Document";
+    if (r.t === "reviews") return "Reviews";
     return "File";
   }
   // the level name of a symbol page: Function for functions, otherwise its own kind (Class, Struct, ...)
@@ -1016,11 +1042,57 @@
     }
     $("vopt").innerHTML = voptHtml();
   }
-  // Export menu: what the build embedded (lantern build --snapshot, --snapshot-git, --embed-db),
-  // each a zip with a manifest; an export not built in is not offered, and with none the menu is gone
-  var XP = { files: ["Export files", "The source files at commit {c}, as a zip with a manifest of SHA-256 sums."],
-    history: ["Export with history", "A git bundle of commit {c} and its history (git clone it), with a manifest."],
-    database: ["Export knowledge database", "A copy of the database this page was built from, with the folders of the machine that built it taken out, and a manifest."] };
+  // Export menu: sidecar/embedded archives (knowledge DB, codebase files, git history), client-side
+  // codebase zip fallback, review notes JSON import/export, current diagram SVG, and overview JSON.
+  var XP = { files: ["Export codebase (files)", "The source files at commit {c}, as a zip with a manifest of SHA-256 sums."],
+    history: ["Export with git history", "A git bundle of commit {c} and its history (git clone it), with a manifest."],
+    database: ["Export knowledge database", "A sanitized SQLite copy of the knowledge database this page was built from, with a manifest."] };
+  var CRC_TBL = null;
+  function crc32(bytes) {
+    if (!CRC_TBL) {
+      CRC_TBL = new Uint32Array(256);
+      for (var i = 0; i < 256; i++) {
+        var c = i;
+        for (var k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        CRC_TBL[i] = c >>> 0;
+      }
+    }
+    var crc = 0xffffffff;
+    for (var j = 0; j < bytes.length; j++) crc = CRC_TBL[(crc ^ bytes[j]) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+  function makeZipBlob(entries) {
+    var enc = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+    var toBytes = function (s) {
+      if (s instanceof Uint8Array) return s;
+      var str = String(s || "");
+      if (enc) return enc.encode(str);
+      var arr = new Uint8Array(str.length);
+      for (var i = 0; i < str.length; i++) arr[i] = str.charCodeAt(i) & 0xff;
+      return arr;
+    };
+    var locals = [], centrals = [], off = 0;
+    entries.forEach(function (ent) {
+      var nameB = toBytes(ent.name), dataB = toBytes(ent.data), crc = crc32(dataB);
+      var lh = new Uint8Array(30 + nameB.length), lv = new DataView(lh.buffer);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true);
+      lv.setUint32(14, crc, true); lv.setUint32(18, dataB.length, true); lv.setUint32(22, dataB.length, true);
+      lv.setUint16(26, nameB.length, true); lh.set(nameB, 30);
+      locals.push(lh, dataB);
+      var ch = new Uint8Array(46 + nameB.length), cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true); cv.setUint32(16, crc, true); cv.setUint32(20, dataB.length, true);
+      cv.setUint32(24, dataB.length, true); cv.setUint16(28, nameB.length, true); cv.setUint32(42, off, true);
+      ch.set(nameB, 46);
+      centrals.push(ch);
+      off += lh.length + dataB.length;
+    });
+    var cdSize = centrals.reduce(function (a, b) { return a + b.length; }, 0);
+    var eocd = new Uint8Array(22), ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, entries.length, true); ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, off, true);
+    return new Blob(locals.concat(centrals, [eocd]), { type: "application/zip" });
+  }
   function xpList() {
     if (!document.querySelectorAll) return [];
     return Array.prototype.slice.call(document.querySelectorAll('script[type="application/x-lantern-export"]'));
@@ -1029,11 +1101,24 @@
     var xs = xpList(), box = document.querySelector ? document.querySelector(".xport") : null;
     if (!box) return;
     var c = (D.project.commit || "").slice(0, 12) || "(none)";
+    var hasFiles = false, hasDb = false;
     var rows = xs.map(function (s, i) {
       var k = s.getAttribute("data-kind"), t = XP[k] || [k, ""], mb = (+s.getAttribute("data-size") / 1e6);
+      if (k === "files") hasFiles = true;
+      if (k === "database") hasDb = true;
       return '<button type="button" role="menuitem" data-xp="' + i + '"><b>' + esc(t[0]) + '</b><span class="xpsz">zip, ' +
         (mb < 0.1 ? "under 0.1" : mb.toFixed(1)) + " MB</span><span class=\"xpd\">" + esc(t[1].replace("{c}", c)) + "</span></button>";
     });
+    if (!hasFiles && D.files && D.files.length) {
+      rows.push('<button type="button" role="menuitem" data-xp="codebase"><b>Export codebase (indexed files)</b><span class="xpsz">ZIP</span><span class="xpd">Bundle all ' + D.files.length + ' indexed source files into a downloadable zip archive.</span></button>');
+    }
+    if (typeof window !== "undefined" && typeof window.__LANTERN_ASSIST_CAN_EXPORT_DB__ === "function" && window.__LANTERN_ASSIST_CAN_EXPORT_DB__()) {
+      rows.push('<button type="button" role="menuitem" data-xp="db-live"><b>Export knowledge database (with my review notes)</b><span class="xpsz">SQLite ZIP</span><span class="xpd">Download a sanitized .lantern.sqlite database with your current review notes merged in.</span></button>');
+    } else if (!hasDb) {
+      rows.push('<button type="button" role="menuitem" data-xp="db-hint"><b>Export knowledge database</b><span class="xpsz">SQLite</span><span class="xpd">Build with --dir (default) or --embed-db, or pair lantern assist to download the full SQLite DB.</span></button>');
+    }
+    rows.push('<button type="button" role="menuitem" data-xp="reviews-export"><b>Export review notes</b><span class="xpsz">JSON</span><span class="xpd">Download all your review statuses, tags, and notes for backup or merging into lantern build-db.</span></button>');
+    rows.push('<button type="button" role="menuitem" data-xp="reviews-import"><b>Import review notes...</b><span class="xpsz">JSON</span><span class="xpd">Load and merge a previously exported .reviews.json file into this browser.</span></button>');
     rows.push('<button type="button" role="menuitem" data-xp="svg"><b>Export current diagram</b><span class="xpsz">SVG</span><span class="xpd">Download the diagram currently in view as a standalone SVG file.</span></button>');
     rows.push('<button type="button" role="menuitem" data-xp="json"><b>Export overview JSON</b><span class="xpsz">JSON</span><span class="xpd">Download the project concepts, layers, flows, and file metadata as JSON.</span></button>');
     $("xmenu").innerHTML = rows.join("");
@@ -1043,6 +1128,7 @@
     var m = $("xmenu"), b = $("export-btn");
     if (!m || !b) return;
     if (on == null) on = m.hidden;
+    if (on) xpInit();
     m.hidden = !on;
     b.setAttribute("aria-expanded", on ? "true" : "false");
   }
@@ -1053,7 +1139,37 @@
     document.body.appendChild(el); el.click(); document.body.removeChild(el);
     setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
   }
+  function xpExportIndexedCodebase() {
+    var need = D._chunked ? D.files.map(function (f) { return f._c; }).filter(Boolean) : [];
+    var finish = function () {
+      var slug = (D.project.title || "lantern").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      var commit = (D.project.commit || "").slice(0, 12);
+      var prefix = slug + (commit ? "-" + commit : "") + "/";
+      var entries = D.files.filter(function (f) { return f.text != null; }).map(function (f) {
+        return { name: prefix + f.path, data: f.text };
+      });
+      entries.push({
+        name: prefix + "manifest-codebase.json",
+        data: JSON.stringify({ project: D.project.title, commit: D.project.commit || "", files: entries.length, exported_at: new Date().toISOString() }, null, 2)
+      });
+      xpDownload(makeZipBlob(entries), slug + (commit ? "-" + commit : "") + "-codebase.zip");
+      logEv("export", "codebase");
+    };
+    if (need.length) loadChunks(need, finish); else finish();
+  }
   function xpSave(kind) {
+    if (kind === "codebase") { xpExportIndexedCodebase(); xpToggle(false); return; }
+    if (kind === "db-live") {
+      if (typeof window.__LANTERN_ASSIST_EXPORT_DB__ === "function") {
+        window.__LANTERN_ASSIST_EXPORT_DB__(revAll(true), true);
+        logEv("export", "database-reviewed");
+      }
+      xpToggle(false);
+      return;
+    }
+    if (kind === "db-hint") { xpToggle(false); return; }
+    if (kind === "reviews-export") { revExportJson(); xpToggle(false); return; }
+    if (kind === "reviews-import") { revPromptImport(); xpToggle(false); return; }
     if (kind === "svg") {
       var svg = $("view") && $("view").querySelector ? $("view").querySelector(".diagram svg") : null;
       if (!svg) { xpToggle(false); return; }
@@ -1076,6 +1192,16 @@
     }
     var s = xpList()[+kind];
     if (!s) return;
+    var href = s.getAttribute("data-href");
+    if (href) {
+      var el = document.createElement("a");
+      el.href = href;
+      el.download = s.getAttribute("data-name") || "export.zip";
+      document.body.appendChild(el); el.click(); document.body.removeChild(el);
+      logEv("export", s.getAttribute("data-kind"));
+      xpToggle(false);
+      return;
+    }
     var bin = atob(s.textContent.trim()), n = bin.length, a = new Uint8Array(n);
     for (var j = 0; j < n; j++) a[j] = bin.charCodeAt(j);
     xpDownload(new Blob([a], { type: "application/zip" }), s.getAttribute("data-name"));
@@ -1455,8 +1581,8 @@
   function buildOutline() {
     function fileLi(p) {
       var f = FILES[p];
-      return '<li class="file"><a href="#f/' + esc(p) + '" data-o="f:' + esc(p) + '" title="' +
-        esc(p + (f && f.plain ? ": " + firstLine(f.plain) : "")) + '">' + esc(base(p)) + "</a></li>";
+      return '<li class="file" data-rvt="file:' + esc(p) + '"><a href="#f/' + esc(p) + '" data-o="f:' + esc(p) + '" title="' +
+        esc(p + (f && f.plain ? ": " + firstLine(f.plain) : "")) + '">' + revDotHtml("file:" + p) + esc(base(p)) + "</a></li>";
     }
     function conceptLi(id) {
       var c = D.concepts[id];
@@ -1465,8 +1591,8 @@
       var what = [];
       if (c.children.length) what.push(plural(c.children.length, "part"));
       if (c.members.length || !c.children.length) what.push(plural(c.members.length, "file"));
-      return '<li><details data-c="' + esc(id) + '"><summary><a href="#c/' + esc(id) + '" data-o="c:' + esc(id) +
-        '" title="' + esc(firstLine(c.plain)) + '">' + esc(c.title) + "</a>" +
+      return '<li data-rvt="concept:' + esc(id) + '"><details data-c="' + esc(id) + '"><summary><a href="#c/' + esc(id) + '" data-o="c:' + esc(id) +
+        '" title="' + esc(firstLine(c.plain)) + '">' + revDotHtml("concept:" + id) + esc(c.title) + "</a>" +
         (n ? '<span class="count" title="' + esc(what.join(" and ")) + '">' + n + "</span>" : "") + "</summary><ul>" + inner + "</ul></details></li>";
     }
     function layerLi(id) {
@@ -1474,14 +1600,39 @@
       var libs = Object.keys(l.external || {});
       // a layer of libraries outside the repository has no files to count: say where it is instead
       if (!l.members.length && libs.length)
-        return '<li><details data-l="' + esc(id) + '"><summary><a href="#l/' + esc(id) + '" data-o="l:' + esc(id) +
-          '" title="' + esc(firstLine(l.plain)) + '">' + esc(l.title) + '</a><span class="outside">outside this repository</span></summary><ul>' +
+        return '<li data-rvt="layer:' + esc(id) + '"><details data-l="' + esc(id) + '"><summary><a href="#l/' + esc(id) + '" data-o="l:' + esc(id) +
+          '" title="' + esc(firstLine(l.plain)) + '">' + revDotHtml("layer:" + id) + esc(l.title) + '</a><span class="outside">outside this repository</span></summary><ul>' +
           libs.map(function (x) { return '<li class="file lib">' + esc(x) + "</li>"; }).join("") + "</ul></details></li>";
-      return '<li><details data-l="' + esc(id) + '"><summary><a href="#l/' + esc(id) + '" data-o="l:' + esc(id) +
-        '" title="' + esc(firstLine(l.plain)) + '">' + esc(l.title) + '</a><span class="count" title="' + esc(plural(l.members.length, "file")) + '">' + l.members.length +
+      return '<li data-rvt="layer:' + esc(id) + '"><details data-l="' + esc(id) + '"><summary><a href="#l/' + esc(id) + '" data-o="l:' + esc(id) +
+        '" title="' + esc(firstLine(l.plain)) + '">' + revDotHtml("layer:" + id) + esc(l.title) + '</a><span class="count" title="' + esc(plural(l.members.length, "file")) + '">' + l.members.length +
         "</span></summary><ul>" + l.members.map(fileLi).join("") + "</ul></details></li>";
     }
     outlineMode = MODE;
+    if (MODE === "stats") {
+      $("outline").innerHTML = '<p class="ohead">Statistics</p><ul class="ixo">' +
+        '<li><a href="#stats" class="cur">Overview &amp; coverage</a></li>' +
+        '<li><a href="#reviews">Review progress</a></li>' +
+        (D.docs.length ? '<li><a href="#docs">Project docs (' + D.docs.length + ")</a></li>" : "") + "</ul>";
+      return;
+    }
+    if (MODE === "docs") {
+      $("outline").innerHTML = '<p class="ohead">Project documentation (' + D.docs.length + ')</p><ul class="ixo">' +
+        D.docs.map(function (doc) {
+          return '<li><a href="#doc/' + esc(doc.path) + '" data-o="doc:' + esc(doc.path) + '" title="' + esc(doc.path) + '">' +
+            revDotHtml("doc:" + doc.path) + esc(doc.title || doc.path) + "</a></li>";
+        }).join("") + "</ul>";
+      return;
+    }
+    if (MODE === "reviews") {
+      var stCounts = revStatusCounts();
+      $("outline").innerHTML = '<p class="ohead">Review filter</p><ul class="ixo">' +
+        [["all", "All items", stCounts.total], ["question", "Questions", stCounts.question], ["suspect", "Suspect", stCounts.suspect],
+         ["follow_up", "Follow-up", stCounts.follow_up], ["reviewed", "Reviewed", stCounts.reviewed], ["stale", "Changed", stCounts.stale]].map(function (x) {
+          return '<li><a href="#reviews" data-rvqfilt="' + x[0] + '"' + (REV.qFilter === x[0] ? ' class="cur"' : "") + ">" + x[1] +
+            '</a><span class="count">' + x[2] + "</span></li>";
+        }).join("") + "</ul>";
+      return;
+    }
     if (MODE === "index") {
       var ks = ixKinds();
       $("outline").innerHTML = '<p class="ohead">Index: kinds of item</p><ul class="ixo">' + ks.map(function (x) {
@@ -1506,18 +1657,21 @@
       var rootV = D.views["d/"];
       var tops = rootV ? rootV.nodes.filter(function (n) { return /^#d\//.test(n.href); }).map(function (n) { return n.href.slice(3); }) : [];
       var topf = D.files.filter(function (f) { return dirOf(f.path) === ""; }).map(function (f) { return f.path; }).sort();
-      $("outline").innerHTML = '<p class="ohead">Files: folders and files</p><ul><li><a href="#d/" data-o="d:"><b>' + esc(D.project.title) + "</b></a></li>" +
+      $("outline").innerHTML = '<p class="ohead">Files: folders and files</p>' + revOutlineFilterHtml() + '<ul><li><a href="#d/" data-o="d:"><b>' + esc(D.project.title) + "</b></a></li>" +
         tops.map(folderLi).join("") + topf.map(fileLi).join("") + "</ul>";
+      applyOutlineRevFilter();
       return;
     }
     if (MODE === "build") {
-      $("outline").innerHTML = '<p class="ohead">Architecture: layers, top to bottom</p><ul><li><a href="#L" data-o="L"><b>All layers</b></a></li>' +
+      $("outline").innerHTML = '<p class="ohead">Architecture: layers, top to bottom</p>' + revOutlineFilterHtml() + '<ul><li><a href="#L" data-o="L"><b>All layers</b></a></li>' +
         D.layer_order.map(layerLi).join("") + "</ul>";
+      applyOutlineRevFilter();
       return;
     }
     var top = SINGLE_ROOT ? "" : '<li><a href="#" data-o="top"><b>' + esc(D.project.title) + "</b></a></li>";
-    $("outline").innerHTML = (HAS_LAYERS ? '<p class="ohead">Concepts: stages and groups</p>' : "") +
+    $("outline").innerHTML = (HAS_LAYERS ? '<p class="ohead">Concepts: stages and groups</p>' : "") + revOutlineFilterHtml() +
       "<ul>" + top + D.roots.map(conceptLi).join("") + "</ul>";
+    applyOutlineRevFilter();
   }
   function markOutline(c, r) {
     var root = $("outline");
@@ -3746,6 +3900,7 @@
       INDEX.push({ t: l.title, sub: "layer", h: "#l/" + id, p: l.plain, w: 0 });
     });
     D.files.forEach(function (f) { INDEX.push({ t: f.path, sub: "file", h: "#f/" + f.path, p: f.plain || "", w: 1 }); });
+    D.docs.forEach(function (doc) { INDEX.push({ t: doc.title || doc.path, sub: "doc", h: "#doc/" + doc.path, p: doc.path, w: 1 }); });
     Object.keys(D.symbols).forEach(function (id) {
       var s = D.symbols[id];
       if (!(s.o || s.p)) return;
@@ -3899,6 +4054,10 @@
     if (r.t === "file") return "file:" + r.path;
     if (r.t === "code") return "file:" + r.path + (r.line ? ":" + r.line : "");
     if (r.t === "symbol") { var s = D.symbols[r.id]; return "symbol:" + s.q + "@" + D.files[s.f].path; }
+    if (r.t === "doc") return "doc:" + r.path;
+    if (r.t === "docs") return "docs";
+    if (r.t === "stats") return "stats";
+    if (r.t === "reviews") return "reviews";
     return "top";
   }
 
@@ -3914,8 +4073,9 @@
     var id = tid(href), fs = factsFor(id), out = [];
     if (fs.length) BADGES.forEach(function (fn) { (fn(id, fs) || []).forEach(function (b) { out.push(b); }); });
     var acts = ACTIONS.filter(function (a) { return a.run && (!a.when || a.when(id)); });
-    if (!out.length && !acts.length) return "";
-    return '<div class="acts">' + out.map(function (b) { return '<span class="badge" title="' + esc(b.title || "") + '">' + esc(b.text) + "</span>"; }).join("") +
+    var rv = revPanelHtml(href, id);
+    if (!out.length && !acts.length) return rv;
+    return rv + '<div class="acts">' + out.map(function (b) { return '<span class="badge" title="' + esc(b.title || "") + '">' + esc(b.text) + "</span>"; }).join("") +
       acts.map(function (a) { return '<button type="button" data-act="' + esc(a.id) + '" data-of="' + esc(href) + '" title="' + esc(a.title || a.label) + '">' + esc(a.label) + "</button>"; }).join("") + "</div>";
   }
   function extBottom(href) {
@@ -5584,6 +5744,486 @@
   // ------------------------------------------------------------------ on-demand chunks (--dir builds)
   var CHUNK_WAIT = {};
   var CHUNK_DONE = {};
+  // ------------------------------------------------------------------ review notes & flags, stats, docs
+  var REV_STATUSES = [
+    ["reviewed", "Reviewed"],
+    ["question", "Question"],
+    ["suspect", "Suspect"],
+    ["follow_up", "Follow-up"]
+  ];
+  var REV_KEY = "reviews:" + (D.project.title || "project");
+  var REV = { byId: {}, oFilter: "all", qFilter: "all", editingTarget: null };
+  function revUuid() {
+    if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+    return "rv-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+  function revTargetHash(target) {
+    if (!target) return "";
+    if (target.indexOf("file:") === 0) {
+      var p = target.slice(5).split(":")[0];
+      return (FILES[p] && FILES[p].hash) || "";
+    }
+    if (target.indexOf("doc:") === 0) {
+      var d = DOCS_BY_PATH[target.slice(4)];
+      return (d && d.sha256) || "";
+    }
+    return "";
+  }
+  function revTargetHref(target) {
+    if (!target || target === "top") return "#";
+    if (target.indexOf("concept:") === 0) return "#c/" + target.slice(8);
+    if (target.indexOf("layer:") === 0) return "#l/" + target.slice(6);
+    if (target.indexOf("file:") === 0) {
+      var rest = target.slice(5);
+      return rest.indexOf(":") > 0 ? "#code/" + rest : "#f/" + rest;
+    }
+    if (target.indexOf("doc:") === 0) return "#doc/" + target.slice(4);
+    if (target.indexOf("symbol:") === 0) {
+      var body = target.slice(7), at = body.lastIndexOf("@");
+      var q = at > 0 ? body.slice(0, at) : body, fp = at > 0 ? body.slice(at + 1) : "";
+      var ids = Object.keys(D.symbols);
+      for (var i = 0; i < ids.length; i++) {
+        var s = D.symbols[ids[i]];
+        if (s.q === q && (!fp || (D.files[s.f] && D.files[s.f].path === fp))) return "#s/" + ids[i];
+      }
+      return fp ? "#f/" + fp : "#";
+    }
+    return "#";
+  }
+  function revIsStale(r) {
+    if (!r || !r.target_sha256) return false;
+    var cur = revTargetHash(r.target);
+    return !!(cur && cur !== r.target_sha256);
+  }
+  function revMergeList(list) {
+    var changed = 0;
+    (list || []).forEach(function (raw) {
+      if (!raw || !raw.target) return;
+      var id = String(raw.id || revUuid());
+      var ts = String(raw.updated_at || raw.created_at || new Date().toISOString());
+      var prev = REV.byId[id];
+      if (prev && String(prev.updated_at || "") > ts) return;
+      REV.byId[id] = {
+        id: id,
+        target: String(raw.target),
+        reviewer: String(raw.reviewer || "local"),
+        status: raw.status || null,
+        tags: Array.isArray(raw.tags) ? raw.tags.slice() : [],
+        body: String(raw.body || ""),
+        commit_sha: raw.commit_sha || D.project.commit || "",
+        target_sha256: raw.target_sha256 || "",
+        line_anchor: raw.line_anchor || null,
+        created_at: String(raw.created_at || ts),
+        updated_at: ts,
+        deleted: raw.deleted ? 1 : 0
+      };
+      changed++;
+    });
+    return changed;
+  }
+  function revInit() {
+    revMergeList(D.reviews || []);
+    revMergeList(load(REV_KEY, []));
+  }
+  function revAll(includeDeleted) {
+    return Object.keys(REV.byId).map(function (id) { return REV.byId[id]; }).filter(function (r) {
+      return includeDeleted ? true : !r.deleted;
+    }).sort(function (a, b) { return String(b.updated_at || "").localeCompare(String(a.updated_at || "")); });
+  }
+  function revForTarget(target) {
+    return revAll(false).filter(function (r) { return r.target === target; });
+  }
+  function revPrimary(target) {
+    var list = revForTarget(target);
+    return list.length ? list[0] : null;
+  }
+  function revPersist() {
+    save(REV_KEY, revAll(true));
+    revUpdateNavBadge();
+    if (typeof window !== "undefined" && typeof window.__LANTERN_ASSIST_SYNC_REVIEWS__ === "function") {
+      try { window.__LANTERN_ASSIST_SYNC_REVIEWS__(revAll(true)); } catch (e) { /* ignore */ }
+    }
+  }
+  function revUpsert(target, patch) {
+    var cur = revPrimary(target);
+    var now = new Date().toISOString();
+    var rec = cur ? Object.assign({}, cur) : {
+      id: revUuid(), target: target, reviewer: "local", status: null, tags: [], body: "",
+      commit_sha: D.project.commit || "", target_sha256: revTargetHash(target), line_anchor: null,
+      created_at: now, updated_at: now, deleted: 0
+    };
+    if ("status" in patch) rec.status = patch.status || null;
+    if ("body" in patch) rec.body = String(patch.body || "");
+    if ("tags" in patch) rec.tags = patch.tags;
+    rec.target_sha256 = revTargetHash(target) || rec.target_sha256 || "";
+    rec.commit_sha = D.project.commit || rec.commit_sha || "";
+    rec.updated_at = now;
+    rec.deleted = (!rec.status && !rec.body.trim() && !(rec.tags && rec.tags.length)) ? 1 : 0;
+    REV.byId[rec.id] = rec;
+    revPersist();
+    logEv("review", target, { status: rec.status || "none", has_note: !!rec.body.trim() });
+    return rec;
+  }
+  function revDeleteById(id) {
+    var r = REV.byId[id];
+    if (!r) return;
+    r.deleted = 1;
+    r.updated_at = new Date().toISOString();
+    revPersist();
+  }
+  function revStatusCounts() {
+    var c = { total: 0, reviewed: 0, question: 0, suspect: 0, follow_up: 0, stale: 0, filesReviewed: 0 };
+    var seenFile = {};
+    revAll(false).forEach(function (r) {
+      c.total++;
+      if (r.status && c[r.status] != null) c[r.status]++;
+      if (revIsStale(r)) c.stale++;
+      if (r.status === "reviewed" && r.target.indexOf("file:") === 0) seenFile[r.target] = true;
+    });
+    c.filesReviewed = Object.keys(seenFile).length;
+    return c;
+  }
+  function revUpdateNavBadge() {
+    var link = $("modes") && $("modes").querySelector ? $("modes").querySelector('a[data-mode="reviews"]') : null;
+    if (!link) return;
+    var c = revStatusCounts();
+    var openFlags = c.question + c.suspect + c.follow_up;
+    link.innerHTML = "Reviews" + (openFlags ? '<span class="rv-badge" title="' + openFlags + ' open flags">' + openFlags + "</span>" : (c.total ? '<span class="rv-badge">' + c.total + "</span>" : ""));
+  }
+  function revDotHtml(target) {
+    var r = revPrimary(target);
+    if (!r) return "";
+    var cls = r.status ? ("st-" + r.status) : (r.body.trim() ? "st-note" : "");
+    return cls ? '<span class="rv-dot ' + cls + '" title="Review: ' + esc(r.status || "note") + '"></span>' : "";
+  }
+  function revOutlineFilterHtml() {
+    var c = revStatusCounts();
+    var totalFiles = D.files.length;
+    return '<div class="rv-ofilt">' +
+      [["all", "All"], ["unreviewed", "Unreviewed"], ["flagged", "Flagged"], ["notes", "Notes"]].map(function (x) {
+        return '<button type="button" data-rvofilt="' + x[0] + '"' + (REV.oFilter === x[0] ? ' class="on"' : "") + ">" + x[1] + "</button>";
+      }).join("") +
+      '<div class="rv-oprogress">' + c.filesReviewed + " / " + totalFiles + " files reviewed" +
+      ((c.question + c.suspect + c.follow_up) ? " &middot; " + (c.question + c.suspect + c.follow_up) + " flagged" : "") + "</div></div>";
+  }
+  function applyOutlineRevFilter() {
+    var root = $("outline");
+    if (!root || !root.querySelectorAll) return;
+    var f = REV.oFilter || "all";
+    Array.prototype.forEach.call(root.querySelectorAll("li.file[data-rvt]"), function (li) {
+      var t = li.getAttribute("data-rvt"), r = revPrimary(t), show = true;
+      if (f === "unreviewed") show = !(r && r.status === "reviewed");
+      else if (f === "flagged") show = !!(r && (r.status === "question" || r.status === "suspect" || r.status === "follow_up"));
+      else if (f === "notes") show = !!(r && r.body && r.body.trim());
+      li.classList.toggle("rv-hidden", !show);
+    });
+  }
+  function revPanelHtml(href, target) {
+    if (!target || target === "stats" || target === "docs" || target === "reviews") return "";
+    var r = revPrimary(target);
+    var curSt = r ? (r.status || "") : "";
+    var editing = REV.editingTarget === target;
+    var stale = revIsStale(r);
+    var h = '<div class="rv-bar" data-rvbar="' + esc(target) + '"><div class="rv-head"><span>Review</span><div class="rv-pills">' +
+      REV_STATUSES.map(function (s) {
+        return '<button type="button" class="rv-pill st-' + s[0] + (curSt === s[0] ? " on" : "") +
+          '" data-rvst="' + s[0] + '" data-rvt="' + esc(target) + '">' + s[1] + "</button>";
+      }).join("") +
+      '<button type="button" class="rv-pill" data-rvedit="' + esc(target) + '">' + (r && r.body ? "Edit note" : "+ Note") + "</button></div></div>";
+    if (r && (r.body || (r.tags && r.tags.length) || stale) && !editing) {
+      h += '<div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b><span>' + esc(String(r.updated_at || "").slice(0, 10)) + "</span>" +
+        (stale ? '<span class="rv-stale">Changed since review</span>' : "") + "</div>" +
+        (r.body ? '<p class="rv-note-text">' + esc(r.body) + "</p>" : "") +
+        (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div>";
+    }
+    if (editing) {
+      h += '<form class="rv-editor" data-rvform="' + esc(target) + '">' +
+        '<textarea name="body" placeholder="Write your review note (stays in this browser unless exported)...">' + esc(r ? r.body : "") + "</textarea>" +
+        '<input type="text" name="tags" placeholder="Tags (comma-separated, e.g. perf, safety)" value="' + esc(r && r.tags ? r.tags.join(", ") : "") + '">' +
+        '<div class="rv-edrow"><button type="submit" class="rv-btn prim">Save note</button>' +
+        '<button type="button" class="rv-btn" data-rvcancel="1">Cancel</button>' +
+        (r ? '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button>' : "") + "</div></form>";
+    }
+    return h + "</div>";
+  }
+  function revExportJson() {
+    var payload = {
+      format: "lantern-reviews-v1",
+      exported_at: new Date().toISOString(),
+      project: D.project.title || "",
+      commit: D.project.commit || "",
+      reviews: revAll(true)
+    };
+    var slug = (D.project.title || "lantern").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    xpDownload(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }), slug + "-reviews.json");
+    logEv("export", "reviews");
+  }
+  function revPromptImport() {
+    var inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = ".json,application/json";
+    inp.onchange = function () {
+      var file = inp.files && inp.files[0];
+      if (!file) return;
+      var fr = new FileReader();
+      fr.onload = function () {
+        try {
+          var parsed = JSON.parse(String(fr.result || "{}"));
+          var list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.reviews) ? parsed.reviews : null);
+          if (!list) return;
+          revMergeList(list);
+          revPersist();
+          buildOutline();
+          render();
+        } catch (e) { /* invalid json */ }
+      };
+      fr.readAsText(file);
+    };
+    inp.click();
+  }
+
+  function computeFallbackStats() {
+    var byLang = {}, byLayer = {}, byConcept = {}, symKind = {}, fanIn = {}, fanOut = {}, totalLines = 0;
+    D.files.forEach(function (f) {
+      var n = lineCount(f);
+      totalLines += n;
+      var lg = f.lang || "other";
+      byLang[lg] = byLang[lg] || { lang: lg, files: 0, lines: 0 };
+      byLang[lg].files++; byLang[lg].lines += n;
+      var lid = f.layer || "(unassigned)";
+      byLayer[lid] = byLayer[lid] || { id: lid, title: (D.layers[lid] && D.layers[lid].title) || lid, files: 0, lines: 0 };
+      byLayer[lid].files++; byLayer[lid].lines += n;
+      var cid = f.concept || "(unassigned)";
+      byConcept[cid] = byConcept[cid] || { id: cid, title: (D.concepts[cid] && D.concepts[cid].title) || cid, files: 0, lines: 0 };
+      byConcept[cid].files++; byConcept[cid].lines += n;
+    });
+    var defs = 0;
+    Object.keys(D.symbols).forEach(function (id) {
+      var s = D.symbols[id], k = s.k || "other";
+      symKind[k] = (symKind[k] || 0) + 1;
+      if (s.o || s.p) defs++;
+    });
+    (D.fdeps || []).forEach(function (e) { fanOut[e[0]] = (fanOut[e[0]] || 0) + 1; fanIn[e[1]] = (fanIn[e[1]] || 0) + 1; });
+    return {
+      summary: {
+        files: D.files.length, lines: totalLines, non_blank_lines: totalLines, blank_lines: 0,
+        symbols: Object.keys(D.symbols).length, definitions: defs, declarations: Object.keys(D.symbols).length - defs,
+        relationships: (D.fdeps || []).length, file_edges: (D.fdeps || []).length,
+        concepts: Object.keys(D.concepts).length, layers: Object.keys(D.layers).length,
+        layer_breaks: D.layer_breaks.length, docs: D.docs.length, equations: Object.keys(D.math || {}).length
+      },
+      coverage: {
+        file_notes: D.files.filter(function (f) { return !!f.plain; }).length,
+        symbol_notes: Object.keys(D.symbols).filter(function (id) { return !!D.symbols[id].p; }).length,
+        regions: 0, stale_items: D.files.filter(function (f) { return !!f.stale; }).length, unreviewed_items: 0
+      },
+      languages: Object.keys(byLang).map(function (k) { return byLang[k]; }).sort(function (a, b) { return b.lines - a.lines; }),
+      layers: Object.keys(byLayer).map(function (k) { return byLayer[k]; }).sort(function (a, b) { return b.lines - a.lines; }),
+      concepts: Object.keys(byConcept).map(function (k) { return byConcept[k]; }).sort(function (a, b) { return b.lines - a.lines; }).slice(0, 20),
+      symbols_by_kind: Object.keys(symKind).map(function (k) { return { kind: k, count: symKind[k] }; }).sort(function (a, b) { return b.count - a.count; }),
+      largest_files: D.files.map(function (f) { return { path: f.path, lines: lineCount(f), lang: f.lang || "" }; }).sort(function (a, b) { return b.lines - a.lines; }).slice(0, 15),
+      top_fan_in: Object.keys(fanIn).map(function (p) { return { path: p, count: fanIn[p] }; }).sort(function (a, b) { return b.count - a.count; }).slice(0, 15),
+      top_fan_out: Object.keys(fanOut).map(function (p) { return { path: p, count: fanOut[p] }; }).sort(function (a, b) { return b.count - a.count; }).slice(0, 15)
+    };
+  }
+  function fmtNum(n) { return Number(n || 0).toLocaleString(); }
+  function renderStats() {
+    var st = (D.stats && D.stats.summary) ? D.stats : computeFallbackStats();
+    var s = st.summary || {}, cov = st.coverage || {}, rc = revStatusCounts();
+    var revPct = s.files ? Math.round((rc.filesReviewed / s.files) * 100) : 0;
+    var maxLang = (st.languages && st.languages[0] && st.languages[0].lines) || 1;
+    var maxLayer = (st.layers && st.layers[0] && st.layers[0].lines) || 1;
+    var h = '<div class="st-page"><h1>' + esc(D.project.title) + ' statistics</h1>' +
+      '<p class="muted small">Computed from the indexed repository and knowledge database' +
+      (D.project.commit ? " at commit " + esc(D.project.commit.slice(0, 12)) : "") + ".</p>" +
+      '<div class="st-cards">' +
+      [["Files", fmtNum(s.files)], ["Lines", fmtNum(s.lines)], ["Symbols", fmtNum(s.symbols)],
+       ["Concepts", fmtNum(s.concepts)], ["Layers", fmtNum(s.layers)], ["Layer breaks", fmtNum(s.layer_breaks)],
+       ["File notes", fmtNum(cov.file_notes)], ["Project docs", fmtNum(s.docs)]].map(function (k) {
+        return '<div class="st-card"><div class="st-num">' + k[1] + '</div><div class="st-lbl">' + k[0] + "</div></div>";
+      }).join("") + "</div>" +
+      '<div class="st-prog"><div class="st-prog-head"><strong>Review progress</strong><span>' +
+      rc.filesReviewed + " / " + fmtNum(s.files) + " files reviewed (" + revPct + "%)" +
+      ((rc.question + rc.suspect + rc.follow_up) ? " &middot; " + (rc.question + rc.suspect + rc.follow_up) + " open flags" : "") +
+      ' &middot; <a href="#reviews">Open review queue</a></span></div>' +
+      '<div class="st-bar"><div class="st-bar-fill" style="width:' + revPct + '%"></div></div></div>' +
+      '<div class="st-grid">' +
+      '<div class="st-box"><h2>Languages</h2><table class="st-tbl"><thead><tr><th>Language</th><th class="num">Files</th><th class="num">Lines</th><th>Share</th></tr></thead><tbody>' +
+      (st.languages || []).map(function (x) {
+        var w = Math.max(2, Math.round((x.lines / maxLang) * 100));
+        return "<tr><td>" + esc(x.lang) + '</td><td class="num">' + fmtNum(x.files) + '</td><td class="num">' + fmtNum(x.lines) +
+          '</td><td><div class="st-bar"><div class="st-bar-fill" style="width:' + w + '%"></div></div></td></tr>';
+      }).join("") + "</tbody></table></div>" +
+      '<div class="st-box"><h2>Symbols by kind</h2><table class="st-tbl"><thead><tr><th>Kind</th><th class="num">Count</th></tr></thead><tbody>' +
+      (st.symbols_by_kind || []).slice(0, 12).map(function (x) {
+        return "<tr><td>" + esc(x.kind) + '</td><td class="num">' + fmtNum(x.count) + "</td></tr>";
+      }).join("") + "</tbody></table></div></div>" +
+      '<div class="st-grid">' +
+      '<div class="st-box"><h2>Layers by size</h2><table class="st-tbl"><thead><tr><th>Layer</th><th class="num">Files</th><th class="num">Lines</th><th>Size</th></tr></thead><tbody>' +
+      (st.layers || []).slice(0, 15).map(function (x) {
+        var w = Math.max(2, Math.round((x.lines / maxLayer) * 100));
+        var lbl = D.layers[x.id] ? '<a href="#l/' + esc(x.id) + '">' + esc(x.title) + "</a>" : esc(x.title);
+        return "<tr><td>" + lbl + '</td><td class="num">' + fmtNum(x.files) + '</td><td class="num">' + fmtNum(x.lines) +
+          '</td><td><div class="st-bar"><div class="st-bar-fill" style="width:' + w + '%"></div></div></td></tr>';
+      }).join("") + "</tbody></table></div>" +
+      '<div class="st-box"><h2>Knowledge coverage</h2><table class="st-tbl"><tbody>' +
+      [["Files with notes", fmtNum(cov.file_notes) + " / " + fmtNum(s.files)],
+       ["Symbols with notes", fmtNum(cov.symbol_notes)],
+       ["Code regions", fmtNum(cov.regions)],
+       ["Stale items", fmtNum(cov.stale_items)],
+       ["Equations", fmtNum(s.equations)],
+       ["File dependency edges", fmtNum(s.file_edges)]].map(function (r) {
+        return "<tr><td>" + r[0] + '</td><td class="num"><b>' + r[1] + "</b></td></tr>";
+      }).join("") + "</tbody></table></div></div>" +
+      '<div class="st-grid">' +
+      '<div class="st-box"><h2>Most referenced files (fan-in)</h2><table class="st-tbl"><thead><tr><th>File</th><th class="num">Callers</th></tr></thead><tbody>' +
+      (st.top_fan_in || []).slice(0, 10).map(function (x) {
+        return '<tr><td><a href="#f/' + esc(x.path) + '"><code>' + esc(x.path) + '</code></a></td><td class="num">' + fmtNum(x.count) + "</td></tr>";
+      }).join("") + "</tbody></table></div>" +
+      '<div class="st-box"><h2>Largest files</h2><table class="st-tbl"><thead><tr><th>File</th><th class="num">Lines</th></tr></thead><tbody>' +
+      (st.largest_files || []).slice(0, 10).map(function (x) {
+        return '<tr><td><a href="#f/' + esc(x.path) + '"><code>' + esc(x.path) + '</code></a></td><td class="num">' + fmtNum(x.lines) + "</td></tr>";
+      }).join("") + "</tbody></table></div></div></div>";
+    $("view").innerHTML = h;
+    setPanel("#stats", "<h2>Statistics</h2><p>Summary counts for files, lines, symbols, layers, dependencies, knowledge coverage, and your local review progress.</p>" +
+      '<p class="small"><a href="#reviews">View your review notes &amp; flags</a></p>');
+  }
+
+  function renderDocInline(s, basePath) {
+    var out = esc(s || "");
+    out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function (_m, label, href) {
+      var clean = String(href || "").trim();
+      if (/^https?:/i.test(clean)) return '<a href="' + esc(clean) + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
+      var rel = clean.split("#")[0].replace(/^\.\//, "");
+      if (basePath && rel && rel.indexOf("/") < 0 && basePath.indexOf("/") >= 0) {
+        var dir = basePath.slice(0, basePath.lastIndexOf("/") + 1);
+        if (DOCS_BY_PATH[dir + rel]) rel = dir + rel;
+      }
+      if (DOCS_BY_PATH[rel]) return '<a href="#doc/' + esc(rel) + '">' + label + "</a>";
+      if (FILES[rel]) return '<a href="#f/' + esc(rel) + '">' + label + "</a>";
+      return label;
+    });
+    return out;
+  }
+  function renderDocMd(text, docPath) {
+    var lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    var out = [], inCode = false, codeBuf = [], listTag = "", para = [];
+    function flushPara() {
+      if (!para.length) return;
+      out.push("<p>" + renderDocInline(para.join(" "), docPath) + "</p>");
+      para = [];
+    }
+    function flushList() {
+      if (!listTag) return;
+      out.push("</" + listTag + ">");
+      listTag = "";
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      if (/^```/.test(ln.trim())) {
+        flushPara(); flushList();
+        if (inCode) { out.push("<pre><code>" + esc(codeBuf.join("\n")) + "</code></pre>"); codeBuf = []; inCode = false; }
+        else { inCode = true; }
+        continue;
+      }
+      if (inCode) { codeBuf.push(ln); continue; }
+      var nxt = i + 1 < lines.length ? lines[i + 1].trim() : "";
+      if (ln.trim() && (/^={3,}$/.test(nxt) || /^-{3,}$/.test(nxt))) {
+        flushPara(); flushList();
+        var slv = nxt.charAt(0) === "=" ? 1 : 2;
+        out.push("<h" + slv + ">" + renderDocInline(ln.trim(), docPath) + "</h" + slv + ">");
+        i++;
+        continue;
+      }
+      var hm = /^(#{1,4})\s+(.+)$/.exec(ln);
+      if (hm) { flushPara(); flushList(); var lv = hm[1].length; out.push("<h" + lv + ">" + renderDocInline(hm[2].trim(), docPath) + "</h" + lv + ">"); continue; }
+      if (/^>\s?/.test(ln)) { flushPara(); flushList(); out.push("<blockquote>" + renderDocInline(ln.replace(/^>\s?/, ""), docPath) + "</blockquote>"); continue; }
+      if (/^\s*[-*+]\s+/.test(ln)) {
+        flushPara();
+        if (listTag !== "ul") { flushList(); out.push("<ul>"); listTag = "ul"; }
+        out.push("<li>" + renderDocInline(ln.replace(/^\s*[-*+]\s+/, ""), docPath) + "</li>");
+        continue;
+      }
+      if (/^\s*\d+\.\s+/.test(ln)) {
+        flushPara();
+        if (listTag !== "ol") { flushList(); out.push("<ol>"); listTag = "ol"; }
+        out.push("<li>" + renderDocInline(ln.replace(/^\s*\d+\.\s+/, ""), docPath) + "</li>");
+        continue;
+      }
+      if (/^[-*_]{3,}\s*$/.test(ln.trim())) { flushPara(); flushList(); out.push("<hr>"); continue; }
+      if (!ln.trim()) { flushPara(); flushList(); continue; }
+      para.push(ln.trim());
+    }
+    if (inCode) out.push("<pre><code>" + esc(codeBuf.join("\n")) + "</code></pre>");
+    flushPara(); flushList();
+    return out.join("\n");
+  }
+  function renderDocs() {
+    if (!D.docs.length) {
+      $("view").innerHTML = '<div class="doc-page"><h1>Project documentation</h1><p class="muted">No repository documentation files were found when this database was built.</p></div>';
+      setPanel("#docs", "<h2>Docs</h2><p>Repository documentation files (README, docs/*.md) appear here when present.</p>");
+      return;
+    }
+    $("view").innerHTML = '<div class="doc-page"><h1>Project documentation</h1>' +
+      '<p class="muted small">' + plural(D.docs.length, "document") + ' captured from the repository.</p>' +
+      '<div class="doc-list">' + D.docs.map(function (doc) {
+        var kb = Math.max(1, Math.round((doc.size || 0) / 1024));
+        return '<a class="doc-card" href="#doc/' + esc(doc.path) + '"><div class="doc-t">' + revDotHtml("doc:" + doc.path) + esc(doc.title || doc.path) +
+          '</div><div class="doc-p">' + esc(doc.path) + " &middot; " + kb + " KB</div></a>";
+      }).join("") + "</div></div>";
+    setPanel("#docs", "<h2>Project documentation</h2><p>Select any document to read it in place. Links to other repository docs and source files open directly inside Lantern.</p>");
+  }
+  function renderDoc(path) {
+    var doc = DOCS_BY_PATH[path];
+    if (!doc) { renderDocs(); return; }
+    var body = doc.kind === "markdown" ? renderDocMd(doc.text || "", doc.path) : ("<pre>" + esc(doc.text || "") + "</pre>");
+    $("view").innerHTML = '<div class="doc-page"><p class="small"><a href="#docs">&larr; All project docs</a> &middot; <code>' + esc(doc.path) + "</code></p>" +
+      '<article class="doc-body">' + body + "</article></div>";
+    setPanel("#doc/" + doc.path, "<h2>" + esc(doc.title || doc.path) + '</h2><p class="small"><code>' + esc(doc.path) + "</code> &middot; " +
+      esc(doc.kind || "text") + " &middot; " + Math.max(1, Math.round((doc.size || 0) / 1024)) + " KB</p>");
+  }
+  function renderReviews() {
+    var c = revStatusCounts();
+    var list = revAll(false).filter(function (r) {
+      if (REV.qFilter === "all") return true;
+      if (REV.qFilter === "stale") return revIsStale(r);
+      return r.status === REV.qFilter;
+    });
+    var pct = D.files.length ? Math.round((c.filesReviewed / D.files.length) * 100) : 0;
+    var h = '<div class="rv-page"><h1>Review notes &amp; flags</h1>' +
+      '<p class="muted small">Stored locally in this browser. Never mixed into generated knowledge; export to JSON or merge into a knowledge database when ready.</p>' +
+      '<div class="st-prog"><div class="st-prog-head"><strong>' + c.filesReviewed + " of " + D.files.length + " files reviewed (" + pct + "%)</strong>" +
+      '<span>' + c.question + " questions &middot; " + c.suspect + " suspect &middot; " + c.follow_up + " follow-up" +
+      (c.stale ? " &middot; " + c.stale + " changed" : "") + "</span></div>" +
+      '<div class="st-bar"><div class="st-bar-fill" style="width:' + pct + '%"></div></div></div>' +
+      '<div class="rv-toolbar"><div class="rv-pills">' +
+      [["all", "All (" + c.total + ")"], ["question", "Question (" + c.question + ")"], ["suspect", "Suspect (" + c.suspect + ")"],
+       ["follow_up", "Follow-up (" + c.follow_up + ")"], ["reviewed", "Reviewed (" + c.reviewed + ")"], ["stale", "Changed (" + c.stale + ")"]].map(function (x) {
+        return '<button type="button" class="rv-pill' + (REV.qFilter === x[0] ? " on st-" + (x[0] === "all" ? "question" : x[0]) : "") + '" data-rvqfilt="' + x[0] + '">' + x[1] + "</button>";
+      }).join("") + '</div><div class="rv-edrow"><button type="button" class="rv-btn" data-xp="reviews-export">Export JSON</button><button type="button" class="rv-btn" data-xp="reviews-import">Import JSON</button></div></div>';
+    if (!list.length) {
+      h += '<p class="muted">No matching review notes yet. Open any file, symbol, concept, or layer and use the Review bar in the right pane (or press <kbd>r</kbd> to mark reviewed, <kbd>q</kbd> to add a question).</p>';
+    } else {
+      h += '<div class="rv-qlist">' + list.map(function (r) {
+        var href = revTargetHref(r.target);
+        var st = revIsStale(r);
+        return '<div class="rv-qitem"><div class="rv-qhead"><a href="' + esc(href) + '">' + esc(r.target) + "</a>" +
+          (r.status ? '<span class="rv-pill on st-' + esc(r.status) + '">' + esc(r.status.replace("_", " ")) + "</span>" : "") +
+          (st ? '<span class="rv-stale">Changed since review</span>' : "") +
+          '<span class="muted small" style="margin-left:auto">' + esc(String(r.updated_at || "").slice(0, 10)) + '</span>' +
+          '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Remove</button></div>' +
+          (r.body ? '<p class="rv-qbody">' + esc(r.body) + "</p>" : "") +
+          (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div>";
+      }).join("") + "</div>";
+    }
+    $("view").innerHTML = h + "</div>";
+    setPanel("#reviews", "<h2>Review workflow</h2><p>Mark items as <b>Reviewed</b>, <b>Question</b>, <b>Suspect</b>, or <b>Follow-up</b> and attach your own notes as you read across sittings.</p>" +
+      "<p class=\"small\">Keys: <kbd>r</kbd> toggles Reviewed on the current item; <kbd>q</kbd> opens the note box flagged as Question.</p>");
+  }
+
   function applyChunk(src, payload) {
     if (payload && payload.kind === "view" && D.views[payload.key]) {
       var v = D.views[payload.key], vf = payload.fields || { svg: payload.svg || "" };
@@ -5593,6 +6233,9 @@
       var f = FILES[payload.path], fields = payload.fields || {};
       Object.keys(fields).forEach(function (k) { f[k] = fields[k]; });
       delete f._c;
+    } else if (payload && payload.kind === "doc" && DOCS_BY_PATH[payload.path]) {
+      DOCS_BY_PATH[payload.path].text = payload.text || "";
+      delete DOCS_BY_PATH[payload.path]._c;
     } else if (payload && payload.kind === "math" && payload.math) {
       Object.keys(payload.math).forEach(function (lbl) {
         if (D.math[lbl]) {
@@ -5675,6 +6318,9 @@
       var f = FILES[r.path];
       if (f && f._c) out.push(f._c);
       if (f) pushMathChunks(out, f.m);
+    } else if (r.t === "doc") {
+      var docObj = DOCS_BY_PATH[r.path];
+      if (docObj && docObj._c) out.push(docObj._c);
     } else if (r.t === "symbol") {
       var s = D.symbols[r.id], sf = s && D.files[s.f];
       if (sf && sf._c) out.push(sf._c);
@@ -5746,6 +6392,10 @@
     else if (r.t === "concept") renderConcept(r.id);
     else if (r.t === "folder") renderFolder(r.path);
     else if (r.t === "index") renderIndex();
+    else if (r.t === "stats") renderStats();
+    else if (r.t === "docs") renderDocs();
+    else if (r.t === "doc") renderDoc(r.path);
+    else if (r.t === "reviews") renderReviews();
     else if (r.t === "file" || r.t === "code" || r.t === "raw") {
       renderCode(FILES[r.path], r.t === "code" ? r.line : 0, null, r.t === "raw");
       setPanel("#f/" + r.path, filePanel(FILES[r.path]));
@@ -5932,6 +6582,9 @@
     $("commit").title = "The commit this page shows";
     $("modes").hidden = false;
     if (!HAS_LAYERS) Array.prototype.forEach.call($("modes").querySelectorAll('[data-mode="build"]'), function (a) { a.hidden = true; });
+    if (D.docs.length) Array.prototype.forEach.call($("modes").querySelectorAll('[data-mode="docs"]'), function (a) { a.hidden = false; });
+    revInit();
+    revUpdateNavBadge();
     applyLayout();
     var cb = $("notes");
     if (cb) cb.checked = SET.notes;
@@ -6053,6 +6706,30 @@
       if (t.closest("#export-btn")) { e.preventDefault(); xpToggle(); return; }
       var xb = t.closest("[data-xp]");
       if (xb) { e.preventDefault(); xpSave(xb.getAttribute("data-xp")); return; }
+      var rvst = t.closest("[data-rvst]");
+      if (rvst) {
+        e.preventDefault();
+        var rt = rvst.getAttribute("data-rvt"), stv = rvst.getAttribute("data-rvst"), prevR = revPrimary(rt);
+        revUpsert(rt, { status: (prevR && prevR.status === stv) ? null : stv });
+        buildOutline(); render();
+        return;
+      }
+      var rved = t.closest("[data-rvedit]");
+      if (rved) {
+        e.preventDefault();
+        REV.editingTarget = rved.getAttribute("data-rvedit");
+        render();
+        var rta = $("panel") && $("panel").querySelector ? $("panel").querySelector(".rv-editor textarea") : null;
+        if (rta) rta.focus();
+        return;
+      }
+      if (t.closest("[data-rvcancel]")) { e.preventDefault(); REV.editingTarget = null; render(); return; }
+      var rvdl = t.closest("[data-rvdel]");
+      if (rvdl) { e.preventDefault(); revDeleteById(rvdl.getAttribute("data-rvdel")); REV.editingTarget = null; buildOutline(); render(); return; }
+      var rvof = t.closest("[data-rvofilt]");
+      if (rvof) { e.preventDefault(); REV.oFilter = rvof.getAttribute("data-rvofilt") || "all"; buildOutline(); return; }
+      var rvqf = t.closest("[data-rvqfilt]");
+      if (rvqf) { e.preventDefault(); REV.qFilter = rvqf.getAttribute("data-rvqfilt") || "all"; buildOutline(); render(); return; }
       if (!t.closest("#xmenu")) xpToggle(false);
       if (t.closest("#vopt-btn")) { e.preventDefault(); voptToggle(); return; }
       if (!t.closest("#vopt")) voptToggle(false);
@@ -6239,6 +6916,38 @@
       else if (k === "/") { e.preventDefault(); $("q").focus(); $("q").select(); }
       else if (!cv && (k === "o" || k === "O")) { e.preventDefault(); toggleOutline(); }
       else if (k === "a" || k === "A") { e.preventDefault(); setNotes(!SET.notes); }
+      else if (k === "r") {
+        var curT = tid(location.hash || "#");
+        if (curT && curT !== "stats" && curT !== "docs" && curT !== "reviews") {
+          e.preventDefault();
+          var pr = revPrimary(curT);
+          revUpsert(curT, { status: (pr && pr.status === "reviewed") ? null : "reviewed" });
+          buildOutline(); render();
+        }
+      } else if (k === "q") {
+        var curQ = tid(location.hash || "#");
+        if (curQ && curQ !== "stats" && curQ !== "docs" && curQ !== "reviews") {
+          e.preventDefault();
+          revUpsert(curQ, { status: "question" });
+          REV.editingTarget = curQ;
+          if (!SET.panel) togglePanel();
+          buildOutline(); render();
+          var qta = $("panel") && $("panel").querySelector ? $("panel").querySelector(".rv-editor textarea") : null;
+          if (qta) qta.focus();
+        }
+      }
+    });
+    document.addEventListener("submit", function (e) {
+      var f = e.target && e.target.closest ? e.target.closest("form[data-rvform]") : null;
+      if (!f) return;
+      e.preventDefault();
+      var rt = f.getAttribute("data-rvform");
+      var bodyVal = (f.querySelector('textarea[name="body"]') || {}).value || "";
+      var tagsRaw = (f.querySelector('input[name="tags"]') || {}).value || "";
+      var tags = tagsRaw.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+      revUpsert(rt, { body: bodyVal.trim(), tags: tags });
+      REV.editingTarget = null;
+      buildOutline(); render();
     });
     render();
     logEv("session", D.project.title, { commit: (D.project.commit || "").slice(0, 12) });
@@ -6309,7 +7018,8 @@
       clearHighlights: clearAiHighlights,
       onRouteChange: function (fn) { if (typeof fn === "function") ROUTE_LISTENERS.push(fn); },
       esc: function (s) { return esc(s); },
-      tid: function (h) { return tid(h); }
+      tid: function (h) { return tid(h); },
+      getReviews: function (target) { return target ? revForTarget(target) : revAll(false); }
     };
   }
   init();

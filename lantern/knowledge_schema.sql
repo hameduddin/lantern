@@ -316,3 +316,38 @@ CREATE TABLE mention_ambiguous (
     name        TEXT NOT NULL,
     candidates  INTEGER NOT NULL
 );
+
+-- Reader review notes and status flags, kept strictly separate from generated knowledge.
+-- Merged deterministically by id (last updated_at wins; deleted=1 is a tombstone).
+CREATE TABLE review_notes (
+    id            TEXT PRIMARY KEY,
+    target        TEXT NOT NULL,
+    reviewer      TEXT NOT NULL DEFAULT 'local',
+    status        TEXT,                   -- NULL | 'reviewed' | 'question' | 'suspect' | 'follow_up'
+    tags          TEXT NOT NULL DEFAULT '[]',
+    body          TEXT NOT NULL DEFAULT '',
+    commit_sha    TEXT,
+    target_sha256 TEXT,
+    line_anchor   TEXT,                   -- optional JSON {start_line, end_line, snippet_sha}
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    deleted       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX review_notes_by_target ON review_notes(target);
+CREATE INDEX review_notes_by_status ON review_notes(status);
+
+-- Existing repository documentation files (README, docs/*.md, etc.) rendered as-is in the viewer.
+CREATE TABLE project_docs (
+    path    TEXT PRIMARY KEY,
+    title   TEXT NOT NULL,
+    kind    TEXT NOT NULL,                -- 'markdown' | 'text' | 'rst'
+    size    INTEGER NOT NULL,
+    sha256  TEXT,
+    text    TEXT NOT NULL
+);
+
+-- Precomputed codebase and knowledge statistics (JSON payloads keyed by section name).
+CREATE TABLE statistics (
+    key      TEXT PRIMARY KEY,
+    payload  TEXT NOT NULL
+);

@@ -452,7 +452,28 @@ class _AssistHandler(BaseHTTPRequestHandler):
                 "project": st.ctx.project_title,
                 "requires_pair": True,
                 "can_save_notes": bool(st.knowledge_dir),
+                "can_export_db": bool(st.ctx.db_path and os.path.isfile(st.ctx.db_path)),
             })
+            return
+
+        if route == "/api/reviews":
+            if not self._check_cors_strict():
+                self._send_json(403, {"error": "forbidden origin"})
+                return
+            if not self._check_bearer():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            self._handle_get_reviews()
+            return
+
+        if route == "/api/export-codebase":
+            if not self._check_cors_strict():
+                self._send_json(403, {"error": "forbidden origin"})
+                return
+            if not self._check_bearer():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            self._handle_export_codebase()
             return
 
         if self._state.serve_path:
@@ -503,6 +524,10 @@ class _AssistHandler(BaseHTTPRequestHandler):
             self._handle_approve(body)
         elif route == "/api/save-note":
             self._handle_save_note(body)
+        elif route == "/api/reviews":
+            self._handle_post_reviews(body)
+        elif route == "/api/export-db":
+            self._handle_export_db(body)
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -669,6 +694,84 @@ class _AssistHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
     # Static file serving for --serve mode
 
+    def _send_binary(self, filename: str, data: bytes, content_type: str = "application/zip") -> None:
+        self.send_response(200)
+        self._write_cors_headers()
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle_get_reviews(self) -> None:
+        import sqlite3
+
+        from lantern import reviews as REV
+
+        db_path = self._state.ctx.db_path
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            payload = REV.export_reviews_payload(conn, include_deleted=True)
+        finally:
+            conn.close()
+        self._send_json(200, payload)
+
+    def _handle_post_reviews(self, body: dict[str, Any]) -> None:
+        import sqlite3
+
+        from lantern import reviews as REV
+
+        incoming = body.get("reviews")
+        if not isinstance(incoming, list):
+            self._send_json(400, {"error": "reviews list required"})
+            return
+        db_path = self._state.ctx.db_path
+        with self._state.write_lock:
+            conn = sqlite3.connect(db_path)
+            try:
+                res = REV.merge_reviews(conn, incoming)
+                conn.commit()
+                payload = REV.export_reviews_payload(conn, include_deleted=True)
+            finally:
+                conn.close()
+        self._send_json(200, {"ok": True, **res, "reviews": payload["reviews"]})
+
+    def _handle_export_db(self, body: dict[str, Any]) -> None:
+        from lantern import reviews as REV
+
+        include_reviews = bool(body.get("include_reviews", True))
+        extra = body.get("reviews") if isinstance(body.get("reviews"), list) else None
+        try:
+            name, blob = REV.build_database_export_zip(
+                self._state.ctx.db_path,
+                extra_reviews=extra if include_reviews else None,
+                include_reviews=include_reviews,
+                log=lambda _m: None,
+            )
+        except (OSError, ValueError) as exc:
+            self._send_json(500, {"error": str(exc)})
+            return
+        self._send_binary(name, blob)
+
+    def _handle_export_codebase(self) -> None:
+        from lantern.export import ExportError, make_exports
+
+        db_path = self._state.ctx.db_path
+        repo = self._state.ctx.repo
+        try:
+            xs = make_exports(db_path, ["files"], repo=repo, max_mb=200, worktree=False, log=lambda _m: None)
+        except ExportError:
+            try:
+                xs = make_exports(db_path, ["files"], repo=repo, max_mb=200, worktree=True, log=lambda _m: None)
+            except ExportError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+        if not xs:
+            self._send_json(404, {"error": "no codebase export available"})
+            return
+        self._send_binary(xs[0]["name"], xs[0]["data"])
+
     def _serve_static(self, route: str) -> None:
         sp = self._state.serve_path
         assert sp is not None
@@ -678,7 +781,7 @@ class _AssistHandler(BaseHTTPRequestHandler):
             base_dir = os.path.realpath(os.path.dirname(sp))
             if clean in ("", "index.html", os.path.basename(sp)):
                 target = os.path.realpath(sp)
-            elif clean.startswith(("data/", "chunks/")):
+            elif clean.startswith(("data/", "chunks/", "exports/")):
                 subdir = clean.split("/", 1)[0]
                 allowed_root = os.path.realpath(os.path.join(base_dir, subdir))
                 target = os.path.realpath(os.path.join(base_dir, clean))

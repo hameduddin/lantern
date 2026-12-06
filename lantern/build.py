@@ -2928,6 +2928,14 @@ def split_chunks(data, math_bucket_kb=200):
         bucket_bytes += est
     flush_math_bucket()
 
+    # 4. Project docs: keep metadata in shell, move full text to data/d_<hash>.js
+    for doc in shell.get("docs") or []:
+        if "text" in doc:
+            h = hashlib.sha256(doc["path"].encode("utf-8")).hexdigest()[:12]
+            rel = f"data/d_{h}.js"
+            chunks[rel] = {"kind": "doc", "path": doc["path"], "text": doc.pop("text")}
+            doc["_c"] = rel
+
     return shell, chunks
 
 
@@ -2939,15 +2947,41 @@ def _escape_js_json(obj):
 
 
 def build_dir(db_path, out_dir, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", render_math=True, log=print,
-              exports=(), repo=None, max_mb=50, worktree=False, keep_root=False):
-    """Write a chunked multi-file build (index.html + data/*.js) that works offline over file://."""
-    from lantern.export import make_exports
+              exports=None, repo=None, max_mb=50, worktree=False, keep_root=False):
+    """Write a chunked multi-file build (index.html + data/*.js + sidecar exports/*.zip) that works offline over file://."""
+    from lantern.export import ExportError, make_exports
 
     os.makedirs(out_dir, exist_ok=True)
     if cache_dir is None:
         cache_dir = os.path.join(os.path.dirname(os.path.abspath(out_dir)), ".lantern-cache", "math")
     skip = [out_dir, cache_dir, os.path.join(os.path.dirname(os.path.abspath(out_dir)), ".lantern-cache")]
-    xs = make_exports(db_path, exports, repo=repo, max_mb=max_mb, worktree=worktree, skip=skip, log=log)
+    xs = []
+    if exports is None:
+        # Default for --dir builds: sidecar knowledge DB and codebase zips (no index.html base64 bloat)
+        for kind in ("database", "files"):
+            try:
+                xs.extend(make_exports(db_path, [kind], repo=repo, max_mb=max_mb, worktree=worktree, skip=skip, log=log))
+            except ExportError as e:
+                if kind == "files" and not worktree:
+                    try:
+                        xs.extend(make_exports(db_path, ["files"], repo=repo, max_mb=max_mb, worktree=True, skip=skip, log=log))
+                    except ExportError as e2:
+                        log(f"note: skipping default files export ({e2})")
+                else:
+                    log(f"note: skipping default {kind} export ({e})")
+    elif exports:
+        xs = make_exports(db_path, exports, repo=repo, max_mb=max_mb, worktree=worktree, skip=skip, log=log)
+
+    sidecar_xs = []
+    if xs:
+        exp_dir = os.path.join(out_dir, "exports")
+        os.makedirs(exp_dir, exist_ok=True)
+        for x in xs:
+            ep = os.path.join(exp_dir, x["name"])
+            with open(ep, "wb") as f:
+                f.write(x["data"])
+            sidecar_xs.append({"kind": x["kind"], "name": x["name"], "size": len(x["data"]), "href": "exports/" + x["name"]})
+
     data = page_data(db_path, cache_dir=cache_dir, dot=dot, texbin=texbin, render_math=render_math, log=log,
                      keep_root=keep_root)
     shell, chunks = split_chunks(data)
@@ -2960,7 +2994,7 @@ def build_dir(db_path, out_dir, cache_dir=None, dot=None, texbin="/Library/TeX/t
         with open(p, "w", encoding="utf-8") as f:
             f.write(js)
         chunk_bytes += len(js.encode("utf-8"))
-    page = render_page(shell, xs)
+    page = render_page(shell, sidecar_xs)
     index_html = os.path.join(out_dir, "index.html")
     with open(index_html, "w", encoding="utf-8") as f:
         f.write(page)
@@ -3347,6 +3381,9 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     for (fa, fb), n in B.finc.items():
         dep[(B.file_by_id[fa]["path"], B.file_by_id[fb]["path"])][0] += n
     fdeps = [[a, b] + v for (a, b), v in sorted(dep.items()) if a != b]
+    docs = kdb.read_docs(st.db())
+    stats = kdb.read_statistics(st.db())
+    reviews = kdb.read_reviews(st.db())
     m = st.meta()
     data = {
         "project": {"title": C.project.get("title") or m["project"], "plain": C.project.get("plain", ""),
@@ -3360,6 +3397,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         "xref": xref, "mentions": mentions, "facts": dict(C.facts),
         "folders": folders, "fdeps": fdeps, "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
         "entry_flows": entry_flows,
+        "docs": docs, "stats": stats, "reviews": reviews,
     }
     st.close()
     if not keep_root:

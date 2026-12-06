@@ -165,6 +165,7 @@ def main(argv=None):
     p.add_argument("--out", required=True, help="knowledge database to write")
     p.add_argument("--commit", help="commit hash prefix to take from the index (default: the latest indexed)")
     p.add_argument("--config", help="lantern.toml (default: the repository's, else the knowledge directory's)")
+    p.add_argument("--reviews", help="optional reviews JSON or prior .lantern.sqlite to carry review_notes forward")
 
     p = sub.add_parser("build", help="write one self-contained HTML file (--out) or chunked folder (--dir) from a knowledge database")
     p.add_argument("--db", required=True, help="knowledge database (lantern build-db)")
@@ -180,6 +181,7 @@ def main(argv=None):
                    "never the page, the databases or the cache)")
     p.add_argument("--snapshot-git", action="store_true", help="embed a git bundle of the commit and its history (Export with history)")
     p.add_argument("--embed-db", action="store_true", help="embed the knowledge database (Export knowledge database)")
+    p.add_argument("--no-exports", action="store_true", help="skip default sidecar database/files exports on --dir builds")
     p.add_argument("--snapshot-max-mb", type=float, default=50, help="largest the embedded exports may be together (default 50)")
     p.add_argument("--keep-root", action="store_true",
                    help="keep the absolute path of the indexed checkout in the page (links to the working copy; for local use)")
@@ -189,6 +191,12 @@ def main(argv=None):
     p.add_argument("page", help="HTML page from lantern build")
     p.add_argument("outdir", help="directory to write to")
     p.add_argument("--force", action="store_true", help="write into a directory that is not empty (files of the same name are replaced)")
+
+    p = sub.add_parser("reviews", help="export or import reader review notes and flags on a knowledge database")
+    p.add_argument("action", choices=["export", "import"], help="export to JSON or import/merge from JSON or another DB")
+    p.add_argument("--db", required=True, help="knowledge database (.lantern.sqlite)")
+    p.add_argument("--file", required=True, help="reviews JSON file (or source .sqlite for import)")
+    p.add_argument("--include-deleted", action="store_true", help="include deleted tombstones when exporting")
 
     p = sub.add_parser("reanchor", help="move regions and refresh hashes after line shifts")
     p.add_argument("--knowledge", required=True, help="knowledge directory (<repo>/docs/lantern)")
@@ -246,6 +254,7 @@ def main(argv=None):
     p.add_argument("--embed-db", action="store_true", help="embed the knowledge database in the Export menu")
     p.add_argument("--snapshot", action="store_true", help="embed the indexed source files at HEAD in the Export menu")
     p.add_argument("--snapshot-worktree", action="store_true", help="embed the working tree files (works on non-git folders too)")
+    p.add_argument("--no-exports", action="store_true", help="skip default sidecar database/files exports on --dir builds")
     p.add_argument("--snapshot-max-mb", type=float, default=50, help="export size cap in MB (default 50)")
     p.add_argument("--math", help="optional LaTeX math notes directory")
     p.add_argument("--compdb", help="compile_commands.json (for C/C++ repos)")
@@ -451,7 +460,36 @@ def main(argv=None):
             if d and not os.path.isdir(d):
                 sys.exit(f"no such directory: {d}")
         build_db(a.index, a.knowledge, a.out, math_dir=a.math, pdf=a.pdf, commit=a.commit,
-                 log=lambda m: print(m, flush=True), config=a.config)
+                 log=lambda m: print(m, flush=True), config=a.config, reviews_path=a.reviews)
+        return 0
+    if a.cmd == "reviews":
+        import json
+        import sqlite3
+        from lantern import reviews as REV
+
+        if not os.path.exists(a.db):
+            sys.exit(f"no such database: {a.db}")
+        if a.action == "export":
+            conn = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
+            try:
+                payload = REV.export_reviews_payload(conn, include_deleted=a.include_deleted)
+            finally:
+                conn.close()
+            with open(a.file, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+            print(f"exported {len(payload['reviews'])} review notes to {a.file}", flush=True)
+            return 0
+        incoming = REV.load_reviews_source(a.file)
+        conn = sqlite3.connect(a.db)
+        try:
+            res = REV.merge_reviews(conn, incoming)
+            conn.commit()
+        finally:
+            conn.close()
+        print(
+            f"merged reviews into {a.db}: {res['inserted']} inserted, {res['updated']} updated, {res['skipped']} skipped",
+            flush=True,
+        )
         return 0
     if a.cmd == "build":
         from lantern.build import build, build_dir
@@ -468,8 +506,9 @@ def main(argv=None):
                                  ("database", a.embed_db)) if on]
         try:
             if a.out_dir:
+                dir_exports = () if a.no_exports else (kinds if kinds else None)
                 build_dir(a.db, a.out_dir, cache_dir=a.cache, dot=a.dot, texbin=a.texbin,
-                          log=lambda m: print(m, flush=True), exports=kinds, repo=a.repo,
+                          log=lambda m: print(m, flush=True), exports=dir_exports, repo=a.repo,
                           max_mb=a.snapshot_max_mb, worktree=a.snapshot_worktree, keep_root=a.keep_root)
             else:
                 build(a.db, a.out, cache_dir=a.cache, dot=a.dot, texbin=a.texbin, log=lambda m: print(m, flush=True),
@@ -596,7 +635,8 @@ def main(argv=None):
         kinds = [k for k, on in (("files", a.snapshot or a.snapshot_worktree), ("database", a.embed_db)) if on]
         try:
             if a.out_dir:
-                build_dir(kdb_path, a.out_dir, dot=a.dot, log=log, exports=kinds, repo=a.repo,
+                dir_exports = () if a.no_exports else (kinds if kinds else None)
+                build_dir(kdb_path, a.out_dir, dot=a.dot, log=log, exports=dir_exports, repo=a.repo,
                           max_mb=a.snapshot_max_mb, worktree=a.snapshot_worktree)
             else:
                 build(kdb_path, a.out, dot=a.dot, log=log, exports=kinds, repo=a.repo,
