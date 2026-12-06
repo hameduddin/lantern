@@ -751,6 +751,13 @@ class TestRustEndToEndPipeline(unittest.TestCase):
             by_cid = {c["id"]: set(c.get("members") or []) for c in (content.get("concepts") or [])}
             self.assertIn("crates/core/Cargo.toml", by_cid.get("cluster-0", set()), by_cid)
             self.assertIn("crates/cli/Cargo.toml", by_cid.get("cluster-0", set()), by_cid)
+            # 4c. Baseline concept titles skip generic 'src' leaf segments and stay unique among siblings
+            sib_titles = {}
+            for c in content.get("concepts") or []:
+                self.assertNotEqual(c.get("title"), "Src", c)
+                sib_titles.setdefault(c.get("parent"), []).append(c.get("title"))
+            for parent_id, titles in sib_titles.items():
+                self.assertEqual(len(titles), len(set(titles)), (parent_id, titles))
 
             # 5. Generated HTML builds cleanly
             self.assertTrue(os.path.isfile(html))

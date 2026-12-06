@@ -14,14 +14,41 @@ from lantern import fill as fill_mod
 from lantern import knowledge as K
 from lantern import reanchor as reanchor_mod
 from lantern.config import resolve_config
-from lantern.generate.precompute import clean_prose, concept_dossier, load_pkg, scc_layers, substantive_doc
+from lantern.generate.precompute import (
+    clean_prose,
+    concept_dossier,
+    load_pkg,
+    scc_layers,
+    substantive_doc,
+)
 from lantern.kinds import PUBLIC_KINDS
-from lantern.prepare.util import IndexView, folder_of
+from lantern.prepare.util import IndexView
 from lantern.readability import folder_dirs
 
 MODEL = "lantern-baseline"
 PROMPT = "baseline-level-0"
 VERSION = "1"
+_GENERIC_DIRS = frozenset({
+    "src", "lib", "include", "inc", "source", "sources",
+    "tests", "test", "spec", "benches", "bench", "examples", "example",
+    "internal", "pkg", "cmd",
+})
+
+
+def _folder_label(folder, fallback="Root"):
+    """Human-readable label for a folder path, skipping generic leaf segments like src/ or tests/."""
+    raw = (folder or "").strip().strip("/")
+    if not raw or raw in (".", "(root)"):
+        return fallback
+    parts = [p for p in raw.split("/") if p and p not in (".", "(root)")]
+    chosen = None
+    for seg in reversed(parts):
+        if seg.lower() not in _GENERIC_DIRS:
+            chosen = seg
+            break
+    if chosen is None:
+        return fallback
+    return chosen.replace("_", " ").replace("-", " ").title() or fallback
 
 
 def _slug(text):
@@ -120,16 +147,42 @@ def _baseline_concepts(dossier, project_name, date):
     }]
 
     # Group leaf concepts so parent never exceeds 9 children (or has 1 child if avoidable)
+    used_titles_by_parent = {}
+
     def make_leaf(g, parent_id, order):
         cid = _slug(g["id"])
-        folders = ", ".join(g["folders"][:3]) or "."
-        f0 = (g["folders"][0].rstrip("/") if g.get("folders") else "")
-        stem = f0.split("/")[-1] if f0 and f0 != "." else g["id"]
-        title = stem.replace("_", " ").replace("-", " ").title() or g["id"].title()
+        folders_list = g.get("folders") or []
+        folders = ", ".join(folders_list[:3]) or "."
+        f0 = folders_list[0] if folders_list else ""
+        seen = used_titles_by_parent.setdefault(parent_id, set())
         if g["kind"] == "hubs":
             title = "Shared utilities"
+        elif g["id"] == "config":
+            title = "Build and Config"
         elif g["kind"] == "tests":
-            title = "Tests" if len(test_groups) == 1 else f"Tests: {title}"
+            if len(test_groups) == 1:
+                title = "Tests"
+            else:
+                lbl = _folder_label(f0, fallback="Top-level")
+                title = f"Tests: {lbl}"
+        else:
+            title = _folder_label(f0, fallback="Root")
+            if title in seen:
+                for cand in folders_list[1:]:
+                    alt = _folder_label(cand, fallback="")
+                    if alt and alt not in seen:
+                        title = alt
+                        break
+        if title in seen and f0 and f0 not in (".", "(root)"):
+            parts = [p for p in f0.strip("/").split("/") if p and p not in (".", "(root)")]
+            if len(parts) >= 2:
+                title = " / ".join(p.replace("_", " ").replace("-", " ").title() for p in parts[-2:])
+        if title in seen:
+            k = 2
+            while f"{title} ({k})" in seen:
+                k += 1
+            title = f"{title} ({k})"
+        seen.add(title)
         plain = (f"Deterministic group of {g['file_count']} files (mainly under {folders}), "
                  f"grouped by: {clean_prose(g['rule'])}.")
         return {
@@ -271,15 +324,21 @@ def _baseline_layers(layer_draft, date):
     layers = []
     bands = layer_draft.get("bands") or []
     n = len(bands)
+    used_layer_folders = set()
     for b in bands:
         ord_ = b["order"]
-        folders = ", ".join(b["folders"][:3]) or "."
+        band_folders = b.get("folders") or []
+        folders = ", ".join(band_folders[:3]) or "."
         if ord_ == 0 and b.get("has_entry_points"):
             title = "Entry points and top layer"
         elif ord_ == n - 1 and n > 1:
             title = "Foundation layer"
         else:
-            title = f"Layer {ord_}: {b['folders'][0] if b['folders'] else 'core'}"
+            pick = next((f for f in band_folders if f not in used_layer_folders and f not in (".", "(root)")), None)
+            if pick is None:
+                pick = band_folders[0] if band_folders else "core"
+            used_layer_folders.add(pick)
+            title = f"Layer {ord_}: {pick}"
         uses = sorted(b["uses_bands"])
         used_by = sorted(b["used_by_bands"])
         parts = [f"Topological band {ord_} holding {b['file_count']} files (mainly under {folders})."]
