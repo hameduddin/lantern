@@ -3543,12 +3543,21 @@ def render_page(data, exports=()):
         with open(os.path.join(VIEWER, n), encoding="utf-8") as f:
             return f.read()
 
+    def read_opt(n):
+        p = os.path.join(VIEWER, n)
+        if not os.path.isfile(p):
+            return ""
+        with open(p, encoding="utf-8") as f:
+            return f.read()
+
     blob = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
     # safe inside <script>: no '</script>', no raw line separators
     for ch in ("<", ">", chr(0x2028), chr(0x2029)):
         blob = blob.replace(ch, BS + "u%04x" % ord(ch))
+    assist_js = read_opt("assistant.js")
     fill = {"<!--TITLE-->": html.escape(data["project"]["title"]) + " | Lantern", "<!--EXPORTS-->": export_tags(exports),
-            "/*CSS*/": graph_css() + read("viewer.css"), "/*JS*/": read("viewer.js"), "/*DATA*/": blob}
+            "/*CSS*/": graph_css() + read("viewer.css") + read_opt("assistant.css"),
+            "/*JS*/": read("viewer.js") + ("\n/* lantern-assistant */\n" + assist_js if assist_js else ""), "/*DATA*/": blob}
     # one pass over the template only, each placeholder once: nothing filled in is searched again,
     # so a title or a project text that holds a placeholder stays text
     done = set()

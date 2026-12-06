@@ -1,4 +1,4 @@
-"""Command line: lantern index | prepare | packs | checks | generate | plain | build-db | build | reanchor | stamp | check | fill-regions | serve | info."""
+"""Command line: lantern index | prepare | packs | checks | generate | plain | build-db | build | reanchor | stamp | check | fill-regions | serve | assist | info."""
 
 import argparse
 import os
@@ -143,6 +143,19 @@ def main(argv=None):
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--commit", help="commit hash prefix to show (default: the latest indexed)")
+
+    p = sub.add_parser("assist", help="run the local Live Assistant bridge for an interactive Lantern viewer")
+    p.add_argument("--db", required=True, help="knowledge or index SQLite database")
+    p.add_argument("--serve", help="HTML file or chunked build directory to serve at http://127.0.0.1:<port>/ with auto-paired token URL")
+    p.add_argument("--knowledge", help="knowledge directory to enable saving approved notes back to knowledge/")
+    p.add_argument("--repo", help="repository root")
+    p.add_argument("--harness", choices=["auto", "acp", "claude", "opencode"], default="auto",
+                   help="local assistant harness (default auto)")
+    p.add_argument("--agent", help="explicit ACP agent command string, e.g. 'gemini --acp' or 'codex --acp'")
+    p.add_argument("--model", help="optional model override")
+    p.add_argument("--host", default="127.0.0.1", help="bind host (default 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8766, help="bind port (default 8766)")
+    p.add_argument("--open", action="store_true", help="open the paired URL in the default browser")
 
     p = sub.add_parser("build-db", help="index database + knowledge files + math notes -> knowledge database")
     p.add_argument("--index", required=True, help="index database (lantern index)")
@@ -400,6 +413,34 @@ def main(argv=None):
         if not os.path.exists(a.db):
             sys.exit(f"no such database: {a.db}")
         serve(a.db, a.host, a.port, a.commit)
+        return 0
+    if a.cmd == "assist":
+        import shlex
+
+        from lantern.assist.server import run_assist_server
+
+        if not os.path.exists(a.db):
+            sys.exit(f"no such database: {a.db}")
+        if a.serve and not os.path.exists(a.serve):
+            sys.exit(f"no such file or directory: {a.serve}")
+        if a.knowledge and not os.path.isdir(a.knowledge):
+            sys.exit(f"no such directory: {a.knowledge}")
+        if a.repo and not os.path.isdir(a.repo):
+            sys.exit(f"no such directory: {a.repo}")
+        agent_cmd = shlex.split(a.agent) if a.agent else None
+        run_assist_server(
+            a.db,
+            serve_path=a.serve,
+            knowledge_dir=a.knowledge,
+            repo=a.repo,
+            harness_kind=a.harness,
+            agent_cmd=agent_cmd,
+            model=a.model,
+            host=a.host,
+            port=a.port,
+            open_browser=a.open,
+            log=lambda m: print(m, flush=True),
+        )
         return 0
     if a.cmd == "build-db":
         from lantern.kdb import build_db

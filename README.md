@@ -59,6 +59,8 @@ checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` com
     lantern reanchor --knowledge <repo>/docs/lantern --repo <repo> [--index <name.index.sqlite>] [--rev <git rev>] [--dry-run]
     lantern fill-regions --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--dry-run]
     lantern info     --db <file.sqlite>
+    lantern assist   --db <name.lantern.sqlite> [--serve <page.html|outdir>] [--knowledge <dir>] [--repo <repo>]
+                     [--harness auto|acp|claude|opencode] [--agent "<cmd>"] [--model <m>] [--port 8766] [--open]
     lantern serve    --db <name.index.sqlite> [--port 8765]      # the older live page, see below
 
 The pipeline: `index` reads the code (the index database, rebuildable); `build-db` adds the
@@ -85,6 +87,14 @@ stay out of git; the knowledge files are versioned with the code they describe.
 * **Clickable level ladder & Export menu:** every populated level in the breadcrumb ladder jumps up
   or opens a scoped filterable picker; the top-bar Export menu always offers SVG diagram and JSON
   overview downloads alongside any embedded database or source zip exports.
+* **In-viewer AI assistant:** an optional `AI` button in the top bar connects to browser-direct
+  transports (local Ollama or LM Studio on `127.0.0.1`, OpenRouter OAuth PKCE, or direct API keys)
+  or a local `lantern assist` bridge backed by CLI or ACP coding agents (such as Claude Code,
+  OpenCode, or `--agent "gemini --acp"` / `"codex --acp"`). Right-clicking code lines, diagram
+  nodes, layers, symbols, regions, or selecting code opens spatial actions (`Explain here`,
+  `Trace connections`, `Rewrite in plain English`, `Ask assistant...`) that render inline
+  annotations, diagram spotlights, guided tours, or in-place plain-English note updates, with
+  optional write-back to `knowledge/` when `--knowledge` is passed and the user explicitly saves.
 
 For vesuvius (config and knowledge in `docs/lantern` of the vesuvius repo):
 

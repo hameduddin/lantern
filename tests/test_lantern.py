@@ -495,8 +495,11 @@ class SampleIndex(unittest.TestCase):
     def test_build_page_without_tools(self):
         data, html, out, log = self.build_page("plain.html", dot=False, render_math=False)
         self.assertEqual(page_data(html)["project"]["commit"], self.head)
-        self.assertNotIn("http://", html.replace("http://www.w3.org", ""))
-        self.assertNotIn("https://", html)
+        # core page (CSS, viewer.js, data) carries zero remote URLs; bundled opt-in assistant.js loads zero remote assets
+        core_html = html.split("\n/* lantern-assistant */\n", 1)[0]
+        self.assertNotIn("http://", core_html.replace("http://www.w3.org", ""))
+        self.assertNotIn("https://", core_html)
+        self.assertIsNone(re.search(r'<(?:script|link|img|iframe)\b[^>]*\b(?:src|href)\s*=\s*["\']https?://|url\(\s*["\']?https?://', html, re.I))
         # the absolute path of the checkout stays out of the page unless --keep-root asks for it
         root = os.path.realpath(self.repo)
         self.assertNotIn(root, html)

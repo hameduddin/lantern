@@ -3826,7 +3826,7 @@
   var LOG_CAP = 50000;
   var LOG_PROJECT = String(D.project.title || ""), LOG_COMMIT = String(D.project.commit || "").slice(0, 12);
   var LOG_NAME = "lantern-log:" + LOG_PROJECT + ":" + (LOG_COMMIT || "none");
-  var LOG = { db: null, q: [], t: null, sid: (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)), opening: false };
+  var LOG = { db: null, q: [], recent: [], t: null, sid: (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)), opening: false };
   function logOpen(cb) {
     if (LOG.db) return cb(LOG.db);
     var idb = null;
@@ -3844,6 +3844,8 @@
     if (!SET.log) return;
     var ev = { time: new Date().toISOString(), session: LOG.sid, project: LOG_PROJECT, commit: LOG_COMMIT, type: type, target: tid(target == null ? "" : String(target)), view: MODE, route: tid(location.hash || "#") };
     if (extra) Object.keys(extra).forEach(function (k) { ev[k] = extra[k]; });
+    LOG.recent.push(ev);
+    if (LOG.recent.length > 200) LOG.recent.shift();
     LOG.q.push(ev);
     if (!LOG.t) LOG.t = setTimeout(logFlush, 1500);
   }
@@ -5684,6 +5686,37 @@
 
   // ------------------------------------------------------------------ main
   var CODE = null;
+  var ROUTE_LISTENERS = [];
+  var PENDING_AI_HL = null;
+  function clearAiHighlights() {
+    var v = $("view");
+    if (!v || !v.querySelectorAll) return;
+    Array.prototype.forEach.call(v.querySelectorAll("tr.ai-hl"), function (tr) {
+      if (tr.classList) tr.classList.remove("ai-hl");
+    });
+  }
+  function applyAiHighlight(startLine, endLine) {
+    clearAiHighlights();
+    var v = $("view");
+    if (!v || !v.querySelectorAll) return;
+    var lo = Math.max(1, parseInt(startLine, 10) || 1);
+    var hi = Math.max(lo, parseInt(endLine, 10) || lo);
+    var rows = v.querySelectorAll("table.code tr[data-n], .codetable tr[data-l]");
+    var first = null;
+    Array.prototype.forEach.call(rows, function (tr) {
+      var n = parseInt(tr.getAttribute("data-n") || tr.getAttribute("data-l"), 10);
+      if (n >= lo && n <= hi) {
+        if (tr.classList) tr.classList.add("ai-hl");
+        if (!first) first = tr;
+      }
+    });
+    if (!first && document.getElementById) first = document.getElementById("L" + lo);
+    if (first) {
+      var sc = v.querySelector && v.querySelector(".codescroll");
+      if (sc && first.offsetTop != null) sc.scrollTop = Math.max(0, first.offsetTop - 48);
+      else if (first.scrollIntoView) first.scrollIntoView({ block: "center" });
+    }
+  }
   function render() {
     var r = parse(location.hash);
     if (D._chunked) {
@@ -5730,6 +5763,15 @@
     paint($("outline"));
     applySheet();
     logEv("view", location.hash || "#", { level: levelName(r) });
+    if (PENDING_AI_HL) {
+      var hl = PENDING_AI_HL;
+      PENDING_AI_HL = null;
+      if (CODE && CODE.f && CODE.f.path === hl.path) applyAiHighlight(hl.start, hl.end);
+    }
+    var curHash = location.hash || "#";
+    for (var ri = 0; ri < ROUTE_LISTENERS.length; ri++) {
+      try { ROUTE_LISTENERS[ri](curHash); } catch (e) { /* listener error */ }
+    }
   }
 
   function initInput() {
@@ -5877,6 +5919,12 @@
   }
 
   function init() {
+    var atM = /(?:^#|[?&])assist_token=([^&]+)/.exec((typeof location !== "undefined" && location.hash) || "");
+    if (atM) {
+      try { if (typeof window !== "undefined") window.__LANTERN_ASSIST_TOKEN__ = decodeURIComponent(atM[1]); } catch (e) { /* ignore */ }
+      var atClean = location.hash.replace(/([?&])assist_token=[^&]+&?/, "$1").replace(/^#assist_token=[^&]+&?/, "#").replace(/[?&]$/, "");
+      if (typeof history !== "undefined" && history.replaceState) try { history.replaceState(null, "", (location.pathname || "") + (location.search || "") + (atClean === "#" ? "" : atClean)); } catch (e) { /* ignore */ }
+    }
     applyVopts();
     $("ptitle").textContent = D.project.title;
     $("commit").textContent = (D.project.commit || "").slice(0, 12) + (D.project.branch ? " on " + D.project.branch : "");
@@ -6193,6 +6241,75 @@
     });
     render();
     logEv("session", D.project.title, { commit: (D.project.commit || "").slice(0, 12) });
+  }
+  if (typeof window !== "undefined") {
+    window.__LANTERN_API__ = {
+      getData: function () { return D; },
+      getFilesMap: function () { return FILES; },
+      getSymsByFile: function () { return SYMS_BY_FILE; },
+      getRoute: function () { return parse(location.hash); },
+      getHash: function () { return location.hash || "#"; },
+      getMode: function () { return MODE; },
+      getLayout: function () { return isCanvas() ? "canvas" : "panes"; },
+      getCodeState: function () { return CODE; },
+      getLogRecent: function () { return LOG.recent.slice(); },
+      getPinned: function () { return LK.pin ? lkTid(LK.pin) : null; },
+      getVisibleLines: function () {
+        if (!CODE || !CODE.f) return null;
+        var v = $("view");
+        var sc = v && v.querySelector ? v.querySelector(".codescroll") : null;
+        var box = sc || v;
+        var rows = v && v.querySelectorAll ? v.querySelectorAll("table.code tr[data-n], .codetable tr[data-l]") : [];
+        if (rows.length && box && box.getBoundingClientRect) {
+          var vr = box.getBoundingClientRect();
+          if (vr && vr.height > 0) {
+            var start = 0, end = 0;
+            for (var i = 0; i < rows.length; i++) {
+              var rr = rows[i].getBoundingClientRect && rows[i].getBoundingClientRect();
+              if (!rr || rr.height === 0) continue;
+              if (rr.bottom >= vr.top && rr.top <= vr.bottom) {
+                var ln = parseInt(rows[i].getAttribute("data-n") || rows[i].getAttribute("data-l"), 10);
+                if (ln) {
+                  if (!start) start = ln;
+                  end = ln;
+                }
+              } else if (start && rr.top > vr.bottom) {
+                break;
+              }
+            }
+            if (start) return { path: CODE.f.path, start: start, end: end };
+          }
+        }
+        return { path: CODE.f.path, start: 1, end: Math.min(60, lineCount(CODE.f)) };
+      },
+      loadFileChunk: function (path, cb) {
+        var f = FILES[path] || null;
+        if (!f || f.text != null || !f._c || !D._chunked) {
+          if (typeof cb === "function") cb(f);
+          return;
+        }
+        loadChunks([f._c], function () {
+          if (typeof cb === "function") cb(FILES[path] || null);
+        });
+      },
+      go: function (hash) { go(hash); },
+      renderRich: function (text) { return rich(text); },
+      highlightLines: function (path, startLine, endLine) {
+        var lo = Math.max(1, parseInt(startLine, 10) || 1);
+        var hi = Math.max(lo, parseInt(endLine, 10) || lo);
+        if (CODE && CODE.f && CODE.f.path === path) {
+          applyAiHighlight(lo, hi);
+          return;
+        }
+        if (!FILES[path]) return;
+        PENDING_AI_HL = { path: path, start: lo, end: hi };
+        go("#code/" + path + ":" + lo);
+      },
+      clearHighlights: clearAiHighlights,
+      onRouteChange: function (fn) { if (typeof fn === "function") ROUTE_LISTENERS.push(fn); },
+      esc: function (s) { return esc(s); },
+      tid: function (h) { return tid(h); }
+    };
   }
   init();
 })();
