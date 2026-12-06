@@ -172,7 +172,17 @@
     return out;
   }
   function parse(h) {
-    h = (h || "").replace(/^#/, "");
+    var rawH = (h || "").replace(/^#/, "");
+    var rm;
+    if ((rm = /^trace\/(impact|path)\/(f|s)\/(.+)$/.exec(rawH))) {
+      var decSeg = function (x) { try { return decodeURIComponent(x); } catch (e) { return x; } };
+      if (rm[1] === "path") {
+        var sp = rm[3].split("|");
+        return { t: "trace", mode: "path", scope: rm[2] === "s" ? "symbol" : "file", src: decSeg(sp[0] || ""), dst: decSeg(sp.slice(1).join("|") || "") };
+      }
+      return { t: "trace", mode: "impact", scope: rm[2] === "s" ? "symbol" : "file", src: decSeg(rm[3]) };
+    }
+    h = rawH;
     try { h = decodeURIComponent(h); } catch (e) { /* keep it as it is */ }
     var m;
     if (!h || h === "/") return SINGLE_ROOT ? { t: "concept", id: SINGLE_ROOT } : { t: "top" };
@@ -186,7 +196,6 @@
     if (h === "reviews") return { t: "reviews" };
     if (h === "diff") return { t: "diff" };
     if (h === "trace") return { t: "trace" };
-    if ((m = /^trace\/(impact|path)\/(f|s)\/(.+)$/.exec(h))) return { t: "trace", mode: m[1], scope: m[2] === "s" ? "symbol" : "file", arg: m[3] };
     if (h === "tours") return { t: "tours" };
     if ((m = /^tour\/(.+)$/.exec(h))) return { t: "tours", startId: m[1] };
     if ((m = /^l\/(.+)$/.exec(h)) && D.layers[m[1]] && HAS_LAYERS) return { t: "layer", id: m[1] };
@@ -1684,7 +1693,7 @@
       var ts = D.tours || [];
       $("outline").innerHTML = '<p class="ohead">Guided Tours (' + ts.length + ')</p><ul class="ixo">' +
         ts.map(function (t) {
-          return '<li><a href="#tour/' + esc(t.id) + '" data-gtstart="' + esc(t.id) + '">' + esc(t.title) +
+          return '<li><a href="#tour/' + esc(encodeURIComponent(t.id)) + '" data-gtstart="' + esc(t.id) + '">' + esc(t.title) +
             '</a><span class="count">' + (t.steps ? t.steps.length : 0) + "</span></li>";
         }).join("") + "</ul>";
       return;
@@ -1989,7 +1998,7 @@
   function filePanel(f) {
     var h = wherePanel(f);
     if (f.unindexed) h += '<p class="small muted">Not indexed (no symbols or call links): the text is the file as it was at build time.</p>';
-    else h += '<p class="small"><a class="tr-jump" href="#trace/impact/f/' + esc(f.path) + '">Trace blast radius &amp; paths &rarr;</a></p>';
+    else h += '<p class="small"><a class="tr-jump" href="#trace/impact/f/' + esc(encodeURIComponent(f.path)) + '">Trace blast radius &amp; paths &rarr;</a></p>';
     var syms = SYMS_BY_FILE[f.i] || [];
     var labels = (f.math || []).slice();
     syms.forEach(function (s) { (s.m || []).forEach(function (l) { labels.push(l); }); });
@@ -3010,6 +3019,7 @@
   var PY_KW = words("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield self");
   var JS_KW = words("abstract as async await break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in instanceof interface keyof let namespace new null of override private protected public readonly require return satisfies set static super switch this throw true try type typeof undefined var void while with yield");
   var RS_KW = words("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while");
+  var GO_KW = words("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false iota nil");
   function words(s) { var o = {}; s.split(" ").forEach(function (w) { o[w] = 1; }); return o; }
   function langOf(path) {
     var ext = (path.split(".").pop() || "").toLowerCase();
@@ -3017,6 +3027,7 @@
     if (ext === "py") return "py";
     if (/^(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(ext)) return "js";
     if (ext === "rs") return "rs";
+    if (ext === "go") return "go";
     if (/^(toml|sh|cmake|txt|yml|yaml)$/.test(ext) || base(path) === "CMakeLists.txt") return "hash";
     return "plain";
   }
@@ -3044,7 +3055,7 @@
     return best;
   }
   function lineHtml(text, lang, occs, state, f) {
-    var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : lang === "js" ? JS_KW : lang === "rs" ? RS_KW : CPP_KW;
+    var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : lang === "js" ? JS_KW : lang === "rs" ? RS_KW : lang === "go" ? GO_KW : CPP_KW;
     var at = {};
     (occs || []).forEach(function (o) { at[o[1] - 1] = o; });
     function span(cls, s) { return '<span class="' + cls + '">' + s + "</span>"; }
@@ -3079,7 +3090,7 @@
         continue;
       }
       var ch = text[i], rest = text.slice(i);
-      var cLike = lang === "c" || lang === "js" || lang === "rs";
+      var cLike = lang === "c" || lang === "js" || lang === "rs" || lang === "go";
       if (cLike && rest.indexOf("//") === 0 || (!cLike && ch === "#")) {
         out += span("c", imLinks(esc(rest)));
         break;
@@ -3127,6 +3138,14 @@
           i += rw.length;
           continue;
         }
+      }
+      if (lang === "go" && ch === "`") {
+        var ge = text.indexOf("`", i + 1);
+        var gj = ge < 0 ? n : ge + 1;
+        out += span("s", esc(text.slice(i, gj)));
+        if (ge < 0) state.raw = "`";
+        i = gj;
+        continue;
       }
       if (ch === '"' || (lang !== "rs" && ch === "'") || (lang === "js" && ch === "`")) {
         var k = i + 1;
@@ -6129,6 +6148,8 @@
       '<a class="tr-btn sec" href="#tours" style="display:inline-flex;align-items:center;text-decoration:none">All tours</a>' +
       '<button type="button" class="tr-btn sec" data-trp="close" style="margin-left:auto">Close</button></div>';
     var tgt = step.target || (step.path ? (step.start_line ? "#code/" + step.path + ":" + step.start_line : "#f/" + step.path) : "");
+    var parsedTgt = tgt ? parse(tgt) : null;
+    if (parsedTgt && parsedTgt.t === "tours" && parsedTgt.startId) return;
     if (step.path && step.start_line && FILES[step.path]) {
       PENDING_AI_HL = { path: step.path, start: step.start_line, end: step.end_line || step.start_line };
     }
@@ -6197,17 +6218,18 @@
     if (mId && D.symbols[mId[1]]) return mId[1];
     if (/^\d+$/.test(q) && D.symbols[q]) return q;
     var ids = Object.keys(D.symbols);
+    function symShort(s) { return String((s && s.q) || "").split("::").pop().split(".").pop(); }
     var exact = ids.filter(function (id) { return D.symbols[id].q === q; });
     if (exact.length === 1) return exact[0];
     if (q.indexOf("@") >= 0) {
       var parts = q.split("@"), nm = parts[0], fp = parts.slice(1).join("@");
       var atHits = ids.filter(function (id) {
         var s = D.symbols[id], f = D.files[s.f];
-        return (s.q === nm || s.n === nm) && f && (f.path === fp || base(f.path) === fp);
+        return (s.q === nm || symShort(s) === nm) && f && (f.path === fp || base(f.path) === fp);
       });
       if (atHits.length === 1) return atHits[0];
     }
-    var byN = ids.filter(function (id) { return D.symbols[id].n === q; });
+    var byN = ids.filter(function (id) { return symShort(D.symbols[id]) === q; });
     return byN.length === 1 ? byN[0] : null;
   }
   function traceNeighbors(scope, id, dir) {
@@ -6290,11 +6312,10 @@
       TRACE_STATE.mode = r.mode;
       TRACE_STATE.scope = r.scope || "file";
       if (r.mode === "impact") {
-        TRACE_STATE.src = r.arg || "";
-      } else if (r.mode === "path" && r.arg) {
-        var sp = r.arg.split("|");
-        TRACE_STATE.src = sp[0] || "";
-        TRACE_STATE.dst = sp.slice(1).join("|") || "";
+        TRACE_STATE.src = r.src || "";
+      } else if (r.mode === "path") {
+        TRACE_STATE.src = r.src || "";
+        TRACE_STATE.dst = r.dst || "";
       }
     }
     var st = TRACE_STATE;
@@ -6353,8 +6374,9 @@
           if (fo && fo.layer) lSet[fo.layer] = true;
         });
         var directN = (byD[1] || []).length;
+        var shortLbl = function (s) { return st.scope === "file" ? base(s) : s; };
         h += '<div class="df-cards">' +
-          '<div class="df-card"><div class="df-clbl">Target</div><div class="df-cval"><a href="' + esc(traceHref(st.scope, srcId)) + '">' + esc(base(traceLabel(st.scope, srcId))) + '</a></div><div class="df-csub">' + esc(st.scope) + "</div></div>" +
+          '<div class="df-card"><div class="df-clbl">Target</div><div class="df-cval"><a href="' + esc(traceHref(st.scope, srcId)) + '">' + esc(shortLbl(traceLabel(st.scope, srcId))) + '</a></div><div class="df-csub">' + esc(st.scope) + "</div></div>" +
           '<div class="df-card"><div class="df-clbl">Total reached</div><div class="df-cval">' + res.nodes.length + (res.trunc ? "+" : "") + '</div><div class="df-csub">' + directN + " direct &middot; " + (res.nodes.length - directN) + " transitive</div></div>" +
           '<div class="df-card"><div class="df-clbl">Concepts affected</div><div class="df-cval">' + Object.keys(cSet).length + '</div><div class="df-csub">across ' + Object.keys(lSet).length + " layers</div></div></div>";
         if (!res.nodes.length) {
@@ -6374,7 +6396,7 @@
                 }
                 return '<div class="df-row"><div class="df-rhead"><span class="tr-hop">' + arrow + " hop " + n.d + "</span>" +
                   '<a class="df-path" href="' + esc(traceHref(st.scope, n.id)) + '">' + esc(lbl) + "</a>" + loc +
-                  '<span class="muted small" style="margin-left:auto">via <a href="' + esc(traceHref(st.scope, n.via)) + '">' + esc(base(viaLbl)) + "</a></span></div></div>";
+                  '<span class="muted small" style="margin-left:auto">via <a href="' + esc(traceHref(st.scope, n.via)) + '">' + esc(shortLbl(viaLbl)) + "</a></span></div></div>";
               }).join("") + "</div></div>";
           });
         }
@@ -7271,6 +7293,7 @@
   }
   function render() {
     var r = parse(location.hash);
+    if (r.t === "tours" && r.startId && tourStartById(r.startId)) return;
     if (D._chunked) {
       var need = neededChunks(r);
       if (need.length) {
@@ -7702,7 +7725,7 @@
         e.preventDefault();
         TRACE_STATE.mode = trm.getAttribute("data-trmode") || "impact";
         if (TRACE_STATE.mode === "path" && TRACE_STATE.depth < 5) TRACE_STATE.depth = 5;
-        if (parse(location.hash).t !== "trace") { go("#trace"); return; }
+        if (location.hash !== "#trace") { go("#trace"); return; }
         buildOutline();
         render();
         return;
@@ -7712,6 +7735,10 @@
         var tmpSrc = TRACE_STATE.src;
         TRACE_STATE.src = TRACE_STATE.dst;
         TRACE_STATE.dst = tmpSrc;
+        var scS = TRACE_STATE.scope === "symbol" ? "s" : "f";
+        var saS = traceResolve(TRACE_STATE.scope, TRACE_STATE.src), sbS = traceResolve(TRACE_STATE.scope, TRACE_STATE.dst);
+        if (saS && sbS) { go("#trace/path/" + scS + "/" + encodeURIComponent(saS) + "|" + encodeURIComponent(sbS)); return; }
+        if (location.hash !== "#trace") { go("#trace"); return; }
         renderTrace();
         return;
       }
@@ -7900,6 +7927,7 @@
         else if ($("ladmenu") && $("ladmenu").parentNode) closeLadderMenu();
         else if ($("crmenu") && $("crmenu").parentNode) closeCrumbMenu();
         else if (LK.open) { lkShow(false); logEv("escape", "lookup"); }
+        else if (TOUR_PLAYER.el) { tourClose(); }
         else if (cv && SHEET) { toggleSheet(false); logEv("escape", "details"); }
         else up();
       }
@@ -7953,10 +7981,10 @@
         var sc = TRACE_STATE.scope === "symbol" ? "s" : "f";
         if (TRACE_STATE.mode === "impact" && TRACE_STATE.src) {
           var sid = traceResolve(TRACE_STATE.scope, TRACE_STATE.src);
-          if (sid) { go("#trace/impact/" + sc + "/" + sid); return; }
+          if (sid) { go("#trace/impact/" + sc + "/" + encodeURIComponent(sid)); return; }
         } else if (TRACE_STATE.mode === "path" && TRACE_STATE.src && TRACE_STATE.dst) {
           var sa = traceResolve(TRACE_STATE.scope, TRACE_STATE.src), sb = traceResolve(TRACE_STATE.scope, TRACE_STATE.dst);
-          if (sa && sb) { go("#trace/path/" + sc + "/" + sa + "|" + sb); return; }
+          if (sa && sb) { go("#trace/path/" + sc + "/" + encodeURIComponent(sa) + "|" + encodeURIComponent(sb)); return; }
         }
         renderTrace();
         return;
@@ -7977,6 +8005,7 @@
         TRACE_STATE.scope = e.target.value || "file";
         TRACE_STATE.src = "";
         TRACE_STATE.dst = "";
+        if (location.hash !== "#trace") { go("#trace"); return; }
         renderTrace();
       }
     });

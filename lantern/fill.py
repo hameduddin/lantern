@@ -669,6 +669,17 @@ def standard_function_note(sym, lang="cpp"):
             "function_template": "function template"}.get(sym["kind"], "function")
     if lang == "rust":
         return _rust_function_note(sig, kind)
+    if lang == "go":
+        m = re.match(r"^func\s*(?:\([^)]*\)\s*)?\w+(?:\[[^\]]*\])?\s*\(([^)]*)\)\s*(.*)$", sig)
+        if not m:
+            return f"A {kind}."
+        params, ret = m.groups()
+        plist = [p.strip() for p in re.split(r",(?![^(\[]*[)\]])", params) if p.strip()] if params.strip() else []
+        n = len(plist)
+        takes = "takes no parameters" if n == 0 else ("takes one parameter" if n == 1 else f"takes {n} parameters")
+        if ret.strip():
+            return f"A {kind} that {takes} and returns a value."
+        return f"A {kind} that {takes} and returns nothing."
     if lang == "python":
         m = re.match(r"^(?:async\s+)?(?:def\s+\w+)?\s*\((.*)\)\s*(?:->\s*(.+))?$", sig)
         if not m:
@@ -712,6 +723,28 @@ def _join(items):
 
 def preamble_note(ctx, a, b):
     """What the leading includes/imports, defines and declarations of a file pull in, in words."""
+    if ctx.lang == "go":
+        pkg = ""
+        imps = []
+        for i in range(a, b + 1):
+            if ctx.kind[i - 1] != "code":
+                continue
+            s = ctx.lines[i - 1].strip()
+            mp = re.match(r"^package\s+(\w+)", s)
+            if mp:
+                pkg = mp.group(1)
+                continue
+            mi = re.search(r'"([^"]+)"', s)
+            if mi:
+                imps.append(mi.group(1).rsplit("/", 1)[-1])
+        parts = []
+        if pkg:
+            parts.append(f"declares package {pkg}")
+        if imps:
+            uniq = list(dict.fromkeys(imps))
+            shown = _join(uniq[:4]) + (f" and {len(uniq) - 4} more" if len(uniq) > 4 else "")
+            parts.append(f"imports {shown}")
+        return ("This section " + " and ".join(parts) + ".") if parts else "Package and import declarations."
     if ctx.lang == "rust":
         crates, mods, std_crates = [], [], set()
         local_n = n_attrs = 0
@@ -1139,7 +1172,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     paths = [(r[0], r[1] or "cpp") for r in con.execute(
-        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python', 'typescript', 'javascript', 'rust') ORDER BY path", (cid,))]
+        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python', 'typescript', 'javascript', 'rust', 'go') ORDER BY path", (cid,))]
     cfg = resolve_config(config, repo=repo, knowledge=knowledge)
     s = settings(cfg)
     comments.configure(cfg.comments, cfg.comment_labels)

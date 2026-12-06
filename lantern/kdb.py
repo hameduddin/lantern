@@ -323,7 +323,7 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     data = B.page_data(tmp, dot=False, render_math=False, log=lambda m: None)
     _links(db, data, content, root, cfg, index_path)
     _compute_statistics(db, cid, data)
-    _write_tours(db, knowledge_dir, data)
+    _write_tours(db, knowledge_dir, data, log=log)
     _search(db, cid)
     db.commit()
 
@@ -768,10 +768,14 @@ def read_reviews(db):
     return REV.read_reviews(db)
 
 
-def _write_tours(db, knowledge_dir, data):
+def _write_tours(db, knowledge_dir, data, log=print):
     """Populate `tours` from optional `<knowledge_dir>/tours.json` plus deterministic auto tours."""
     rows = []
     seen_ids = set()
+
+    def _short_sym_name(s):
+        q = str((s or {}).get("q") or "")
+        return q.split("::")[-1].split(".")[-1]
 
     tours_file = os.path.join(knowledge_dir, "tours.json")
     if os.path.isfile(tours_file):
@@ -788,8 +792,8 @@ def _write_tours(db, knowledge_dir, data):
                     continue
                 seen_ids.add(tid)
                 rows.append((tid, len(rows), str(t["title"]), str(t.get("summary") or ""), str(t.get("source") or "curated"), _j(steps)))
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as e:
+            log(f"warning: could not read {tours_file}: {e}")
 
     # Auto tour 1: Architecture walkthrough across top concepts or layers
     concepts = data.get("concepts") or {}
@@ -832,17 +836,24 @@ def _write_tours(db, knowledge_dir, data):
             _j(arch_steps),
         ))
 
-    # Auto tour 2: Call-chain walkthrough from the strongest entry flow (or top root function)
+    # Auto tour 2: Call-chain walkthrough from the strongest entry flow (with root-function fallback)
     syms = data.get("symbols") or {}
     files_list = data.get("files") or []
-    entry_cands = list(data.get("entry_flows") or [])[:3]
-    if not entry_cands:
-        roots_fn = [
-            (sid, s) for sid, s in syms.items()
-            if s.get("d") and s.get("k") in FUNCTION_KINDS and not (s.get("cr") or []) and (s.get("ce") or [])
-        ]
-        roots_fn.sort(key=lambda item: (0 if (item[1].get("n") or "").lower() in ("main", "run", "cli") else 1, -len(item[1].get("ce") or []), item[1].get("q") or ""))
-        entry_cands = [sid for sid, _ in roots_fn[:3]]
+    roots_fn = [
+        (sid, s) for sid, s in syms.items()
+        if s.get("d") and s.get("k") in FUNCTION_KINDS and not (s.get("cr") or []) and (s.get("ce") or [])
+    ]
+    roots_fn.sort(
+        key=lambda item: (
+            0 if _short_sym_name(item[1]).lower() in ("main", "run", "cli") else 1,
+            -len(item[1].get("ce") or []),
+            item[1].get("q") or "",
+        )
+    )
+    entry_cands = []
+    for cand_id in list(data.get("entry_flows") or [])[:3] + [sid for sid, _ in roots_fn[:3]]:
+        if cand_id not in entry_cands:
+            entry_cands.append(cand_id)
     for ef_id in entry_cands:
         s0 = syms.get(ef_id) or syms.get(str(ef_id))
         if not s0:
@@ -872,17 +883,18 @@ def _write_tours(db, knowledge_dir, data):
                     "path": fpath,
                     "start_line": sy.get("l") or 1,
                     "end_line": sy.get("e") or sy.get("l") or 1,
-                    "title": sy.get("q") or sy.get("n") or f"symbol #{sy_id}",
+                    "title": sy.get("q") or f"symbol #{sy_id}",
                     "caption": (sy.get("p") or f"Defined in {fpath} (lines {sy.get('l')}-{sy.get('e')}).")[:280],
                 })
             tid = f"auto-entry-{ef_id}"
+            short0 = _short_sym_name(s0) or str(ef_id)
             if tid not in seen_ids:
                 seen_ids.add(tid)
                 rows.append((
                     tid,
                     len(rows),
-                    f"Execution trace: {s0.get('n') or s0.get('q')}",
-                    f"Follows the call path starting from {s0.get('q') or s0.get('n')}.",
+                    f"Execution trace: {short0}",
+                    f"Follows the call path starting from {s0.get('q') or short0}.",
                     "auto",
                     _j(steps),
                 ))

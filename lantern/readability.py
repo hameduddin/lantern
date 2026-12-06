@@ -408,7 +408,8 @@ MIN_RUN = 2  # shortest run of blank or comment-only lines that is recorded
 INCLUDE_CPP = re.compile(r"^\s*#\s*include\b")
 INCLUDE_PY = re.compile(r"^(?:import\s|from\s+\S+\s+import\b)")
 INCLUDE_RS = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:use\b|extern[ \t]+crate\b|mod[ \t]+\w+[ \t]*;)")
-INCLUDE_BY_LANG = {"py": INCLUDE_PY, "rs": INCLUDE_RS, "cpp": INCLUDE_CPP}
+INCLUDE_GO = re.compile(r"^[ \t]*import\b")
+INCLUDE_BY_LANG = {"py": INCLUDE_PY, "rs": INCLUDE_RS, "go": INCLUDE_GO, "cpp": INCLUDE_CPP}
 # Error-check and logging calls: generic forms plus those of well-known libraries (defaults); a project adds
 # its own under [conventions] check_calls and log_calls in lantern.toml (see configure).
 CHECK_NAMES = [r"check", r"CHECK_\w+", r"[A-Z][A-Z0-9]*_CHECK\w*", r"PetscCall\w*", r"PetscCheck\w*",
@@ -441,7 +442,8 @@ LOG_RS_DEFAULT = re.compile(
     r"^(?:(?:tracing|log)::(?:trace|debug|info|warn|error)|"
     r"(?:std::)?(?:eprintln|println|dbg)|trace|debug|info|warn|error)!\s*[(\[{]")
 LOG_RS = LOG_RS_DEFAULT
-LOG_BY_LANG = {"py": LOG_PY, "rs": LOG_RS, "cpp": LOG_CPP}
+LOG_GO = re.compile(r"^(?:fmt\.(?:Print|Printf|Println|Fprint|Fprintf|Fprintln)|log\.(?:Print|Printf|Println|Fatal|Fatalf)|slog\.(?:Debug|Info|Warn|Error))\s*\(")
+LOG_BY_LANG = {"py": LOG_PY, "rs": LOG_RS, "go": LOG_GO, "cpp": LOG_CPP}
 CHECK_BY_LANG = {"rs": [CHECK_RS], "cpp": [CHECK_CALL, CHECK_ASSIGN]}
 
 # The LaTeX conventions of the math notes (defaults; [math] in lantern.toml overrides): a file section
@@ -504,6 +506,8 @@ def _boilerplate_lang(path, language=None):
         return "py"
     if language == "rust" or path.endswith(".rs"):
         return "rs"
+    if language == "go" or path.endswith(".go"):
+        return "go"
     return "cpp"
 
 
@@ -511,7 +515,7 @@ def _include_end(lines, idx, lang):
     """Last 1-based line of an import/include statement starting at 1-based idx."""
     n = len(lines)
     s = lines[idx - 1]
-    if lang == "py":
+    if lang in ("py", "go"):
         if "(" in s and ")" not in s:
             while idx < n and ")" not in lines[idx - 1]:
                 idx += 1

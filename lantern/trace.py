@@ -26,9 +26,12 @@ def _open_ro(db_path: str) -> sqlite3.Connection:
     if not db_path or not os.path.isfile(db_path):
         raise TraceError(f"database not found: {db_path}")
     uri = Path(db_path).resolve().as_uri() + "?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        conn.row_factory = sqlite3.Row
+        return conn
+    except sqlite3.Error as e:
+        raise TraceError(f"cannot open SQLite database {db_path}: {e}") from e
 
 
 def _table_names(db: sqlite3.Connection) -> set[str]:
@@ -56,6 +59,8 @@ class TraceGraph:
         conn = _open_ro(self.db_path)
         try:
             tables = _table_names(conn)
+            if "commits" not in tables or "files" not in tables:
+                raise TraceError(f"{self.db_path} is not a Lantern index or knowledge database")
             cid = None
             if "knowledge_meta" in tables:
                 row = conn.execute("SELECT value FROM knowledge_meta WHERE key='commit_id'").fetchone()
@@ -152,6 +157,8 @@ class TraceGraph:
                     w = self.file_out[pa].setdefault(pb, [0, 0, 0])
                     w[0] += 1
                     self.file_in[pb][pa] = w
+        except sqlite3.Error as e:
+            raise TraceError(f"failed reading database {self.db_path}: {e}") from e
         finally:
             conn.close()
 
@@ -175,6 +182,7 @@ class TraceGraph:
             q = q[7:]
             kind = "symbol"
 
+        ambiguous_files: list[str] = []
         if kind in ("auto", "file"):
             if q in self.files:
                 return "file", q
@@ -182,8 +190,10 @@ class TraceGraph:
             base_hits = [p for p in sorted(self.files) if os.path.basename(p) == q or p.endswith("/" + q)]
             if len(base_hits) == 1:
                 return "file", base_hits[0]
-            if len(base_hits) > 1 and kind == "file":
-                raise TraceError(f"ambiguous file {raw!r}; matches: {', '.join(base_hits[:8])}")
+            if len(base_hits) > 1:
+                if kind == "file":
+                    raise TraceError(f"ambiguous file {raw!r}; matches: {', '.join(base_hits[:8])}")
+                ambiguous_files = base_hits
 
         if kind in ("auto", "symbol"):
             if q.isdigit() and int(q) in self.symbols:
@@ -213,6 +223,8 @@ class TraceGraph:
                 sample = ", ".join(f"{self.symbols[i]['qualified_name']}@{self.symbols[i]['path']}" for i in n_hits[:6])
                 raise TraceError(f"ambiguous symbol {raw!r}; disambiguate with name@path: {sample}")
 
+        if ambiguous_files:
+            raise TraceError(f"ambiguous file {raw!r}; matches: {', '.join(ambiguous_files[:8])}")
         raise TraceError(f"target not found in index: {raw!r}")
 
     def _node_info(self, kind: str, nid: Any) -> dict[str, Any]:

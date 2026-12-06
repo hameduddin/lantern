@@ -818,6 +818,15 @@ def main(argv=None):
                     flush=True,
                 )
                 return 2
+            ws_check = resolve_workspace(a.repo, work=a.work)
+            has_kdb = bool(a.kdb and os.path.isfile(a.kdb)) or os.path.isfile(ws_check.kdb_path)
+            if not has_kdb:
+                print(
+                    "warning: --fail-on-layer-break ran without a knowledge database (--kdb / .lantern/lantern.sqlite); "
+                    "no layer rules were evaluated",
+                    file=sys.stderr,
+                    flush=True,
+                )
         return 0
 
     if a.cmd == "trace":

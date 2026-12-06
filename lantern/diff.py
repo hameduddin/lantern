@@ -1591,12 +1591,14 @@ def format_diff_text(diff: dict[str, Any], *, stat_only: bool = False, max_items
 
 def _md_cell(text: Any) -> str:
     """Escape text safely for a Markdown table cell."""
-    return str(text or "").replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip()
+    raw = "" if text is None else str(text)
+    return raw.replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip()
 
 
-def _md_code(text: Any) -> str:
-    """Wrap text in an inline Markdown code span safe against backticks and table pipes."""
-    s = _md_cell(text)
+def _md_code(text: Any, *, in_table: bool = True) -> str:
+    """Wrap text in an inline Markdown code span safe against backticks (and pipes in tables)."""
+    raw = "" if text is None else str(text)
+    s = _md_cell(raw) if in_table else raw.replace("\r", " ").replace("\n", " ").strip()
     if not s:
         return "` `"
     # Use a backtick fence longer than any backtick run inside s
@@ -1628,7 +1630,7 @@ def format_diff_markdown(
     out = [
         f"## {title}",
         "",
-        f"**Range:** {_md_code(from_lbl)} -> {_md_code(to_lbl)}",
+        f"**Range:** {_md_code(from_lbl, in_table=False)} -> {_md_code(to_lbl, in_table=False)}",
         "",
     ]
 
@@ -1788,7 +1790,7 @@ def format_diff_markdown(
             for r in aff_reviews[:10]:
                 st = f"[{_md_cell(r.get('status'))}] " if r.get("status") else ""
                 body = _md_cell((r.get("body") or "")[:120])
-                out.append(f"  - {st}{_md_code(r.get('target'))} ({_md_cell(r.get('reason'))})" + (f": {body}" if body else ""))
+                out.append(f"  - {st}{_md_code(r.get('target'), in_table=False)} ({_md_cell(r.get('reason'))})" + (f": {body}" if body else ""))
         out.append("")
 
     return "\n".join(out).rstrip() + "\n"

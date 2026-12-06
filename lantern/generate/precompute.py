@@ -675,7 +675,7 @@ def concept_dossier(pkg_dir, max_symbols_per_cluster=8, max_docs=25):
 
     rem_other = sorted(f for f in inv if f not in assigned)
     if rem_other:
-        code_langs = {"cpp", "c", "python", "typescript", "javascript", "rust"}
+        code_langs = {"cpp", "c", "python", "typescript", "javascript", "rust", "go"}
         cluster_gids = [gid for gid, g in groups.items() if g["kind"] == "cluster"]
         folder_clusters = {}
         for gid in cluster_gids:
