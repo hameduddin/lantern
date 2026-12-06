@@ -1203,6 +1203,20 @@
     if (!tok || ST.cfg.harnessKind !== "lantern" || !ST.connected) return;
     harnessPost("/api/reviews", { reviews }).catch(() => {});
   };
+  window.__LANTERN_ASSIST_SEARCH__ = async (query, opts) => {
+    const tok = getHarnessToken();
+    if (!tok || ST.cfg.harnessKind !== "lantern") return null;
+    const base = (ST.cfg.harnessUrl || (isHttp() ? location.origin : "http://127.0.0.1:8766")).replace(/\/$/, "");
+    const mode = (opts && opts.mode) || "code";
+    const lim = (opts && opts.limit) || 40;
+    try {
+      const r = await fetch(base + "/api/search?mode=" + encodeURIComponent(mode) + "&limit=" + encodeURIComponent(lim) + "&q=" + encodeURIComponent(query || ""), {
+        headers: { "Authorization": "Bearer " + tok }
+      });
+      if (!r.ok) return null;
+      return await r.json();
+    } catch (e) { return null; }
+  };
   document.addEventListener("contextmenu", handleContextMenu);
   document.addEventListener("mouseup", handleCodeMouseUp);
   document.addEventListener("keydown", handleKeyDown, true);

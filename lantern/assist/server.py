@@ -16,13 +16,14 @@ import secrets
 import sqlite3
 import string
 import threading
+import time
 import urllib.error
 import webbrowser
 from collections import deque
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from lantern import knowledge as K
 from lantern.assist.context import INTENT_HINTS, ContextBuilder
@@ -476,6 +477,16 @@ class _AssistHandler(BaseHTTPRequestHandler):
             self._handle_export_codebase()
             return
 
+        if route == "/api/search":
+            if not self._check_cors_strict():
+                self._send_json(403, {"error": "forbidden origin"})
+                return
+            if not self._check_bearer():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            self._handle_search(parsed.query)
+            return
+
         if self._state.serve_path:
             self._serve_static(route)
             return
@@ -771,6 +782,72 @@ class _AssistHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "no codebase export available"})
             return
         self._send_binary(xs[0]["name"], xs[0]["data"])
+
+    def _handle_search(self, query_str: str) -> None:
+        qs = parse_qs(query_str or "", keep_blank_values=False)
+        q = (qs.get("q", [""])[0] or "").strip()[:200]
+        mode = (qs.get("mode", ["index"])[0] or "index").strip().lower()
+        try:
+            limit = max(1, min(50, int(qs.get("limit", ["30"])[0])))
+        except ValueError:
+            limit = 30
+        if not q:
+            self._send_json(200, {"mode": mode, "query": "", "hits": []})
+            return
+
+        ctx = self._state.ctx
+        if mode == "code":
+            if not ctx._has("files"):
+                self._send_json(200, {"mode": "code", "query": q, "hits": []})
+                return
+            needle = q.lower()
+            hits: list[dict[str, Any]] = []
+            deadline = time.monotonic() + 2.0
+            cur = None
+            try:
+                if ctx.commit_id is not None:
+                    cur = ctx._conn().execute(
+                        "SELECT path, text FROM files WHERE commit_id=? AND instr(lower(text), ?) > 0 ORDER BY path",
+                        (ctx.commit_id, needle),
+                    )
+                else:
+                    cur = ctx._conn().execute(
+                        "SELECT path, text FROM files WHERE instr(lower(text), ?) > 0 ORDER BY path",
+                        (needle,),
+                    )
+                for row in cur:
+                    if time.monotonic() > deadline:
+                        break
+                    p = row["path"]
+                    txt = row["text"] or ""
+                    for lno, ln in enumerate(txt.split("\n"), 1):
+                        if needle in ln.lower():
+                            hits.append({
+                                "path": p,
+                                "line": lno,
+                                "text": ln.strip()[:160],
+                                "href": f"#code/{p}:{lno}",
+                            })
+                            if len(hits) >= limit:
+                                break
+                    if len(hits) >= limit:
+                        break
+            except sqlite3.Error as exc:
+                self._send_json(500, {"error": str(exc)})
+                return
+            finally:
+                if cur is not None:
+                    cur.close()
+            self._send_json(200, {"mode": "code", "query": q, "hits": hits})
+            return
+
+        kind = (qs.get("kind", [""])[0] or "").strip() or None
+        try:
+            res = ctx.run_tool("search_index", {"query": q, "kind": kind, "limit": limit})
+        except sqlite3.Error as exc:
+            self._send_json(500, {"error": str(exc)})
+            return
+        self._send_json(200, {"mode": "index", "query": q, "hits": res.get("results", [])})
 
     def _serve_static(self, route: str) -> None:
         sp = self._state.serve_path

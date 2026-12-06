@@ -1173,3 +1173,5 @@ tr.rv-line-row td { padding: 4px 10px 6px 46px !important; background: var(--sur
 .trp-top b { color: var(--text); font-size: var(--fs-body); }
 .trp-cap { margin: 0 0 8px; font-size: var(--fs-body); color: var(--text-2); line-height: 1.45; }
 .trp-acts { display: flex; align-items: center; gap: 6px; }
+.hit-hint { padding: 5px 10px; border-bottom: 1px solid var(--line-2); font-size: .72rem; color: var(--text-3); background: var(--surface-2); }
+.hit-hint code { font-family: var(--mono); color: var(--text-2); }

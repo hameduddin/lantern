@@ -3973,55 +3973,177 @@
 
   // ------------------------------------------------------------------ search
   var INDEX = [];
+  var ALL_SYMS_INDEX = [];
+  var SEARCH_REMOTE_TIMER = null;
+  var SEARCH_REMOTE_SEQ = 0;
   function buildSearch() {
+    INDEX = [];
+    ALL_SYMS_INDEX = [];
     Object.keys(D.concepts).forEach(function (id) {
       var c = D.concepts[id];
-      INDEX.push({ t: c.title, sub: conceptLevel(id).toLowerCase(), h: "#c/" + id, p: c.plain, w: 0 });
+      INDEX.push({ cat: "concept", sk: "", t: c.title, sub: conceptLevel(id).toLowerCase(), h: "#c/" + id, p: c.plain || "", w: 0 });
     });
     D.layer_order.forEach(function (id) {
       var l = D.layers[id];
-      INDEX.push({ t: l.title, sub: "layer", h: "#l/" + id, p: l.plain, w: 0 });
+      INDEX.push({ cat: "layer", sk: "", t: l.title, sub: "layer", h: "#l/" + id, p: l.plain || "", w: 0 });
     });
-    D.files.forEach(function (f) { INDEX.push({ t: f.path, sub: "file", h: "#f/" + f.path, p: f.plain || "", w: 1 }); });
-    D.docs.forEach(function (doc) { INDEX.push({ t: doc.title || doc.path, sub: "doc", h: "#doc/" + doc.path, p: doc.path, w: 1 }); });
+    D.files.forEach(function (f) {
+      INDEX.push({ cat: "file", sk: "", t: f.path, sub: "file", h: "#f/" + f.path, p: f.plain || "", w: 1 });
+    });
+    D.docs.forEach(function (doc) {
+      INDEX.push({ cat: "doc", sk: "", t: doc.title || doc.path, sub: "doc", h: "#doc/" + doc.path, p: doc.path || "", w: 1 });
+    });
+    (D.tours || []).forEach(function (tr) {
+      INDEX.push({ cat: "tour", sk: "", t: tr.title || tr.id, sub: "tour", h: "#tour/" + encodeURIComponent(tr.id), p: tr.summary || "", w: 1 });
+    });
     Object.keys(D.symbols).forEach(function (id) {
       var s = D.symbols[id];
-      if (!(s.o || s.p)) return;
-      // the scripts that check the notes (docs/...) rank after the code itself
       var doc = /^docs\//.test((D.files[s.f] || {}).path || "");
-      INDEX.push({ t: s.q, sub: (doc ? "doc script " : "") + kindName(s).toLowerCase(), h: "#s/" + id, p: s.p || "", w: doc ? 6 : 2 });
+      var sk = kindName(s).toLowerCase();
+      var rec = { cat: "symbol", sk: sk, t: s.q, sub: (doc ? "doc script " : "") + sk, h: "#s/" + id, p: s.p || "", w: doc ? 6 : 2 };
+      rec.lt = rec.t.toLowerCase();
+      rec.lp = rec.p.toLowerCase();
+      ALL_SYMS_INDEX.push(rec);
+      if (s.o || s.p) INDEX.push(rec);
     });
-    INDEX.forEach(function (x) { x.lt = x.t.toLowerCase(); x.lp = x.p.toLowerCase(); });
+    INDEX.forEach(function (x) {
+      if (x.lt == null) x.lt = String(x.t || "").toLowerCase();
+      if (x.lp == null) x.lp = String(x.p || "").toLowerCase();
+    });
   }
   var selHit = 0;
+  function cancelRemoteSearch() {
+    if (SEARCH_REMOTE_TIMER) { clearTimeout(SEARCH_REMOTE_TIMER); SEARCH_REMOTE_TIMER = null; }
+    SEARCH_REMOTE_SEQ++;
+  }
+  function parseSearchQuery(qs) {
+    var raw = String(qs || "").trim();
+    var filter = null, kindFilter = null, rest = raw;
+    var pm = /^(f|file|s|sym|symbol|fn|func|method|type|struct|class|interface|enum|trait|c|concept|l|layer|d|doc|t|tour|r|review|diff|code):(?!:)(.*)$/i.exec(raw);
+    if (pm) {
+      var pfx = pm[1].toLowerCase();
+      rest = pm[2].trim();
+      if (pfx === "f" || pfx === "file") filter = "file";
+      else if (pfx === "s" || pfx === "sym" || pfx === "symbol") filter = "symbol";
+      else if (pfx === "fn" || pfx === "func" || pfx === "method") { filter = "symbol"; kindFilter = pfx === "method" ? ["method"] : ["function", "method", "constructor", "destructor", "conversion"]; }
+      else if (pfx === "type") { filter = "symbol"; kindFilter = ["struct", "class", "class template", "interface", "enum", "trait", "union", "typedef", "type alias"]; }
+      else if (pfx === "class") { filter = "symbol"; kindFilter = ["class", "class template"]; }
+      else if (pfx === "struct" || pfx === "interface" || pfx === "enum" || pfx === "trait") { filter = "symbol"; kindFilter = [pfx]; }
+      else if (pfx === "c" || pfx === "concept") filter = "concept";
+      else if (pfx === "l" || pfx === "layer") filter = "layer";
+      else if (pfx === "d" || pfx === "doc") filter = "doc";
+      else if (pfx === "t" || pfx === "tour") filter = "tour";
+      else if (pfx === "r" || pfx === "review") filter = "review";
+      else if (pfx === "diff") filter = "diff";
+      else if (pfx === "code") filter = "code";
+    }
+    return { filter: filter, kindFilter: kindFilter, rest: rest, raw: raw };
+  }
   function search(qs) {
-    var toks = qs.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!toks.length) return [];
+    var pq = parseSearchQuery(qs);
+    var toks = pq.rest.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!pq.filter && !toks.length) return [];
+    if (pq.filter === "review") {
+      var rhits = [];
+      revAll(false).forEach(function (r) {
+        var hay = (String(r.target || "") + " " + String(r.status || "") + " " + (r.tags || []).join(" ") + " " + String(r.body || "")).toLowerCase();
+        for (var i = 0; i < toks.length; i++) if (hay.indexOf(toks[i]) < 0) return;
+        rhits.push({ t: r.target, sub: "review" + (r.status ? " " + r.status.replace("_", " ") : ""), h: revTargetHref(r.target, r), p: r.body || "" });
+      });
+      return rhits.slice(0, 40);
+    }
+    if (pq.filter === "diff") {
+      if (!D.diff) return [];
+      var dhits = [];
+      var dfF = D.diff.files || {}, dfS = D.diff.symbols || {};
+      var pushDiff = function (t, sub, h, p) {
+        var hay = (t + " " + sub + " " + p).toLowerCase();
+        for (var i = 0; i < toks.length; i++) if (hay.indexOf(toks[i]) < 0) return;
+        dhits.push({ t: t, sub: sub, h: h, p: p });
+      };
+      (dfF.modified || []).forEach(function (f) { pushDiff(f.path, "diff ~file", FILES[f.path] ? "#f/" + f.path : "#diff", "+" + (f.added_lines || 0) + "/-" + (f.removed_lines || 0)); });
+      (dfF.added || []).forEach(function (f) { pushDiff(f.path, "diff +file", FILES[f.path] ? "#f/" + f.path : "#diff", "+" + (f.lines || 0) + " lines"); });
+      (dfF.renamed || []).forEach(function (f) { pushDiff(f.path, "diff Rfile", FILES[f.path] ? "#f/" + f.path : "#diff", "from " + f.old_path); });
+      (dfF.removed || []).forEach(function (f) { pushDiff(f.path, "diff -file", "#diff", "-" + (f.lines || 0) + " lines"); });
+      (dfS.modified || []).forEach(function (x) { pushDiff(x.qualified_name || x.name, "diff ~" + (x.kind || "sym"), diffSymHref(x) || "#diff", x.path || ""); });
+      (dfS.added || []).forEach(function (x) { pushDiff(x.qualified_name || x.name, "diff +" + (x.kind || "sym"), diffSymHref(x) || "#diff", x.path || ""); });
+      (dfS.moved || []).forEach(function (x) { pushDiff(x.qualified_name || x.name, "diff >" + (x.kind || "sym"), diffSymHref(x) || "#diff", (x.old_path || "") + " -> " + (x.path || "")); });
+      (dfS.removed || []).forEach(function (x) { pushDiff(x.qualified_name || x.name, "diff -" + (x.kind || "sym"), "#diff", x.path || ""); });
+      return dhits.slice(0, 40);
+    }
+    if (pq.filter === "code") {
+      var needle = pq.rest.toLowerCase();
+      if (!needle) return [];
+      var chits = [];
+      for (var fi = 0; fi < D.files.length && chits.length < 40; fi++) {
+        var ff = D.files[fi];
+        if (!ff || typeof ff.text !== "string") continue;
+        var flines = ff.text.split("\n");
+        for (var li = 0; li < flines.length && chits.length < 40; li++) {
+          if (flines[li].toLowerCase().indexOf(needle) >= 0) {
+            chits.push({ t: ff.path + ":" + (li + 1), sub: "code", h: "#code/" + ff.path + ":" + (li + 1), p: flines[li].trim().slice(0, 140) });
+          }
+        }
+      }
+      return chits;
+    }
+    var pool = pq.filter === "symbol" ? ALL_SYMS_INDEX : INDEX;
     var res = [];
-    INDEX.forEach(function (x) {
+    pool.forEach(function (x) {
+      if (pq.filter && x.cat !== pq.filter) return;
+      if (pq.kindFilter && pq.kindFilter.indexOf(x.sk) < 0) return;
       var score = 0;
       for (var i = 0; i < toks.length; i++) {
         var t = toks[i];
         var inT = x.lt.indexOf(t), inP = x.lp.indexOf(t);
         if (inT < 0 && inP < 0) return;
-        score += inT === 0 ? 0 : inT > 0 ? (x.lt.indexOf("::" + t) >= 0 || x.lt.indexOf("/" + t) >= 0 ? 1 : 2) : 5;
+        score += inT === 0 ? 0 : inT > 0 ? (x.lt.indexOf("::" + t) >= 0 || x.lt.indexOf("/" + t) >= 0 || x.lt.indexOf("." + t) >= 0 ? 1 : 2) : 5;
       }
       res.push([score * 3 + x.w, x.t.length, x]);
     });
     res.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
     return res.slice(0, 40).map(function (r) { return r[2]; });
   }
+  function renderHitsBox(hits, pq, extraNote) {
+    var box = $("hits");
+    selHit = 0;
+    var hint = '<div class="hit-hint">Filters: <code>f:</code> file &middot; <code>s:</code>/<code>fn:</code>/<code>type:</code> symbol &middot; <code>c:</code> concept &middot; <code>l:</code> layer &middot; <code>r:</code> review &middot; <code>diff:</code> &middot; <code>code:</code>' +
+      (extraNote ? " &middot; " + esc(extraNote) : "") + "</div>";
+    box.innerHTML = hint + (hits.length ? hits.map(function (x, i) {
+      var prevTxt = x.p ? (x.sub === "code" ? esc(String(x.p).slice(0, 140)) : esc(firstLine(x.p, 140))) : "";
+      return '<a href="' + esc(x.h) + '"' + (i === 0 ? ' class="sel"' : "") + '><span class="tag">' + esc(x.sub) + "</span>" + esc(x.t) +
+        (prevTxt ? '<span class="hp">' + prevTxt + "</span>" : "") + "</a>";
+    }).join("") : '<div style="padding:8px" class="muted">Nothing found.</div>');
+    box.hidden = false;
+  }
   function showHits() {
     var qv = $("q").value.trim();
-    var hits = search(qv);
     var box = $("hits");
+    cancelRemoteSearch();
     if (!qv) { box.hidden = true; return; }
-    selHit = 0;
-    box.innerHTML = hits.length ? hits.map(function (x, i) {
-      return '<a href="' + esc(x.h) + '"' + (i === 0 ? ' class="sel"' : "") + '><span class="tag">' + esc(x.sub) + "</span>" + esc(x.t) +
-        (x.p ? '<span class="hp">' + esc(firstLine(x.p, 140)) + "</span>" : "") + "</a>";
-    }).join("") : '<div style="padding:8px" class="muted">Nothing found.</div>';
-    box.hidden = false;
+    var pq = parseSearchQuery(qv);
+    var hits = search(qv);
+    var note = "";
+    if (pq.filter === "code" && D._chunked) {
+      var loadedN = D.files.filter(function (f) { return typeof f.text === "string"; }).length;
+      if (loadedN < D.files.length) note = "searched " + loadedN + "/" + D.files.length + " loaded files";
+    }
+    renderHitsBox(hits, pq, note);
+    // When connected to `lantern assist`, augment `code:` search across the full SQLite index
+    var bridge = typeof window !== "undefined" ? window.__LANTERN_ASSIST_SEARCH__ : null;
+    if (pq.filter === "code" && pq.rest.length >= 2 && typeof bridge === "function") {
+      var seq = ++SEARCH_REMOTE_SEQ;
+      SEARCH_REMOTE_TIMER = setTimeout(function () {
+        Promise.resolve(bridge(pq.rest, { mode: "code", limit: 40 })).then(function (data) {
+          if (seq !== SEARCH_REMOTE_SEQ || !data || !Array.isArray(data.hits)) return;
+          if ($("hits").hidden || document.activeElement !== $("q") || $("q").value.trim() !== qv) return;
+          var remoteHits = data.hits.map(function (x) {
+            return { t: x.path + ":" + x.line, sub: "code", h: "#code/" + x.path + ":" + x.line, p: x.text || "" };
+          });
+          renderHitsBox(remoteHits, pq, "full-repo index search");
+        }).catch(function () { /* ignore offline/unavailable */ });
+      }, 180);
+    }
   }
 
 
@@ -7572,12 +7694,16 @@
         links[selHit].classList.add("sel");
         links[selHit].scrollIntoView({ block: "nearest" });
       } else if (e.key === "Enter") {
+        cancelRemoteSearch();
         if (links[selHit]) { logEv("search", this.value, { to: links[selHit].getAttribute("href") }); go(links[selHit].getAttribute("href")); $("hits").hidden = true; this.blur(); }
       } else if (e.key === "Escape") {
+        cancelRemoteSearch();
         this.value = ""; $("hits").hidden = true; this.blur(); e.stopPropagation();
       }
     });
-    $("hits").addEventListener("click", function () { $("hits").hidden = true; });
+    $("hits").addEventListener("click", function (e) {
+      if (e.target && e.target.closest && e.target.closest("a")) { cancelRemoteSearch(); $("hits").hidden = true; }
+    });
     document.addEventListener("input", function (e) {
       var t = e.target;
       if (!t || !t.hasAttribute || !t.hasAttribute("data-ffilter")) return;
@@ -7608,7 +7734,7 @@
     document.addEventListener("click", function (e) {
       var t = e.target;
       if (!t.closest) return;
-      if (!$("hits").contains(t) && t !== $("q")) $("hits").hidden = true;
+      if (!$("hits").contains(t) && t !== $("q")) { cancelRemoteSearch(); $("hits").hidden = true; }
       if (!t.closest("#crmenu,[data-crumbs]")) closeCrumbMenu();
       if (!t.closest("#ladmenu,[data-ladder]")) closeLadderMenu();
       if (t.closest("#ladmenu a")) closeLadderMenu();
@@ -8085,6 +8211,7 @@
       getReviews: function (target) { return target ? revForTarget(target) : revAll(false); },
       getDiff: function () { return D.diff || null; },
       getTours: function () { return D.tours || []; },
+      search: function (q) { return search(q); },
       toggleReviewed: function (target, lineAnchor) {
         var pr = revPrimary(target);
         var patch = { status: (pr && pr.status === "reviewed") ? null : "reviewed" };

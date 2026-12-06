@@ -1066,6 +1066,21 @@ class TestAssistServer(unittest.TestCase):
         )
         self.assertEqual(st_bad_tool, 400)
 
+        # GET /api/search (unauthenticated rejected; mode=index and mode=code return real hits)
+        st_unauth, _, _ = self._req("GET", "/api/search?q=compute")
+        self.assertEqual(st_unauth, 401)
+
+        st_sidx, _, raw_sidx = self._req("GET", "/api/search?mode=index&q=compute", headers=self._auth_headers())
+        self.assertEqual(st_sidx, 200)
+        sidx = json.loads(raw_sidx.decode("utf-8"))
+        self.assertGreater(len(sidx["hits"]), 0)
+
+        st_scode, _, raw_scode = self._req("GET", "/api/search?mode=code&q=def%20compute", headers=self._auth_headers())
+        self.assertEqual(st_scode, 200)
+        scode = json.loads(raw_scode.decode("utf-8"))
+        self.assertGreater(len(scode["hits"]), 0)
+        self.assertEqual(scode["hits"][0]["path"], "src/core.py")
+
     def test_chat_sse_stream_actions_and_approve(self) -> None:
         # Unknown/missing permission id checks on /api/approve
         st_missing, _, _ = self._req(
