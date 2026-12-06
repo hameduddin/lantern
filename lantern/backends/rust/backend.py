@@ -3263,11 +3263,15 @@ class _RustIndexer:
                     trait_key = hit[1]
                     imp.resolved_trait_key = trait_key
 
+            target_sym = self.data.symbols.get(target_key) if target_key is not None else None
+            target_in_file = target_sym is not None and target_sym.path == imp.file_path
+
             # Emit inherits & overrides ONLY outside test_scope
             if not imp.in_test_scope:
                 if (
                     imp.is_trait_impl
                     and target_key is not None
+                    and target_in_file
                     and trait_key is not None
                     and target_key != trait_key
                     and target_key not in self.test_scope_keys
@@ -3303,13 +3307,18 @@ class _RustIndexer:
 
                 # Queue type refs in impl target, trait generics, and where clause
                 enc_key: str | None = None
-                if target_key is not None and target_key not in self.test_scope_keys:
+                if target_key is not None and target_in_file and target_key not in self.test_scope_keys:
                     enc_key = target_key
                 else:
                     for _mn, mk, _ml, _mc in imp.methods:
                         if mk not in self.test_scope_keys:
                             enc_key = mk
                             break
+                    if enc_key is None:
+                        for ak in imp.assoc_keys:
+                            if ak not in self.test_scope_keys:
+                                enc_key = ak
+                                break
                 if enc_key is not None:
                     if imp.trait_slice is not None:
                         self.type_ref_sites.append(

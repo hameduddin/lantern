@@ -660,6 +660,109 @@ class TestRustSymbolsDocsAndGraph(unittest.TestCase):
         finally:
             con.close()
 
+    def test_foreign_type_extension_trait_impl_has_no_backwards_cycle(self):
+        repo = os.path.join(self.tmp, "ext_trait_repo")
+        idx = os.path.join(self.tmp, "ext_trait_index.sqlite")
+        pkg = os.path.join(self.tmp, "ext_trait_pkg")
+        _write_files(repo, {
+            "lantern.toml": '[project]\nname = "extdemo"\n[index]\nlanguages = ["rust"]\n',
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+            "crates/upstream/Cargo.toml": (
+                '[package]\nname = "upstream"\nversion = "0.1.0"\nedition = "2021"\n'
+            ),
+            "crates/upstream/src/lib.rs": (
+                "pub struct UpstreamType {\n"
+                "    pub val: i32,\n"
+                "}\n"
+            ),
+            "crates/downstream/Cargo.toml": (
+                '[package]\nname = "downstream"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\n'
+                'upstream = { path = "../upstream" }\n'
+            ),
+            "crates/downstream/src/lib.rs": (
+                "use upstream::UpstreamType;\n\n"
+                "pub trait LocalTrait {\n"
+                "    fn ext(&self) -> i32;\n"
+                "}\n\n"
+                "pub trait LocalMarker {}\n\n"
+                "impl LocalTrait for UpstreamType {\n"
+                "    fn ext(&self) -> i32 {\n"
+                "        self.val + 1\n"
+                "    }\n"
+                "}\n\n"
+                "impl LocalMarker for UpstreamType {}\n\n"
+                "pub struct LocalType {\n"
+                "    pub val: i32,\n"
+                "}\n\n"
+                "impl LocalTrait for LocalType {\n"
+                "    fn ext(&self) -> i32 {\n"
+                "        self.val\n"
+                "    }\n"
+                "}\n"
+            ),
+        })
+
+        run_index(repo, db_path=idx, log=lambda _: None)
+        prepare(repo, pkg, index=idx, log=lambda _: None)
+
+        con = sqlite3.connect(idx)
+        try:
+            up_type_id = con.execute(
+                "SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id "
+                "WHERE f.path = 'crates/upstream/src/lib.rs' AND s.name = 'UpstreamType'"
+            ).fetchone()[0]
+            local_trait_id = con.execute(
+                "SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id "
+                "WHERE f.path = 'crates/downstream/src/lib.rs' AND s.name = 'LocalTrait'"
+            ).fetchone()[0]
+            local_marker_id = con.execute(
+                "SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id "
+                "WHERE f.path = 'crates/downstream/src/lib.rs' AND s.name = 'LocalMarker'"
+            ).fetchone()[0]
+            local_type_id = con.execute(
+                "SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id "
+                "WHERE f.path = 'crates/downstream/src/lib.rs' AND s.name = 'LocalType'"
+            ).fetchone()[0]
+            trait_ext_id = con.execute(
+                "SELECT id FROM symbols WHERE name = 'ext' AND parent_id = ?",
+                (local_trait_id,),
+            ).fetchone()[0]
+            up_ext_id = con.execute(
+                "SELECT id FROM symbols WHERE name = 'ext' AND parent_id = ?",
+                (up_type_id,),
+            ).fetchone()[0]
+
+            rels = set(con.execute(
+                "SELECT kind, src_symbol_id, dst_symbol_id FROM relationships"
+            ).fetchall())
+            self.assertNotIn(("inherits", up_type_id, local_trait_id), rels)
+            self.assertNotIn(("inherits", up_type_id, local_marker_id), rels)
+            self.assertIn(("inherits", local_type_id, local_trait_id), rels)
+            self.assertIn(("overrides", up_ext_id, trait_ext_id), rels)
+            self.assertIn(("uses", up_ext_id, up_type_id), rels)
+            self.assertIn(("uses", up_ext_id, local_trait_id), rels)
+
+            # No symbol- or file-level edge may point backwards from upstream to downstream
+            backwards = con.execute(
+                "SELECT r.kind, sf.path, df.path FROM relationships r "
+                "LEFT JOIN symbols ss ON ss.id = r.src_symbol_id "
+                "LEFT JOIN symbols ds ON ds.id = r.dst_symbol_id "
+                "JOIN files sf ON sf.id = COALESCE(r.src_file_id, ss.file_id) "
+                "JOIN files df ON df.id = COALESCE(r.dst_file_id, ds.file_id) "
+                "WHERE sf.path = 'crates/upstream/src/lib.rs' "
+                "AND df.path = 'crates/downstream/src/lib.rs'"
+            ).fetchall()
+            self.assertEqual(backwards, [])
+        finally:
+            con.close()
+
+        with open(os.path.join(pkg, "skeleton", "deps.json"), encoding="utf-8") as fh:
+            deps = json.load(fh)
+        self.assertEqual(deps["module"]["cycles"], [])
+        self.assertEqual(deps["folder"]["cycles"], [])
+        self.assertEqual(deps["file_include_cycles"], [])
+
 
 class TestRustStatements(unittest.TestCase):
     def test_structured_statement_constructs(self):

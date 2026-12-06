@@ -2467,7 +2467,7 @@
     var ldeps = archDeps(archLayerOfFile);
     function band(lid, isSide, idx, total) {
       var l = D.layers[lid];
-      var ext = l.external || [];
+      var ext = Array.isArray(l.external) ? l.external : Object.keys(l.external || {});
       var folded = !!ARCH.folded[lid];
       var chips = (l._units || []).map(function (id) { return archChip(units[id]); }).join("") +
         (!l.members.length && ext.length ? ext.slice(0, 12).map(function (x) { return '<span class="achip ext"><span class="acn">' + esc(typeof x === "string" ? x : (x.name || x.id || "")) + "</span></span>"; }).join("") : "");
