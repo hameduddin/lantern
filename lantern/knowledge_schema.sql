@@ -351,3 +351,14 @@ CREATE TABLE statistics (
     key      TEXT PRIMARY KEY,
     payload  TEXT NOT NULL
 );
+
+-- Precomputed commit diff summary (at most one row, keyed by 'latest').
+CREATE TABLE commit_diffs (
+    id          TEXT PRIMARY KEY,
+    from_hash   TEXT,
+    to_hash     TEXT,
+    from_label  TEXT,
+    to_label    TEXT,
+    computed_at TEXT NOT NULL,
+    payload     TEXT NOT NULL
+);

@@ -2832,7 +2832,7 @@ def _drop_root(x, root, key=None, _pat=None):
 
     def walk(x, key):
         if isinstance(x, str):
-            return x if key == "text" else strip_root(x, pat)
+            return x if key in ("text", "patch") else strip_root(x, pat)
         if isinstance(x, dict):
             return {k: walk(v, k) for k, v in x.items()}
         if isinstance(x, list):
@@ -2935,6 +2935,23 @@ def split_chunks(data, math_bucket_kb=200):
             rel = f"data/d_{h}.js"
             chunks[rel] = {"kind": "doc", "path": doc["path"], "text": doc.pop("text")}
             doc["_c"] = rel
+
+    # 5. Commit diff patches: move unified diff patches into one on-demand chunk data/diff_patches.js
+    diff_obj = shell.get("diff")
+    if isinstance(diff_obj, dict):
+        dfiles = diff_obj.get("files") or {}
+        patches = {}
+        for bucket in ("modified", "renamed"):
+            for item in dfiles.get(bucket) or []:
+                if isinstance(item, dict) and "patch" in item:
+                    p_text = item.pop("patch")
+                    if p_text:
+                        patches[item["path"]] = p_text
+                        item["has_patch"] = True
+        if patches:
+            rel = "data/diff_patches.js"
+            chunks[rel] = {"kind": "diff", "patches": patches}
+            diff_obj["_c"] = rel
 
     return shell, chunks
 
@@ -3384,6 +3401,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     docs = kdb.read_docs(st.db())
     stats = kdb.read_statistics(st.db())
     reviews = kdb.read_reviews(st.db())
+    diff = kdb.read_diff(st.db())
     m = st.meta()
     data = {
         "project": {"title": C.project.get("title") or m["project"], "plain": C.project.get("plain", ""),
@@ -3397,7 +3415,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         "xref": xref, "mentions": mentions, "facts": dict(C.facts),
         "folders": folders, "fdeps": fdeps, "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
         "entry_flows": entry_flows,
-        "docs": docs, "stats": stats, "reviews": reviews,
+        "docs": docs, "stats": stats, "reviews": reviews, "diff": diff,
     }
     st.close()
     if not keep_root:

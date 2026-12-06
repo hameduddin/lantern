@@ -197,6 +197,8 @@ class ContextBuilder:
         self.file_to_concepts: dict[str, list[str]] = defaultdict(list)
         self.file_to_layer: dict[str, str] = {}
         self._layer_breaks_cache: list[dict[str, Any]] | None = None
+        self._diff_cache: dict[str, Any] | None = None
+        self._diff_loaded: bool = False
         self._cache_lock = threading.Lock()
 
         self._load_orientation()
@@ -620,9 +622,13 @@ class ContextBuilder:
                 return "eq", h[3:]
             if h in ("arch", "layers", "L") or h.startswith("L/"):
                 return "arch", "arch"
+            if h == "diff":
+                return "diff", "diff"
             if h in ("top", "home", ""):
                 return "top", "top"
             return "unknown", h
+        if s == "diff":
+            return "diff", "diff"
         if s.startswith("symbol:"):
             return "symbol", s[7:]
         if s.startswith("file:"):
@@ -872,7 +878,103 @@ class ContextBuilder:
                 extra = f" - {c['note']}" if c["note"] else ""
                 lines_out.append(f"  - #f/{c['path']} (refs={c['weight']}){extra}")
 
+        diff_excerpt = self._file_diff_snippet(path)
+        if diff_excerpt:
+            lines_out.append(diff_excerpt)
+
         return f"file:{path}", path, _truncate_tokens("\n".join(lines_out), budget)
+
+    def _get_diff(self) -> dict[str, Any] | None:
+        with self._cache_lock:
+            if self._diff_loaded:
+                return self._diff_cache
+        res: dict[str, Any] | None = None
+        if self._has("commit_diffs"):
+            try:
+                row = self._one("SELECT payload FROM commit_diffs WHERE id='latest'")
+                if row and row.get("payload"):
+                    res = json.loads(row["payload"])
+            except (sqlite3.Error, ValueError):
+                res = None
+        with self._cache_lock:
+            self._diff_cache = res
+            self._diff_loaded = True
+        return res
+
+    def _file_diff_snippet(self, path: str) -> str:
+        df = self._get_diff()
+        if not df or not isinstance(df.get("files"), dict):
+            return ""
+        dfiles = df["files"]
+        cf = (df.get("from") or {}).get("label") or "prev"
+        ct = (df.get("to") or {}).get("label") or "cur"
+        for item in dfiles.get("modified") or []:
+            if item.get("path") == path:
+                out = [
+                    f"Recent commit diff ({cf} -> {ct}): modified (+{item.get('added_lines', 0)}/-{item.get('removed_lines', 0)} lines)"
+                ]
+                patch = item.get("patch") or ""
+                if patch:
+                    out.append("Patch excerpt:\n" + "\n".join(patch.splitlines()[:35]))
+                return "\n".join(out)
+        for item in dfiles.get("added") or []:
+            if item.get("path") == path:
+                return f"Recent commit diff ({cf} -> {ct}): file added (+{item.get('lines', 0)} lines)"
+        for item in dfiles.get("renamed") or []:
+            if item.get("path") == path:
+                delta = f" (+{item.get('added_lines', 0)}/-{item.get('removed_lines', 0)})" if item.get("modified") else " (unchanged)"
+                return f"Recent commit diff ({cf} -> {ct}): renamed from {item.get('old_path')}{delta}"
+        return ""
+
+    def _render_diff_focus(self, budget: int) -> tuple[str, str, str]:
+        df = self._get_diff()
+        if not df:
+            return "diff", "Commit Diff", "Viewing #diff (no commit diff embedded in this knowledge database)."
+        cf = (df.get("from") or {}).get("label") or "from"
+        ct = (df.get("to") or {}).get("label") or "to"
+        s = df.get("summary") or {}
+        dfiles = df.get("files") or {}
+        dsyms = df.get("symbols") or {}
+        ddeps = df.get("dependencies") or {}
+        dkn = df.get("knowledge") or {}
+        lines_out = [
+            f"Active view: Commit Diff (#diff): {cf} -> {ct}",
+            (f"Files: +{s.get('files_added', 0)} added, ~{s.get('files_modified', 0)} modified, "
+            f"-{s.get('files_removed', 0)} removed, R{s.get('files_renamed', 0)} renamed "
+            f"(+{s.get('lines_added', 0)}/-{s.get('lines_removed', 0)} lines)"),
+            (f"Symbols: +{s.get('symbols_added', 0)} added, ~{s.get('symbols_modified', 0)} modified, "
+            f"-{s.get('symbols_removed', 0)} removed, >{s.get('symbols_moved', 0)} moved"),
+            (f"Dependencies: +{s.get('edges_added', 0)}/-{s.get('edges_removed', 0)} file edges; "
+            f"Layer breaks: +{s.get('layer_breaks_added', 0)}/-{s.get('layer_breaks_removed', 0)}"),
+        ]
+        if dfiles.get("modified"):
+            lines_out.append(
+                "Modified files: "
+                + ", ".join(
+                    f"#f/{f['path']} (+{f.get('added_lines', 0)}/-{f.get('removed_lines', 0)})"
+                    for f in dfiles["modified"][:15]
+                )
+            )
+        if dfiles.get("added"):
+            lines_out.append("Added files: " + ", ".join(f"#f/{f['path']}" for f in dfiles["added"][:10]))
+        if dfiles.get("removed"):
+            lines_out.append("Removed files: " + ", ".join(f["path"] for f in dfiles["removed"][:10]))
+        if dsyms.get("modified"):
+            lines_out.append(
+                "Modified symbols: "
+                + "; ".join(f"{x['qualified_name']} ({x['path']})" for x in dsyms["modified"][:15])
+            )
+        if ddeps.get("layer_breaks_added"):
+            lines_out.append(
+                "New layer breaks: "
+                + "; ".join(
+                    f"{b['from']} ({b['lfrom']}) -> {b['to']} ({b['lto']})"
+                    for b in ddeps["layer_breaks_added"][:8]
+                )
+            )
+        if dkn.get("affected_reviews"):
+            lines_out.append(f"Affected review notes: {len(dkn['affected_reviews'])}")
+        return "diff", "Commit Diff", _truncate_tokens("\n".join(lines_out), budget)
 
     def _render_layer_focus(self, lid: str, budget: int) -> tuple[str, str, str]:
         lyr = self.layers_by_id.get(lid)
@@ -1040,6 +1142,8 @@ class ContextBuilder:
                 candidates.append(f"#c/{route['id']}")
             elif rt in ("arch", "layers"):
                 candidates.append("#arch")
+            elif rt == "diff":
+                candidates.append("#diff")
         elif isinstance(route, str) and route:
             candidates.append(route)
         if state.get("hash"):
@@ -1088,6 +1192,8 @@ class ContextBuilder:
                 return self._render_concept_focus(val, budget)
             elif kind == "eq":
                 return self._render_equation_focus(val, budget)
+            elif kind == "diff":
+                return self._render_diff_focus(budget)
 
         # Fallback: project top overview
         return "top", self.project_title or "Project", _truncate_tokens(self._build_tier0(), budget)

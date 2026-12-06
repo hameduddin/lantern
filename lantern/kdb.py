@@ -55,7 +55,8 @@ def _keep_one_commit(db, commit):
 
 
 def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commit=None, log=print, config=None,
-             reviews_path=None):
+             reviews_path=None, diff_payload=None, diff_from_db=None, diff_from_commit=None,
+             diff_from_label=None, diff_to_label=None, diff_repo=None, diff_skip_empty=False):
     """Write the knowledge database to out_path. Returns counts per table."""
     from lantern import build as B  # the math readers and the link resolver live with the renderer
 
@@ -324,6 +325,56 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     _compute_statistics(db, cid, data)
     _search(db, cid)
     db.commit()
+
+    # ---- optional commit diff (written AFTER internal page_data so we never double-parse diff JSON,
+    #      and computed against `tmp` so new layers, staleness, and carried-over reviews are reflected)
+    final_diff = diff_payload
+    if final_diff is None and diff_from_db and os.path.isfile(diff_from_db):
+        from lantern.diff import DiffError, compute_diff
+
+        try:
+            computed = compute_diff(
+                diff_from_db,
+                tmp,
+                from_commit=diff_from_commit,
+                from_label=diff_from_label,
+                to_label=diff_to_label,
+                kdb_path=tmp,
+                old_kdb_path=diff_from_db,
+                repo=diff_repo,
+            )
+            s = computed.get("summary") or {}
+            has_changes = any(
+                s.get(k, 0) > 0
+                for k in (
+                    "files_added", "files_removed", "files_modified", "files_renamed",
+                    "symbols_added", "symbols_removed", "symbols_modified", "symbols_moved",
+                    "edges_added", "edges_removed",
+                )
+            )
+            same_commit = (computed.get("from", {}).get("hash") or "") == (computed.get("to", {}).get("hash") or "")
+            if not diff_skip_empty or has_changes or not same_commit:
+                final_diff = computed
+        except (DiffError, sqlite3.Error) as e:
+            log(f"warning: skipping commit diff ({e})")
+
+    if final_diff is not None:
+        cf = final_diff.get("from") or {}
+        ct = final_diff.get("to") or {}
+        db.execute(
+            "INSERT OR REPLACE INTO commit_diffs (id, from_hash, to_hash, from_label, to_label, computed_at, payload) "
+            "VALUES ('latest', ?, ?, ?, ?, ?, ?)",
+            (
+                cf.get("hash") or "",
+                ct.get("hash") or "",
+                cf.get("label") or "",
+                ct.get("label") or "",
+                final_diff.get("computed_at") or _now(),
+                _j(final_diff),
+            ),
+        )
+        db.commit()
+
     db.execute("VACUUM")
     db.close()
     os.replace(tmp, out_path)
@@ -714,3 +765,17 @@ def read_reviews(db):
     from lantern import reviews as REV
 
     return REV.read_reviews(db)
+
+
+def read_diff(db):
+    """Read the latest precomputed commit diff payload from commit_diffs, or None."""
+    try:
+        row = db.execute("SELECT payload FROM commit_diffs WHERE id = 'latest'").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if not row or not row[0]:
+        return None
+    try:
+        return json.loads(row[0])
+    except ValueError:
+        return None

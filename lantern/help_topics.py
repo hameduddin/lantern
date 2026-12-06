@@ -228,6 +228,10 @@ Show effective merged configuration, or write starter files with --init / --init
 Read built-in manuals for llm, config, levels, plumbing, all, or any subcommand.
 .SH FEATURE COMMANDS
 .TP
+.B lantern diff [revA] [revB]
+Compare two commits or databases (files, symbols, file dependencies, layer breaks,
+and affected knowledge/review notes). Pass --build to embed into the viewer at #diff.
+.TP
 .B lantern reviews export|import --db <db> --file <json>
 Export or merge reader review notes and flags.
 .TP

@@ -233,7 +233,32 @@
       (D.fdeps || []).forEach((d) => { if (d[0] === fpath) uses.push(d[1]); else if (d[1] === fpath) usedBy.push(d[0]); });
       if (uses.length) ls.push("Uses: " + uses.slice(0, 10).join(", "));
       if (usedBy.length) ls.push("Used by: " + usedBy.slice(0, 10).join(", "));
+      if (D.diff && D.diff.files) {
+        const mod = (D.diff.files.modified || []).find((x) => x.path === fpath);
+        const add = (D.diff.files.added || []).find((x) => x.path === fpath);
+        const ren = (D.diff.files.renamed || []).find((x) => x.path === fpath);
+        if (mod) {
+          ls.push("Recent diff (" + ((D.diff.from && D.diff.from.label) || "prev") + " -> " + ((D.diff.to && D.diff.to.label) || "cur") + "): modified (+" + (mod.added_lines || 0) + "/-" + (mod.removed_lines || 0) + " lines)");
+          if (mod.patch) ls.push("Patch excerpt:\n" + String(mod.patch).split("\n").slice(0, 35).join("\n"));
+        } else if (add) {
+          ls.push("Recent diff: file added (+" + (add.lines || 0) + " lines)");
+        } else if (ren) {
+          ls.push("Recent diff: renamed from " + ren.old_path + (ren.modified ? " (+" + (ren.added_lines || 0) + "/-" + (ren.removed_lines || 0) + ")" : " (unchanged)"));
+        }
+      }
       return { id: "file:" + fpath, label: "File " + fpath, tier: 1, text: ls.join("\n") };
+    }
+    if (r.k === "diff" && D.diff) {
+      const df = D.diff, s = df.summary || {}, dfF = df.files || {}, dfS = df.symbols || {}, dfD = df.dependencies || {};
+      ls.push("Commit Diff (#diff): " + ((df.from && df.from.label) || "from") + " -> " + ((df.to && df.to.label) || "to"));
+      ls.push("Files: +" + (s.files_added || 0) + " added, ~" + (s.files_modified || 0) + " modified, -" + (s.files_removed || 0) + " removed, R" + (s.files_renamed || 0) + " renamed (+" + (s.lines_added || 0) + "/-" + (s.lines_removed || 0) + " lines)");
+      ls.push("Symbols: +" + (s.symbols_added || 0) + " added, ~" + (s.symbols_modified || 0) + " modified, -" + (s.symbols_removed || 0) + " removed, >" + (s.symbols_moved || 0) + " moved");
+      if ((dfF.modified || []).length) ls.push("Modified files: " + dfF.modified.slice(0, 15).map((f) => "#f/" + f.path + " (+" + (f.added_lines || 0) + "/-" + (f.removed_lines || 0) + ")").join(", "));
+      if ((dfF.added || []).length) ls.push("Added files: " + dfF.added.slice(0, 10).map((f) => "#f/" + f.path).join(", "));
+      if ((dfF.removed || []).length) ls.push("Removed files: " + dfF.removed.slice(0, 10).map((f) => f.path).join(", "));
+      if ((dfS.modified || []).length) ls.push("Modified symbols: " + dfS.modified.slice(0, 15).map((x) => x.qualified_name + " (" + x.path + ")").join("; "));
+      if ((dfD.layer_breaks_added || []).length) ls.push("New layer breaks: " + dfD.layer_breaks_added.slice(0, 8).map((b) => b.from + " (" + b.lfrom + ") -> " + b.to + " (" + b.lto + ")").join("; "));
+      return { id: "diff", label: "Commit Diff", tier: 1, text: ls.join("\n") };
     }
     const lid = (tgt && tgt.layerId) || (r.k === "layer" ? r.id : null);
     if (lid && D.layers && D.layers[lid]) {

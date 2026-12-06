@@ -184,6 +184,7 @@
     if (h === "docs") return { t: "docs" };
     if ((m = /^doc\/(.+)$/.exec(h)) && DOCS_BY_PATH[m[1]]) return { t: "doc", path: m[1] };
     if (h === "reviews") return { t: "reviews" };
+    if (h === "diff") return { t: "diff" };
     if ((m = /^l\/(.+)$/.exec(h)) && D.layers[m[1]] && HAS_LAYERS) return { t: "layer", id: m[1] };
     if ((m = /^f\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "file", path: m[1] };
     if ((m = /^code\/(.+?)(?::(\d+))?$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +(m[2] || 0) };
@@ -199,6 +200,7 @@
     if (r.t === "stats") return "stats";
     if (r.t === "docs" || r.t === "doc") return "docs";
     if (r.t === "reviews") return "reviews";
+    if (r.t === "diff") return "diff";
     if (r.t === "top" || r.t === "concept" || r.t === "missing") return "flow";
     // a file, code or symbol page stays in the view it was opened from
     return MODE === "build" && !HAS_LAYERS ? "flow" : MODE;
@@ -229,6 +231,7 @@
     if (r.t === "docs") return [{ label: "Docs", href: "#docs", level: "docs" }];
     if (r.t === "doc") return [{ label: "Docs", href: "#docs", level: "docs" }, { label: DOCS_BY_PATH[r.path].title || r.path, href: "#doc/" + r.path, level: "doc" }];
     if (r.t === "reviews") return [{ label: "Reviews", href: "#reviews", level: "reviews" }];
+    if (r.t === "diff") return [{ label: "Diff", href: "#diff", level: "diff" }];
     if (modeOf(r) === "files" && file) {
       out = folderChain(dirOf(file.path));
     } else if (modeOf(r) === "build") {
@@ -298,9 +301,6 @@
       var f = FILES[r.path];
       h = pathLinks(f.path) + ' <span class="locn">' + plural(lineCount(f), "line") + "</span>";
       copy = f.path;
-    } else if (r.t === "doc") {
-      var docObj = DOCS_BY_PATH[r.path];
-      if (docObj && docObj._c) out.push(docObj._c);
     } else if (r.t === "symbol") {
       var s = D.symbols[r.id], sf = D.files[s.f];
       h = pathLinks(sf.path, '<a href="#f/' + esc(sf.path) + '">' + esc(base(sf.path)) + "</a>") + ', <a href="#code/' + esc(sf.path) + ":" + s.l + '">lines ' + s.l + " to " + Math.max(s.l, s.e) + "</a>";
@@ -739,7 +739,8 @@
     index: ["Index"],
     stats: ["Stats"],
     docs: ["Docs", "Document"],
-    reviews: ["Reviews"]
+    reviews: ["Reviews"],
+    diff: ["Diff"]
   };
   function levelName(r) {
     if (r.t === "top") return "Overview";
@@ -754,6 +755,7 @@
     if (r.t === "docs") return "Docs";
     if (r.t === "doc") return "Document";
     if (r.t === "reviews") return "Reviews";
+    if (r.t === "diff") return "Diff";
     return "File";
   }
   // the level name of a symbol page: Function for functions, otherwise its own kind (Class, Struct, ...)
@@ -1584,7 +1586,7 @@
     function fileLi(p) {
       var f = FILES[p];
       return '<li class="file" data-rvt="file:' + esc(p) + '"><a href="#f/' + esc(p) + '" data-o="f:' + esc(p) + '" title="' +
-        esc(p + (f && f.plain ? ": " + firstLine(f.plain) : "")) + '">' + revDotHtml("file:" + p) + esc(base(p)) + "</a></li>";
+        esc(p + (f && f.plain ? ": " + firstLine(f.plain) : "")) + '">' + diffMarkHtml(p) + revDotHtml("file:" + p) + esc(base(p)) + "</a></li>";
     }
     function conceptFiles(id) {
       var c = D.concepts[id];
@@ -1640,6 +1642,21 @@
         [["all", "All items", stCounts.total], ["question", "Questions", stCounts.question], ["suspect", "Suspect", stCounts.suspect],
          ["follow_up", "Follow-up", stCounts.follow_up], ["reviewed", "Reviewed", stCounts.reviewed], ["stale", "Changed", stCounts.stale]].map(function (x) {
           return '<li><a href="#reviews" data-rvqfilt="' + x[0] + '"' + (REV.qFilter === x[0] ? ' class="cur"' : "") + ">" + x[1] +
+            '</a><span class="count">' + x[2] + "</span></li>";
+        }).join("") + "</ul>";
+      return;
+    }
+    if (MODE === "diff") {
+      var ds = (D.diff && D.diff.summary) || {};
+      var dkn = (D.diff && D.diff.knowledge) || {};
+      var fTot = (ds.files_added || 0) + (ds.files_modified || 0) + (ds.files_removed || 0) + (ds.files_renamed || 0);
+      var sTot = (ds.symbols_added || 0) + (ds.symbols_modified || 0) + (ds.symbols_removed || 0) + (ds.symbols_moved || 0);
+      var dTot = (ds.edges_added || 0) + (ds.edges_removed || 0) + (ds.layer_breaks_added || 0) + (ds.layer_breaks_removed || 0);
+      var kTot = (ds.stale_items || 0) + (ds.orphaned_notes || 0) + diffAffectedReviews().length +
+        (dkn.affected_concepts || []).length + (dkn.affected_layers || []).length;
+      $("outline").innerHTML = '<p class="ohead">Commit diff</p><ul class="ixo">' +
+        [["files", "Files", fTot], ["symbols", "Symbols", sTot], ["deps", "Dependencies & layers", dTot], ["knowledge", "Knowledge & reviews", kTot]].map(function (x) {
+          return '<li><a href="#diff" data-dftab="' + x[0] + '"' + (DIFF_STATE.tab === x[0] ? ' class="cur"' : "") + ">" + x[1] +
             '</a><span class="count">' + x[2] + "</span></li>";
         }).join("") + "</ul>";
       return;
@@ -1715,7 +1732,9 @@
     });
     if (r.t === "top") key = "top";
     if (r.t === "layers") key = "L";
-    var cur = key && root.querySelector('a[data-o="' + cssq(key) + '"]');
+    var cur = r.t === "diff"
+      ? root.querySelector('a[data-dftab="' + cssq(DIFF_STATE.tab || "files") + '"]')
+      : (key && root.querySelector('a[data-o="' + cssq(key) + '"]'));
     if (cur) {
       cur.classList.add("cur");
       if (cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" });
@@ -4071,6 +4090,7 @@
     if (r.t === "docs") return "docs";
     if (r.t === "stats") return "stats";
     if (r.t === "reviews") return "reviews";
+    if (r.t === "diff") return "diff";
     return "top";
   }
 
@@ -6035,7 +6055,288 @@
     c.filesReviewed = Object.keys(seenFile).length;
     return c;
   }
-  var MORE_MODE_LABELS = { index: "Index", docs: "Docs", stats: "Stats", reviews: "Reviews" };
+  var MORE_MODE_LABELS = { index: "Index", docs: "Docs", stats: "Stats", reviews: "Reviews", diff: "Diff" };
+  var DIFF_STATE = { tab: "files", openPatches: Object.create(null) };
+  var DIFF_FILE_STATUS = Object.create(null);
+  var DIFF_FILE_COUNT = 0;
+  function isMetaTarget(t) {
+    return !t || t === "stats" || t === "docs" || t === "reviews" || t === "diff";
+  }
+  function diffInit() {
+    DIFF_FILE_STATUS = Object.create(null);
+    DIFF_FILE_COUNT = 0;
+    if (!D.diff || !D.diff.files) return;
+    (D.diff.files.added || []).forEach(function (f) { if (f && f.path && FILES[f.path]) DIFF_FILE_STATUS[f.path] = "added"; });
+    (D.diff.files.modified || []).forEach(function (f) { if (f && f.path && FILES[f.path]) DIFF_FILE_STATUS[f.path] = "modified"; });
+    (D.diff.files.renamed || []).forEach(function (f) { if (f && f.path && FILES[f.path]) DIFF_FILE_STATUS[f.path] = "renamed"; });
+    DIFF_FILE_COUNT = Object.keys(DIFF_FILE_STATUS).length;
+    if (REV.oFilter === "diff" && !DIFF_FILE_COUNT) REV.oFilter = "all";
+  }
+  function diffMarkHtml(path) {
+    var st = DIFF_FILE_STATUS[path];
+    if (!st) return "";
+    var ch = st === "added" ? "+" : (st === "renamed" ? "R" : "~");
+    return '<span class="df-omark ' + st + '" title="Changed in diff (' + st + ')">' + ch + "</span>";
+  }
+  function diffExtractReviewPath(r) {
+    if (!r) return "";
+    var t = String(r.target || "");
+    if (t.indexOf("file:") === 0) return t.slice(5).replace(/:\d+$/, "");
+    if (t.indexOf("region:") === 0) return t.slice(7).replace(/:\d+-\d+$/, "");
+    if (t.indexOf("symbol:") === 0 && t.indexOf("@") >= 0) return t.slice(t.lastIndexOf("@") + 1);
+    if (r.line_anchor && r.line_anchor.path) return String(r.line_anchor.path);
+    return "";
+  }
+  function diffAffectedReviews() {
+    if (!D.diff) return [];
+    var out = [], seen = Object.create(null);
+    var kn = D.diff.knowledge || {};
+    (kn.affected_reviews || []).forEach(function (r) {
+      if (!r || !r.id || seen[r.id]) return;
+      var live = REV.byId[r.id];
+      if (live && live.deleted) { seen[r.id] = true; return; }
+      seen[r.id] = true;
+      out.push(live ? Object.assign({}, r, { status: live.status || "", body: (live.body || "").slice(0, 240) }) : r);
+    });
+    var modSet = Object.create(null), remSet = Object.create(null), renSet = Object.create(null);
+    ((D.diff.files && D.diff.files.modified) || []).forEach(function (f) { modSet[f.path] = true; });
+    ((D.diff.files && D.diff.files.removed) || []).forEach(function (f) { remSet[f.path] = true; });
+    ((D.diff.files && D.diff.files.renamed) || []).forEach(function (f) { renSet[f.old_path] = true; renSet[f.path] = true; });
+    revAll(false).forEach(function (r) {
+      if (!r || !r.id || seen[r.id]) return;
+      var p = diffExtractReviewPath(r);
+      if (!p) return;
+      var reason = remSet[p] ? "file_removed" : (renSet[p] ? "file_renamed" : (modSet[p] ? "file_modified" : ""));
+      if (!reason) return;
+      seen[r.id] = true;
+      out.push({ id: r.id, target: r.target, path: p, reviewer: r.reviewer || "local", status: r.status || "", body: (r.body || "").slice(0, 240), reason: reason });
+    });
+    return out;
+  }
+  function diffSymHref(sym) {
+    if (!sym || !sym.path || !FILES[sym.path]) return "";
+    var f = FILES[sym.path];
+    var list = (SYMS_BY_FILE && SYMS_BY_FILE[f.i]) || [];
+    if (sym.line) {
+      for (var k = 0; k < list.length; k++) {
+        if (list[k].q === sym.qualified_name && Math.abs((list[k].l || 0) - sym.line) <= 2) return "#s/" + list[k].id;
+      }
+    }
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].q === sym.qualified_name) return "#s/" + list[i].id;
+    }
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].n === sym.name && (!sym.line || Math.abs((list[j].l || 0) - sym.line) <= 3)) return "#s/" + list[j].id;
+    }
+    return sym.line ? ("#code/" + sym.path + ":" + sym.line) : ("#f/" + sym.path);
+  }
+  function diffFileLinkHtml(path) {
+    if (path && FILES[path]) return '<a class="df-path" href="#f/' + esc(path) + '">' + esc(path) + "</a>";
+    return '<span class="df-path">' + esc(path || "") + "</span>";
+  }
+  function diffPatchHtml(patchText, truncated, skipped) {
+    if (skipped === "too_large") return '<div class="df-sig">Patch omitted: file exceeds size threshold.</div>';
+    if (skipped === "budget_exceeded") return '<div class="df-sig">Patch omitted: total diff patch budget reached.</div>';
+    if (!patchText) return '<div class="df-sig">No patch lines available.</div>';
+    var lines = String(patchText).split("\n").map(function (ln) {
+      var cls = "";
+      if (ln.indexOf("@@") === 0 || ln.indexOf("---") === 0 || ln.indexOf("+++") === 0) cls = " hdr";
+      else if (ln.charAt(0) === "+") cls = " add";
+      else if (ln.charAt(0) === "-") cls = " del";
+      return '<span class="df-ln' + cls + '">' + esc(ln) + "</span>";
+    }).join("");
+    return '<div class="df-patch">' + lines + (truncated ? '<span class="df-ln hdr">... [patch truncated]</span>' : "") + "</div>";
+  }
+  function renderDiff() {
+    if (!D.diff) {
+      $("view").innerHTML = '<div class="df-page"><div class="df-head"><h1>Commit Diff</h1></div>' +
+        '<p class="muted">No commit diff is embedded in this viewer build yet.</p>' +
+        '<p>Run <code>lantern diff HEAD~1 --build</code> or <code>lantern update .</code> to compute and embed a structural diff.</p></div>';
+      setPanel("#diff", "<h2>Commit Diff</h2><p>Compare two commits or databases to inspect added, modified, and removed files, symbols, dependencies, layer breaks, and affected review notes.</p>");
+      return;
+    }
+    var df = D.diff, cf = df.from || {}, ct = df.to || {}, s = df.summary || {};
+    var files = df.files || {}, syms = df.symbols || {}, deps = df.dependencies || {}, kn = df.knowledge || {};
+    var tab = DIFF_STATE.tab || "files";
+    var affRevs = diffAffectedReviews();
+    var h = '<div class="df-page"><div class="df-head"><h1>Commit Diff</h1>' +
+      '<span class="df-revs">' + esc(cf.label || cf.short || "from") + " &rarr; " + esc(ct.label || ct.short || "to") + "</span></div>";
+    (df.warnings || []).forEach(function (w) { h += '<div class="df-warn"><b>Note:</b> ' + esc(w) + "</div>"; });
+    var fTot = (s.files_added || 0) + (s.files_modified || 0) + (s.files_removed || 0) + (s.files_renamed || 0);
+    var sTot = (s.symbols_added || 0) + (s.symbols_modified || 0) + (s.symbols_removed || 0) + (s.symbols_moved || 0);
+    var dTot = (s.edges_added || 0) + (s.edges_removed || 0) + (s.layer_breaks_added || 0) + (s.layer_breaks_removed || 0);
+    var kTot = (s.stale_items || 0) + (s.orphaned_notes || 0) + affRevs.length +
+      (kn.affected_concepts || []).length + (kn.affected_layers || []).length;
+    h += '<div class="df-cards">' +
+      '<div class="df-card"><div class="df-clbl">Files changed</div><div class="df-cval">' + fTot + '</div><div class="df-csub">+' + (s.files_added || 0) + " / ~" + (s.files_modified || 0) + " / -" + (s.files_removed || 0) + (s.files_renamed ? " / R" + s.files_renamed : "") + "</div></div>" +
+      '<div class="df-card"><div class="df-clbl">Lines</div><div class="df-cval"><span style="color:#2e7d32">+' + fmtNum(s.lines_added) + '</span> <span style="color:#b42318">-' + fmtNum(s.lines_removed) + '</span></div><div class="df-csub">' + fmtNum(cf.file_count) + " &rarr; " + fmtNum(ct.file_count) + " files</div></div>" +
+      '<div class="df-card"><div class="df-clbl">Symbols changed</div><div class="df-cval">' + sTot + '</div><div class="df-csub">+' + (s.symbols_added || 0) + " / ~" + (s.symbols_modified || 0) + " / -" + (s.symbols_removed || 0) + (s.symbols_moved ? " / &rarr;" + s.symbols_moved : "") + "</div></div>" +
+      '<div class="df-card"><div class="df-clbl">Dependencies &amp; breaks</div><div class="df-cval">+' + (s.edges_added || 0) + " / -" + (s.edges_removed || 0) + '</div><div class="df-csub">Breaks: +' + (s.layer_breaks_added || 0) + " / -" + (s.layer_breaks_removed || 0) + "</div></div>" +
+      '<div class="df-card"><div class="df-clbl">Knowledge &amp; reviews</div><div class="df-cval">' + affRevs.length + ' reviews</div><div class="df-csub">' + (s.stale_items || 0) + " stale &middot; " + (s.orphaned_notes || 0) + " orphaned</div></div>" +
+      "</div>";
+    h += '<div class="df-tabs">' +
+      [["files", "Files (" + fTot + ")"], ["symbols", "Symbols (" + sTot + ")"], ["deps", "Dependencies & Layers (" + dTot + ")"], ["knowledge", "Knowledge & Reviews (" + kTot + ")"]].map(function (x) {
+        return '<button type="button" class="df-tab' + (tab === x[0] ? " on" : "") + '" data-dftab="' + x[0] + '">' + x[1] + "</button>";
+      }).join("") + "</div>";
+
+    if (tab === "files") {
+      if (!fTot) {
+        h += '<p class="muted">No indexed file changes between these commits.</p>';
+      } else {
+        if ((files.modified || []).length) {
+          h += '<div class="df-sec"><h2>Modified (' + files.modified.length + ')</h2><div class="df-list">' +
+            files.modified.map(function (f) {
+              var hasP = !!(f.patch || f.patch_skipped);
+              var isOpen = !!DIFF_STATE.openPatches[f.path];
+              return '<div class="df-row"><div class="df-rhead"><span class="df-tag modified">modified</span>' +
+                diffFileLinkHtml(f.path) +
+                '<span class="df-delta"><span class="plus">+' + (f.added_lines || 0) + '</span> <span class="minus">-' + (f.removed_lines || 0) + "</span></span>" +
+                (hasP ? '<button type="button" class="df-pbtn" data-dfpatch="' + esc(f.path) + '">' + (isOpen ? "Hide patch" : "Show patch") + "</button>" : "") +
+                "</div>" + (hasP && isOpen ? diffPatchHtml(f.patch, f.patch_truncated, f.patch_skipped) : "") + "</div>";
+            }).join("") + "</div></div>";
+        }
+        if ((files.added || []).length) {
+          h += '<div class="df-sec"><h2>Added (' + files.added.length + ')</h2><div class="df-list">' +
+            files.added.map(function (f) {
+              return '<div class="df-row"><div class="df-rhead"><span class="df-tag added">added</span>' +
+                diffFileLinkHtml(f.path) + '<span class="df-delta"><span class="plus">+' + (f.lines || 0) + " lines</span></span></div></div>";
+            }).join("") + "</div></div>";
+        }
+        if ((files.renamed || []).length) {
+          h += '<div class="df-sec"><h2>Renamed (' + files.renamed.length + ')</h2><div class="df-list">' +
+            files.renamed.map(function (f) {
+              var hasP = !!(f.patch || f.patch_skipped);
+              var isOpen = !!DIFF_STATE.openPatches[f.path];
+              return '<div class="df-row"><div class="df-rhead"><span class="df-tag renamed">renamed</span>' +
+                '<span class="df-path muted">' + esc(f.old_path) + "</span><span>&rarr;</span>" + diffFileLinkHtml(f.path) +
+                (f.modified ? '<span class="df-delta"><span class="plus">+' + (f.added_lines || 0) + '</span> <span class="minus">-' + (f.removed_lines || 0) + "</span></span>" : '<span class="df-delta">unchanged</span>') +
+                (hasP ? '<button type="button" class="df-pbtn" data-dfpatch="' + esc(f.path) + '">' + (isOpen ? "Hide patch" : "Show patch") + "</button>" : "") +
+                "</div>" + (hasP && isOpen ? diffPatchHtml(f.patch, f.patch_truncated, f.patch_skipped) : "") + "</div>";
+            }).join("") + "</div></div>";
+        }
+        if ((files.removed || []).length) {
+          h += '<div class="df-sec"><h2>Removed (' + files.removed.length + ')</h2><div class="df-list">' +
+            files.removed.map(function (f) {
+              return '<div class="df-row"><div class="df-rhead"><span class="df-tag removed">removed</span>' +
+                '<span class="df-path">' + esc(f.path) + '</span><span class="df-delta"><span class="minus">-' + (f.lines || 0) + " lines</span></span></div></div>";
+            }).join("") + "</div></div>";
+        }
+      }
+    } else if (tab === "symbols") {
+      if (!sTot) {
+        h += '<p class="muted">No indexed symbol changes between these commits.</p>';
+      } else {
+        var symRow = function (x, cls, lbl, linkable) {
+          var href = linkable ? diffSymHref(x) : "";
+          var nameHtml = href ? ('<a class="df-path" href="' + esc(href) + '">' + esc(x.qualified_name || x.name) + "</a>") : ('<span class="df-path">' + esc(x.qualified_name || x.name) + "</span>");
+          var extra = "";
+          if (cls === "modified") {
+            var why = [];
+            if (x.signature_changed) why.push("signature");
+            if (x.code_changed) why.push("code");
+            extra += '<span class="df-delta">[' + esc(why.join(", ") || "changed") + "]</span>";
+          }
+          var loc = cls === "moved" ? (esc(x.old_path) + " &rarr; " + esc(x.path) + ":" + (x.line || 0)) : (esc(x.path) + (x.line ? ":" + x.line : ""));
+          var sig = "";
+          if (cls === "modified" && x.signature_changed && (x.old_signature || x.signature)) {
+            sig = '<div class="df-sig">- ' + esc(x.old_signature || "") + "\n+ " + esc(x.signature || "") + "</div>";
+          }
+          return '<div class="df-row"><div class="df-rhead"><span class="df-tag ' + cls + '">' + lbl + "</span>" +
+            '<span class="muted small">' + esc(x.kind || "") + "</span>" + nameHtml + extra +
+            '<span class="muted small" style="margin-left:auto">' + loc + "</span></div>" + sig + "</div>";
+        };
+        if ((syms.modified || []).length) h += '<div class="df-sec"><h2>Modified (' + syms.modified.length + ')</h2><div class="df-list">' + syms.modified.map(function (x) { return symRow(x, "modified", "modified", true); }).join("") + "</div></div>";
+        if ((syms.added || []).length) h += '<div class="df-sec"><h2>Added (' + syms.added.length + ')</h2><div class="df-list">' + syms.added.map(function (x) { return symRow(x, "added", "added", true); }).join("") + "</div></div>";
+        if ((syms.moved || []).length) h += '<div class="df-sec"><h2>Moved (' + syms.moved.length + ')</h2><div class="df-list">' + syms.moved.map(function (x) { return symRow(x, "moved", "moved", true); }).join("") + "</div></div>";
+        if ((syms.removed || []).length) h += '<div class="df-sec"><h2>Removed (' + syms.removed.length + ')</h2><div class="df-list">' + syms.removed.map(function (x) { return symRow(x, "removed", "removed", false); }).join("") + "</div></div>";
+      }
+    } else if (tab === "deps") {
+      if (!dTot) {
+        h += '<p class="muted">No file dependency or layer break changes between these commits.</p>';
+      } else {
+        if ((deps.layer_breaks_added || []).length) {
+          h += '<div class="df-sec"><h2>Layer breaks added (' + deps.layer_breaks_added.length + ')</h2><div class="df-list">' +
+            deps.layer_breaks_added.map(function (b) {
+              return '<div class="df-row"><div class="df-rhead"><span class="df-tag removed">new break</span>' +
+                diffFileLinkHtml(b.from) + ' <span class="muted small">(' + esc(b.lfrom) + ")</span> &rarr; " +
+                diffFileLinkHtml(b.to) + ' <span class="muted small">(' + esc(b.lto) + ")</span></div></div>";
+            }).join("") + "</div></div>";
+        }
+        if ((deps.layer_breaks_removed || []).length) {
+          h += '<div class="df-sec"><h2>Layer breaks resolved (' + deps.layer_breaks_removed.length + ')</h2><div class="df-list">' +
+            deps.layer_breaks_removed.map(function (b) {
+              return '<div class="df-row"><div class="df-rhead"><span class="df-tag added">resolved</span>' +
+                diffFileLinkHtml(b.from) + ' <span class="muted small">(' + esc(b.lfrom) + ")</span> &rarr; " +
+                diffFileLinkHtml(b.to) + ' <span class="muted small">(' + esc(b.lto) + ")</span></div></div>";
+            }).join("") + "</div></div>";
+        }
+        if ((deps.edges_added || []).length) {
+          h += '<div class="df-sec"><h2>File edges added (' + deps.edges_added.length + ')</h2><div class="df-list">' +
+            deps.edges_added.map(function (e) {
+              return '<div class="df-row"><div class="df-rhead"><span class="df-tag added">+edge</span>' +
+                diffFileLinkHtml(e.from) + " &rarr; " + diffFileLinkHtml(e.to) +
+                '<span class="muted small" style="margin-left:auto">' + (e.includes || 0) + " inc, " + (e.calls || 0) + " calls, " + (e.other || 0) + " other</span></div></div>";
+            }).join("") + "</div></div>";
+        }
+        if ((deps.edges_removed || []).length) {
+          h += '<div class="df-sec"><h2>File edges removed (' + deps.edges_removed.length + ')</h2><div class="df-list">' +
+            deps.edges_removed.map(function (e) {
+              return '<div class="df-row"><div class="df-rhead"><span class="df-tag removed">-edge</span>' +
+                diffFileLinkHtml(e.from) + " &rarr; " + diffFileLinkHtml(e.to) + "</div></div>";
+            }).join("") + "</div></div>";
+        }
+      }
+    } else if (tab === "knowledge") {
+      if ((kn.affected_concepts || []).length) {
+        h += '<div class="df-sec"><h2>Affected concepts (' + kn.affected_concepts.length + ')</h2><div class="df-list">' +
+          kn.affected_concepts.map(function (c) {
+            var ch = D.concepts[c.id] ? ('<a class="df-path" href="#c/' + esc(c.id) + '">' + esc(c.title || c.id) + "</a>") : ('<span class="df-path">' + esc(c.title || c.id) + "</span>");
+            return '<div class="df-row"><div class="df-rhead">' + ch + '<span class="muted small" style="margin-left:auto">' + (c.changed_files || []).length + " changed files</span></div></div>";
+          }).join("") + "</div></div>";
+      }
+      if ((kn.affected_layers || []).length) {
+        h += '<div class="df-sec"><h2>Affected layers (' + kn.affected_layers.length + ')</h2><div class="df-list">' +
+          kn.affected_layers.map(function (l) {
+            var lh = D.layers[l.id] ? ('<a class="df-path" href="#l/' + esc(l.id) + '">' + esc(l.title || l.id) + "</a>") : ('<span class="df-path">' + esc(l.title || l.id) + "</span>");
+            return '<div class="df-row"><div class="df-rhead">' + lh + '<span class="muted small" style="margin-left:auto">' + (l.changed_files || []).length + " changed files</span></div></div>";
+          }).join("") + "</div></div>";
+      }
+      if (affRevs.length) {
+        h += '<div class="df-sec"><h2>Affected review notes (' + affRevs.length + ')</h2><div class="df-list">' +
+          affRevs.map(function (r) {
+            var targetOk = r.reason !== "file_removed" && FILES[r.path];
+            var rh = targetOk ? ('<a class="df-path" href="' + esc(revTargetHref(r.target, r)) + '">' + esc(r.target) + "</a>") : ('<span class="df-path">' + esc(r.target) + "</span>");
+            return '<div class="df-row"><div class="df-rhead"><span class="df-tag ' + (r.reason === "file_removed" ? "removed" : "modified") + '">' + esc(String(r.reason || "").replace("_", " ")) + "</span>" +
+              (r.status ? '<span class="rv-pill on st-' + esc(r.status) + '">' + esc(r.status.replace("_", " ")) + "</span>" : "") + rh + "</div>" +
+              (r.body ? '<div class="df-sig">' + esc(r.body) + "</div>" : "") + "</div>";
+          }).join("") + "</div></div>";
+      }
+      var stFiles = kn.stale_files || [], stSyms = kn.stale_symbols || [], stRegs = kn.stale_regions || [];
+      if (stFiles.length || stSyms.length || stRegs.length) {
+        h += '<div class="df-sec"><h2>Stale knowledge notes (' + (stFiles.length + stSyms.length + stRegs.length) + ')</h2><div class="df-list">' +
+          stFiles.map(function (p) { return '<div class="df-row"><div class="df-rhead"><span class="df-tag modified">file note</span>' + diffFileLinkHtml(p) + "</div></div>"; }).join("") +
+          stSyms.map(function (x) { return '<div class="df-row"><div class="df-rhead"><span class="df-tag modified">symbol note</span><span class="df-path">' + esc(x.qualified_name || x.key) + '</span><span class="muted small" style="margin-left:auto">' + esc(x.path || "") + "</span></div></div>"; }).join("") +
+          stRegs.map(function (x) { return '<div class="df-row"><div class="df-rhead"><span class="df-tag modified">region</span>' + diffFileLinkHtml(x.path) + '<span class="muted small">L' + (x.start_line || 0) + "-" + (x.end_line || 0) + (x.title ? ": " + esc(x.title) : "") + "</span></div></div>"; }).join("") +
+          "</div></div>";
+      }
+      var orphF = kn.orphaned_file_notes || [], orphS = kn.orphaned_symbol_notes || [];
+      if (orphF.length || orphS.length) {
+        h += '<div class="df-sec"><h2>Orphaned notes (' + (orphF.length + orphS.length) + ')</h2><div class="df-list">' +
+          orphF.map(function (p) { return '<div class="df-row"><div class="df-rhead"><span class="df-tag removed">orphaned file</span><span class="df-path">' + esc(p) + "</span></div></div>"; }).join("") +
+          orphS.map(function (x) { return '<div class="df-row"><div class="df-rhead"><span class="df-tag removed">orphaned symbol</span><span class="df-path">' + esc(x.qualified_name || x.key) + '</span><span class="muted small" style="margin-left:auto">' + esc(x.path || "") + "</span></div></div>"; }).join("") +
+          "</div></div>";
+      }
+      if (!((kn.affected_concepts || []).length || (kn.affected_layers || []).length || affRevs.length || stFiles.length || stSyms.length || stRegs.length || orphF.length || orphS.length)) {
+        h += '<p class="muted">No stale knowledge notes or affected reviews detected for this diff.</p>';
+      }
+    }
+
+    $("view").innerHTML = h + "</div>";
+    setPanel("#diff", "<h2>Commit Diff</h2>" +
+      "<p><b>From:</b> <code>" + esc(cf.label || cf.short || "-") + "</code>" + (cf.indexed_at ? " (" + esc(String(cf.indexed_at).slice(0, 10)) + ")" : "") + "</p>" +
+      "<p><b>To:</b> <code>" + esc(ct.label || ct.short || "-") + "</code>" + (ct.indexed_at ? " (" + esc(String(ct.indexed_at).slice(0, 10)) + ")" : "") + "</p>" +
+      '<p class="small">Changed files also carry <code>+</code> / <code>~</code> markers in the left outline, and can be filtered with the <b>Diff</b> pill in Concepts, Architecture, and Files modes.</p>');
+  }
   function moreModesToggle(on) {
     var m = $("more-modes"), b = $("more-modes-btn");
     if (!m || !b) return;
@@ -6068,7 +6369,7 @@
   function revRenderSideChip(target) {
     var box = $("side-rev");
     if (!box) return;
-    if (!target || target === "stats" || target === "docs" || target === "reviews") {
+    if (isMetaTarget(target)) {
       box.innerHTML = "";
       return;
     }
@@ -6088,7 +6389,7 @@
       '<button type="button" role="menuitem" data-rvedit="' + esc(target) + '">' + (hasNote ? "Edit note..." : "+ Add note...") + "</button></div>";
   }
   function revBottomCardHtml(target) {
-    if (!target || target === "stats" || target === "docs" || target === "reviews") return "";
+    if (isMetaTarget(target)) return "";
     var r = revPrimary(target);
     var editing = REV.editingTarget === target;
     var stale = revIsStale(r);
@@ -6118,8 +6419,10 @@
   function revOutlineFilterHtml() {
     var c = revStatusCounts();
     var totalFiles = D.files.length;
+    var pills = [["all", "All"], ["unreviewed", "Unreviewed"], ["flagged", "Flagged"], ["notes", "Notes"]];
+    if (DIFF_FILE_COUNT > 0) pills.push(["diff", "Diff (" + DIFF_FILE_COUNT + ")"]);
     return '<div class="rv-ofilt">' +
-      [["all", "All"], ["unreviewed", "Unreviewed"], ["flagged", "Flagged"], ["notes", "Notes"]].map(function (x) {
+      pills.map(function (x) {
         return '<button type="button" data-rvofilt="' + x[0] + '"' + (REV.oFilter === x[0] ? ' class="on"' : "") + ">" + x[1] + "</button>";
       }).join("") +
       '<div class="rv-oprogress">' + c.filesReviewed + " / " + totalFiles + " files reviewed" +
@@ -6129,16 +6432,29 @@
     var root = $("outline");
     if (!root || !root.querySelectorAll) return;
     var f = REV.oFilter || "all";
+    if (f === "diff" && !DIFF_FILE_COUNT) f = "all";
     Array.prototype.forEach.call(root.querySelectorAll("li.file[data-rvt]"), function (li) {
       var t = li.getAttribute("data-rvt"), r = revPrimary(t), show = true;
       if (f === "unreviewed") show = !(r && r.status === "reviewed");
       else if (f === "flagged") show = !!(r && (r.status === "question" || r.status === "suspect" || r.status === "follow_up"));
       else if (f === "notes") show = !!(r && r.body && r.body.trim());
+      else if (f === "diff") show = !!(t && t.indexOf("file:") === 0 && DIFF_FILE_STATUS[t.slice(5)]);
       li.classList.toggle("rv-hidden", !show);
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("details"), function (det) {
+      var wrap = det.parentNode;
+      if (!wrap || !wrap.classList) return;
+      if (f === "diff") {
+        var hasVis = !!det.querySelector("li.file[data-rvt]:not(.rv-hidden)");
+        wrap.classList.toggle("df-hidden", !hasVis);
+        if (hasVis) det.open = true;
+      } else {
+        wrap.classList.remove("df-hidden");
+      }
     });
   }
   function revPanelHtml(href, target) {
-    if (!target || target === "stats" || target === "docs" || target === "reviews") return "";
+    if (isMetaTarget(target)) return "";
     var r = revPrimary(target);
     var curSt = r ? (r.status || "") : "";
     var editing = REV.editingTarget === target;
@@ -6471,6 +6787,13 @@
     } else if (payload && payload.kind === "doc" && DOCS_BY_PATH[payload.path]) {
       DOCS_BY_PATH[payload.path].text = payload.text || "";
       delete DOCS_BY_PATH[payload.path]._c;
+    } else if (payload && payload.kind === "diff" && payload.patches && D.diff && D.diff.files) {
+      ["modified", "renamed"].forEach(function (bk) {
+        (D.diff.files[bk] || []).forEach(function (item) {
+          if (item && payload.patches[item.path] != null) item.patch = payload.patches[item.path];
+        });
+      });
+      delete D.diff._c;
     } else if (payload && payload.kind === "math" && payload.math) {
       Object.keys(payload.math).forEach(function (lbl) {
         if (D.math[lbl]) {
@@ -6556,6 +6879,8 @@
     } else if (r.t === "doc") {
       var docObj = DOCS_BY_PATH[r.path];
       if (docObj && docObj._c) out.push(docObj._c);
+    } else if (r.t === "diff") {
+      if (D.diff && D.diff._c) out.push(D.diff._c);
     } else if (r.t === "symbol") {
       var s = D.symbols[r.id], sf = s && D.files[s.f];
       if (sf && sf._c) out.push(sf._c);
@@ -6637,6 +6962,7 @@
     else if (r.t === "docs") renderDocs();
     else if (r.t === "doc") renderDoc(r.path);
     else if (r.t === "reviews") renderReviews();
+    else if (r.t === "diff") renderDiff();
     else if (r.t === "file" || r.t === "code" || r.t === "raw") {
       renderCode(FILES[r.path], r.t === "code" ? r.line : 0, null, r.t === "raw");
       setPanel("#f/" + r.path, filePanel(FILES[r.path]));
@@ -6827,6 +7153,15 @@
     if (D.docs.length && $("more-modes") && $("more-modes").querySelectorAll) {
       Array.prototype.forEach.call($("more-modes").querySelectorAll('[data-mode="docs"]'), function (a) { a.hidden = false; });
     }
+    diffInit();
+    if (D.diff && $("more-modes") && $("more-modes").querySelectorAll) {
+      Array.prototype.forEach.call($("more-modes").querySelectorAll('[data-mode="diff"]'), function (a) {
+        a.hidden = false;
+        var ds = D.diff.summary || {};
+        var nCh = (ds.files_added || 0) + (ds.files_modified || 0) + (ds.files_removed || 0) + (ds.files_renamed || 0);
+        if (nCh) a.innerHTML = '<span>Diff</span><span class="rv-badge">' + nCh + "</span>";
+      });
+    }
     revInit();
     revUpdateNavBadge();
     applyLayout();
@@ -6995,6 +7330,23 @@
       if (rvqf) { e.preventDefault(); REV.qFilter = rvqf.getAttribute("data-rvqfilt") || "all"; buildOutline(); render(); return; }
       var rvqs = t.closest("[data-rvqsort]");
       if (rvqs) { e.preventDefault(); REV.qSort = rvqs.getAttribute("data-rvqsort") || "recent"; render(); return; }
+      var dft = t.closest("[data-dftab]");
+      if (dft) {
+        e.preventDefault();
+        DIFF_STATE.tab = dft.getAttribute("data-dftab") || "files";
+        if (parse(location.hash).t !== "diff") { go("#diff"); return; }
+        buildOutline();
+        render();
+        return;
+      }
+      var dfp = t.closest("[data-dfpatch]");
+      if (dfp) {
+        e.preventDefault();
+        var dp = dfp.getAttribute("data-dfpatch");
+        DIFF_STATE.openPatches[dp] = !DIFF_STATE.openPatches[dp];
+        renderDiff();
+        return;
+      }
       if (!t.closest("#xmenu")) xpToggle(false);
       if (t.closest("#vopt-btn")) { e.preventDefault(); voptToggle(); return; }
       if (!t.closest("#vopt")) voptToggle(false);
@@ -7128,11 +7480,13 @@
       if (a.hasAttribute("data-aopen")) { e.preventDefault(); var ao = a.getAttribute("data-aopen"); ARCH.open[ao] = !ARCH.open[ao]; renderLayers(); return; }
       if (a.hasAttribute("data-ixkind")) { e.preventDefault(); ixSetKind(a.getAttribute("data-ixkind")); return; }
       if (a.hasAttribute("data-mode")) {
-        // on a file, code or symbol page, switch the view it belongs to and stay on it
+        // on a file, code or symbol page, switch between the 3 file-hierarchy views (flow, build, files) and stay on it;
+        // standalone pages (index, docs, stats, reviews, diff) navigate normally via href
         var cur = parse(location.hash);
-        if (cur.t === "file" || cur.t === "code" || cur.t === "symbol") {
+        var nextMode = a.getAttribute("data-mode");
+        if ((cur.t === "file" || cur.t === "code" || cur.t === "symbol") && (nextMode === "flow" || nextMode === "build" || nextMode === "files")) {
           e.preventDefault();
-          MODE = a.getAttribute("data-mode");
+          MODE = nextMode;
           render();
         }
         return;
@@ -7186,7 +7540,7 @@
       else if (k === "a" || k === "A") { e.preventDefault(); setNotes(!SET.notes); }
       else if (k === "r") {
         var curT = tid(location.hash || "#");
-        if (curT && curT !== "stats" && curT !== "docs" && curT !== "reviews") {
+        if (!isMetaTarget(curT)) {
           e.preventDefault();
           var pr = revPrimary(curT);
           revUpsert(curT, { status: (pr && pr.status === "reviewed") ? null : "reviewed" });
@@ -7194,7 +7548,7 @@
         }
       } else if (k === "q") {
         var curQ = tid(location.hash || "#");
-        if (curQ && curQ !== "stats" && curQ !== "docs" && curQ !== "reviews") {
+        if (!isMetaTarget(curQ)) {
           e.preventDefault();
           revUpsert(curQ, { status: "question" });
           REV.editingTarget = curQ;
@@ -7262,11 +7616,14 @@
       },
       loadFileChunk: function (path, cb) {
         var f = FILES[path] || null;
-        if (!f || f.text != null || !f._c || !D._chunked) {
+        var need = [];
+        if (f && f.text == null && f._c && D._chunked) need.push(f._c);
+        if (D._chunked && D.diff && D.diff._c && DIFF_FILE_STATUS[path]) need.push(D.diff._c);
+        if (!need.length) {
           if (typeof cb === "function") cb(f);
           return;
         }
-        loadChunks([f._c], function () {
+        loadChunks(need, function () {
           if (typeof cb === "function") cb(FILES[path] || null);
         });
       },
@@ -7288,6 +7645,7 @@
       esc: function (s) { return esc(s); },
       tid: function (h) { return tid(h); },
       getReviews: function (target) { return target ? revForTarget(target) : revAll(false); },
+      getDiff: function () { return D.diff || null; },
       toggleReviewed: function (target, lineAnchor) {
         var pr = revPrimary(target);
         var patch = { status: (pr && pr.status === "reviewed") ? null : "reviewed" };

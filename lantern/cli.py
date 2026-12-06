@@ -29,6 +29,7 @@ Everyday commands:
   help [topic]      Read manuals: llm, config, levels, plumbing, all (or any command)
 
 Feature commands:
+  diff [A] [B]      Compare two commits or DBs (files, symbols, edges, layer breaks)
   reviews           Export or import reader review notes and flags
   extract           Extract embedded or sidecar archives from a built page
 
@@ -115,6 +116,8 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     g_com.add_argument("--only", help="scope selector for Levels 2-4 (e.g. core, top:10%%, stale, src/**)")
     g_com.add_argument("--plain", action="store_true", help="run a plain-English LLM rewrite pass over generated prose")
     g_com.add_argument("--update", action="store_true", help="incremental rebuild: re-anchor and refresh only stale items")
+    g_com.add_argument("--diff", dest="diff_from", metavar="REV",
+                       help="embed a structural commit diff from git revision REV into the built viewer (#diff)")
     g_llm = p.add_argument_group("LLM options (run 'lantern help llm' for all providers)")
     _add_common_llm_args(g_llm, include_fast=True, default_backend=None)
     g_llm.add_argument("--workers", type=int, default=None, help="parallel workers for batch LLM queries (default 4)")
@@ -184,6 +187,8 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     p.add_argument("-y", "--yes", action="store_true", help="skip interactive prompt")
     p.add_argument("--only", help="scope selector (default: stale items)")
     p.add_argument("--plain", action="store_true", help="run plain-English rewrite pass")
+    p.add_argument("--diff", dest="diff_from", metavar="REV",
+                   help="compare against git revision REV instead of the previous build")
     _add_common_llm_args(p.add_argument_group("LLM options"), include_fast=True, default_backend=None)
     p.add_argument("--workers", type=int, default=None, help="parallel LLM workers (default 4)")
     p.add_argument("--work", help="custom workspace directory (default: <repo>/.lantern)")
@@ -214,6 +219,25 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     p.add_argument("--man", action="store_true", help="emit roff man(1) page to stdout")
 
     # ------------------------------------------------------------------ Tier 2: Feature domains
+    p = add_cmd("diff", "Compare two commits or databases (files, symbols, edges, layer breaks, reviews).")
+    p.add_argument("rev_a", nargs="?", default=None, help="base git revision, A..B range, or commit hash")
+    p.add_argument("rev_b", nargs="?", default=None, help="target git revision (default: current index or HEAD)")
+    p.add_argument("--repo", default=".", help="repository path (default: .)")
+    p.add_argument("--work", help="custom workspace directory (default: <repo>/.lantern)")
+    p.add_argument("--db", help="index SQLite DB holding commits to compare")
+    p.add_argument("--from-db", dest="from_db", help="explicit base SQLite database")
+    p.add_argument("--to-db", dest="to_db", help="explicit target SQLite database")
+    p.add_argument("--kdb", help="knowledge database for layer breaks, staleness, and reviews")
+    p.add_argument("--config", help="explicit lantern.toml path")
+    p.add_argument("--compdb", help="compile_commands.json path (for C/C++ repos)")
+    p.add_argument("--jobs", type=int, help="parallel indexing workers")
+    p.add_argument("--json", action="store_true", help="print full diff payload as JSON")
+    p.add_argument("--stat", action="store_true", help="print compact counts only (skip patch generation)")
+    p.add_argument("--build", action="store_true", help="embed diff into lantern.sqlite and rebuild the viewer")
+    p.add_argument("--force", action="store_true", help="with --build, embed even if target commit differs from lantern.sqlite")
+    p.add_argument("--open", dest="open_browser", action="store_true", help="with --build, open the viewer directly at #diff")
+    p.add_argument("--dot", help="Graphviz dot binary (used with --build)")
+
     p = add_cmd("reviews", "Export or import reader review notes and flags on a knowledge database.")
     p.add_argument("action", choices=["export", "import"], help="export to JSON or import/merge from JSON or another DB")
     p.add_argument("--db", help="knowledge database (default: .lantern/lantern.sqlite in current repo)")
@@ -539,6 +563,7 @@ def main(argv=None):
             config_path=a.config,
             jobs=a.jobs,
             dot=a.dot,
+            diff_from=a.diff_from,
         )
         return rc
 
@@ -547,7 +572,7 @@ def main(argv=None):
             # Legacy HTML-only mode (100% backward compatible)
             if a.path is not None:
                 sys.exit("lantern build: cannot pass both a repository path and --db")
-            if any(x for x in (a.level is not None, a.llm, a.backend, a.update, a.plain, a.estimate)):
+            if any(x for x in (a.level is not None, a.llm, a.backend, a.update, a.plain, a.estimate, a.diff_from)):
                 sys.exit("lantern build: --db runs the HTML-only render step (omit --db to run the full pipeline)")
             from lantern.build import build, build_dir
             from lantern.export import ExportError
@@ -616,6 +641,7 @@ def main(argv=None):
             jobs=a.jobs,
             dot=a.dot,
             reviews_path=a.reviews,
+            diff_from=a.diff_from,
         )
         return rc
 
@@ -676,6 +702,74 @@ def main(argv=None):
         )
 
     # ------------------------------------------------------------------ Tier 2 handlers
+    if a.cmd == "diff":
+        import webbrowser
+        from pathlib import Path
+
+        from lantern.diff import (
+            DiffError,
+            format_diff_text,
+            kdb_commit_hash,
+            resolve_and_compute_diff,
+            write_diff_to_kdb,
+        )
+        from lantern.workspace import resolve_workspace
+
+        if a.open_browser and not a.build:
+            sys.exit("lantern diff: --open requires --build")
+        log_fn = (lambda m: print(m, file=sys.stderr, flush=True)) if a.json else (lambda m: print(m, flush=True))
+        try:
+            diff_data = resolve_and_compute_diff(
+                repo=a.repo,
+                rev_a=a.rev_a,
+                rev_b=a.rev_b,
+                db_path=a.db,
+                from_db=a.from_db,
+                to_db=a.to_db,
+                kdb_path=a.kdb,
+                work=a.work,
+                config_path=a.config,
+                compdb=a.compdb,
+                jobs=a.jobs,
+                include_patches=(not a.stat) or a.build,
+                log=log_fn,
+            )
+        except DiffError as e:
+            sys.exit(f"lantern diff: {e}")
+
+        if a.build:
+            from lantern.build import build as build_html
+            from lantern.build import build_dir
+
+            ws = resolve_workspace(a.repo, work=a.work)
+            eff_kdb = a.kdb or ws.kdb_path
+            if not os.path.isfile(eff_kdb):
+                sys.exit(f"lantern diff --build: knowledge database not found at {eff_kdb} (run 'lantern build' first)")
+            kdb_sha = kdb_commit_hash(eff_kdb)
+            to_sha = (diff_data.get("to") or {}).get("hash") or ""
+            if kdb_sha and to_sha and kdb_sha != to_sha and not a.force:
+                sys.exit(
+                    f"lantern diff --build: target commit {to_sha[:12]} differs from {eff_kdb} ({kdb_sha[:12]}); "
+                    f"run 'lantern update' first or pass --force to embed anyway"
+                )
+            write_diff_to_kdb(eff_kdb, diff_data)
+            if os.path.isfile(ws.single_file_html) and not os.path.isdir(ws.site_dir):
+                build_html(eff_kdb, ws.single_file_html, cache_dir=ws.math_cache_dir, dot=a.dot, log=log_fn, repo=ws.repo)
+                viewer_path = ws.single_file_html
+            else:
+                build_dir(eff_kdb, ws.site_dir, cache_dir=ws.math_cache_dir, dot=a.dot, log=log_fn, repo=ws.repo)
+                viewer_path = os.path.join(ws.site_dir, "index.html")
+            if a.open_browser:
+                url = Path(viewer_path).resolve().as_uri() + "#diff"
+                log_fn(f"Opening {url}")
+                webbrowser.open(url)
+
+        if a.json:
+            print(json.dumps(diff_data, indent=2, ensure_ascii=False))
+        else:
+            print(format_diff_text(diff_data, stat_only=a.stat))
+        return 0
+
     if a.cmd == "reviews":
         import sqlite3
 

@@ -398,8 +398,8 @@ def strip_root(s, pattern):
     return rx.sub(lambda m: "" if m.group(1) == "/" else ".", s)
 
 
-# columns that hold code as indexed, like the file texts (statements and their parts)
-CODE_COLUMNS = {("statements", "parts")}
+# columns that hold code as indexed, like the file texts (statements and their parts, and diff patches)
+CODE_COLUMNS = {("statements", "parts"), ("commit_diffs", "payload")}
 
 
 def _is_abs(s):

@@ -57,8 +57,9 @@ def collect_files(repo, cfg):
 
 
 def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log=print, overrides=None,
-              max_warnings=20):
-    """Index repo into db_path. max_warnings: how many backend warnings to log (None: all)."""
+              max_warnings=20, commit_hash=None, commit_branch=None, project_root=None):
+    """Index repo into db_path. max_warnings: how many backend warnings to log (None: all).
+    commit_hash / commit_branch / project_root allow indexing an extracted git archive without a .git dir."""
     repo = os.path.realpath(repo)
     cfg = load_config(repo, config_path, compdb)
     for k, v in (overrides or {}).items():
@@ -98,20 +99,26 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
     if len(data.warnings) > len(shown):
         log(f"... {len(data.warnings) - len(shown)} more warnings")
 
-    head = (git(repo, "rev-parse", "HEAD") or "").strip()
-    branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None
-    blobs = {}
-    if head:
-        for line in (git(repo, "ls-tree", "-r", "-z", "HEAD") or "").split("\0"):
-            if "\t" in line:
-                meta, path = line.split("\t", 1)
-                blobs[path] = meta.split()[2]
+    if commit_hash is not None:
+        head = commit_hash.strip()
+        branch = commit_branch
+        blobs = None
+    else:
+        head = (git(repo, "rev-parse", "HEAD") or "").strip()
+        branch = commit_branch if commit_branch is not None else ((git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None)
+        blobs = {}
+        if head:
+            for line in (git(repo, "ls-tree", "-r", "-z", "HEAD") or "").split("\0"):
+                if "\t" in line:
+                    meta, path = line.split("\t", 1)
+                    blobs[path] = meta.split()[2]
 
+    stored_root = repo if project_root is None else project_root
     db = connect(db_path)
     with db:
         db.execute("INSERT INTO projects (name, root, config) VALUES (?,?,?) "
                    "ON CONFLICT(name) DO UPDATE SET root=excluded.root, config=excluded.config",
-                   (cfg.name, repo, cfg.to_json()))
+                   (cfg.name, stored_root, cfg.to_json()))
         project_id = db.execute("SELECT id FROM projects WHERE name=?", (cfg.name,)).fetchone()[0]
         db.execute("DELETE FROM commits WHERE project_id=? AND hash=?", (project_id, head))
         now = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
@@ -159,7 +166,7 @@ def load(db, commit_id, repo, cfg, plugin, files, blobs, data):
             module_ids[mod] = db.execute("INSERT INTO modules (commit_id, name) VALUES (?,?)",
                                          (commit_id, mod)).lastrowid
         blob = git_blob_id(raw)
-        modified = 0 if blobs.get(path) == blob else 1
+        modified = 0 if blobs is None else (0 if blobs.get(path) == blob else 1)
         file_ids[path] = db.execute(
             "INSERT INTO files (commit_id, module_id, path, language, sha256, git_blob, modified, "
             "line_count, text) VALUES (?,?,?,?,?,?,?,?,?)",

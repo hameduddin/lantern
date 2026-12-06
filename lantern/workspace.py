@@ -223,6 +223,7 @@ def run_pipeline(
     jobs: int | None = None,
     dot: str | None = None,
     reviews_path: str | None = None,
+    diff_from: str | None = None,
     log=None,
 ) -> tuple[int, Workspace]:
     """Shared end-to-end pipeline for `lantern build`, `lantern update`, and `lantern run`."""
@@ -402,11 +403,61 @@ def run_pipeline(
         except (LLMError, ValueError) as e:
             raise SystemExit(f"lantern: {e}") from e
 
-    # Step 5: build-db (automatically preserve existing review_notes across rebuilds!)
+    # Step 5: build-db (automatically preserve existing review_notes across rebuilds,
+    #         and compute commit diff against prior kdb on update or against --diff <rev>)
+    diff_from_db = None
+    diff_from_commit = None
+    diff_from_label = None
+    diff_to_label = None
+    diff_skip_empty = False
+    if diff_from:
+        from lantern.diff import (
+            DiffError,
+            _has_commit_in_db,
+            index_git_revision_cached,
+            resolve_git_rev,
+        )
+
+        try:
+            sha_a = resolve_git_rev(ws.repo, diff_from)
+            diff_from_label = f"{diff_from} ({sha_a[:12]})" if not sha_a.startswith(diff_from) else sha_a[:12]
+            if _has_commit_in_db(ws.index_db, sha_a):
+                diff_from_db = ws.index_db
+                diff_from_commit = sha_a
+            else:
+                diff_from_db, diff_from_commit = index_git_revision_cached(
+                    ws.repo,
+                    diff_from,
+                    os.path.join(ws.work, "diff-cache"),
+                    config_path=config_path,
+                    compdb=compdb,
+                    jobs=jobs,
+                    log=log,
+                )
+        except DiffError as e:
+            raise SystemExit(f"lantern: --diff {diff_from}: {e}") from e
+    elif update and os.path.isfile(ws.kdb_path):
+        diff_from_db = ws.kdb_path
+        diff_from_label = "previous build"
+        diff_skip_empty = True
+
     eff_reviews = reviews_path or (ws.kdb_path if os.path.isfile(ws.kdb_path) else None)
     log("==> [5/6] build-db" + (" (preserving review notes)" if eff_reviews else ""))
-    build_db(ws.index_db, ws.knowledge_dir, ws.kdb_path, math_dir=math_dir, log=log, config=config_path,
-             reviews_path=eff_reviews)
+    build_db(
+        ws.index_db,
+        ws.knowledge_dir,
+        ws.kdb_path,
+        math_dir=math_dir,
+        log=log,
+        config=config_path,
+        reviews_path=eff_reviews,
+        diff_from_db=diff_from_db,
+        diff_from_commit=diff_from_commit,
+        diff_from_label=diff_from_label,
+        diff_to_label=diff_to_label,
+        diff_repo=ws.repo,
+        diff_skip_empty=diff_skip_empty,
+    )
 
     # Step 6: build viewer
     log("==> [6/6] build")
