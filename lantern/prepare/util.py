@@ -219,8 +219,14 @@ def symbol_comment(ix, sid):
             continue
         if "_lines" not in f:
             f["_lines"] = (f.get("text") or "").split("\n")
+        if "_blocks" not in f:
+            f["_blocks"] = (
+                {b: (a, b, t) for a, b, t in comments.blocks(f["_lines"], f["path"])}
+                if comments.spec(f["path"])
+                else {}
+            )
         first = line if is_own else comments.declaration_start(f["_lines"], line, f["path"])
-        ev = comments.evidence(f["_lines"], first, f["path"])
+        ev = comments.evidence(f["_lines"], first, f["path"], comment_blocks=f["_blocks"])
         if ev["kind"] != "none":
             found.append(dict(ev, file=f["path"]))
             if ev["kind"] == "doc-form":

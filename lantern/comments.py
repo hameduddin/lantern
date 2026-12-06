@@ -435,25 +435,36 @@ def declaration_start(lines, line, path, most=4):
     return first
 
 
-def evidence(lines, line, path):
+def evidence(lines, line, path, comment_blocks=None):
     """The comment a declaration at line (1-based) carries, as evidence the reader can check:
     {"kind": "doc-form" | "plain" | "none", "lines": [first, last] or None, "text": its first line or None}.
-    The block just above counts (a licence notice or a directive does not), or a comment on the line itself."""
+    The block just above counts (a licence notice or a directive does not), or a comment on the line itself.
+    When comment_blocks is given, reuse it (either blocks(lines, path) or {end_line: (first, last, text)})."""
     sp = spec(path)
     if not sp or not 1 <= line <= len(lines):
         return {"kind": "none", "lines": None, "text": None}
     marks = sp.get("doc_line", []) + [a for a, _ in sp.get("doc_block", [])] + sp.get("docstring", [])
-    for a, b, t in blocks(lines, path):
-        if b == line - 1 and t and is_licence(t):
-            paras = [p for p in paragraphs(lines, a, b, path) if not is_licence(p[2])]
-            if not paras or paras[-1][1] != b:
+    if isinstance(comment_blocks, dict):
+        blk = comment_blocks.get(line - 1)
+    else:
+        blk = None
+        for a, b, t in blocks(lines, path) if comment_blocks is None else comment_blocks:
+            if b == line - 1:
+                blk = (a, b, t)
                 break
-            a, t = paras[-1][0], paras[-1][2]
-        if b == line - 1 and t:
+            if a >= line:
+                break
+    if blk is not None:
+        a, b, t = blk
+        if t and is_licence(t):
+            paras = [p for p in paragraphs(lines, a, b, path) if not is_licence(p[2])]
+            if paras and paras[-1][1] == b:
+                a, t = paras[-1][0], paras[-1][2]
+            else:
+                t = ""
+        if t:
             doc = any(lines[k - 1].strip().startswith(m) for k in range(a, b + 1) for m in marks)
             return {"kind": "doc-form" if doc else "plain", "lines": [a, b], "text": t.split(". ")[0][:160]}
-        if a >= line:
-            break
     own = comment_text(lines[line - 1], path)
     if own and own.strip() and scan([lines[line - 1]], path)[0] == "code":
         doc = any(m + "<" in lines[line - 1] for m in marks)
