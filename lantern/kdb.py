@@ -323,6 +323,7 @@ def build_db(index_path, knowledge_dir, out_path, math_dir=None, pdf=None, commi
     data = B.page_data(tmp, dot=False, render_math=False, log=lambda m: None)
     _links(db, data, content, root, cfg, index_path)
     _compute_statistics(db, cid, data)
+    _write_tours(db, knowledge_dir, data)
     _search(db, cid)
     db.commit()
 
@@ -767,6 +768,130 @@ def read_reviews(db):
     return REV.read_reviews(db)
 
 
+def _write_tours(db, knowledge_dir, data):
+    """Populate `tours` from optional `<knowledge_dir>/tours.json` plus deterministic auto tours."""
+    rows = []
+    seen_ids = set()
+
+    tours_file = os.path.join(knowledge_dir, "tours.json")
+    if os.path.isfile(tours_file):
+        try:
+            with open(tours_file, encoding="utf-8") as f:
+                raw = json.load(f)
+            raw_list = raw.get("tours") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            for idx, t in enumerate(raw_list or []):
+                if not isinstance(t, dict) or not t.get("title") or not isinstance(t.get("steps"), list):
+                    continue
+                tid = str(t.get("id") or f"tour-{idx + 1}")
+                steps = [s for s in t["steps"] if isinstance(s, dict) and (s.get("target") or s.get("path"))]
+                if not steps or tid in seen_ids:
+                    continue
+                seen_ids.add(tid)
+                rows.append((tid, len(rows), str(t["title"]), str(t.get("summary") or ""), str(t.get("source") or "curated"), _j(steps)))
+        except (OSError, ValueError):
+            pass
+
+    # Auto tour 1: Architecture walkthrough across top concepts or layers
+    concepts = data.get("concepts") or {}
+    roots = data.get("roots") or []
+    files_by_path = {f["path"]: f for f in (data.get("files") or [])}
+    arch_steps = []
+    if len(roots) >= 2:
+        for cid in roots[:6]:
+            c = concepts.get(cid)
+            if not c:
+                continue
+            first_file = next((m for m in (c.get("members") or []) if m in files_by_path), None)
+            arch_steps.append({
+                "target": f"#c/{cid}",
+                "path": first_file or "",
+                "title": c.get("title") or cid,
+                "caption": (c.get("plain") or f"Concept group {c.get('title') or cid}.")[:280],
+            })
+    elif len(data.get("layer_order") or []) >= 2:
+        layers = data.get("layers") or {}
+        for lid in (data.get("layer_order") or [])[:6]:
+            ly = layers.get(lid)
+            if not ly or ly.get("side") or ly.get("external"):
+                continue
+            first_file = next((m for m in (ly.get("members") or []) if m in files_by_path), None)
+            arch_steps.append({
+                "target": f"#l/{lid}",
+                "path": first_file or "",
+                "title": ly.get("title") or lid,
+                "caption": (ly.get("plain") or f"Architectural layer {ly.get('title') or lid}.")[:280],
+            })
+    if len(arch_steps) >= 2 and "auto-architecture" not in seen_ids:
+        seen_ids.add("auto-architecture")
+        rows.append((
+            "auto-architecture",
+            len(rows),
+            "Architecture walkthrough",
+            "Top-down overview of the main modules and layers in this codebase.",
+            "auto",
+            _j(arch_steps),
+        ))
+
+    # Auto tour 2: Call-chain walkthrough from the strongest entry flow (or top root function)
+    syms = data.get("symbols") or {}
+    files_list = data.get("files") or []
+    entry_cands = list(data.get("entry_flows") or [])[:3]
+    if not entry_cands:
+        roots_fn = [
+            (sid, s) for sid, s in syms.items()
+            if s.get("d") and s.get("k") in FUNCTION_KINDS and not (s.get("cr") or []) and (s.get("ce") or [])
+        ]
+        roots_fn.sort(key=lambda item: (0 if (item[1].get("n") or "").lower() in ("main", "run", "cli") else 1, -len(item[1].get("ce") or []), item[1].get("q") or ""))
+        entry_cands = [sid for sid, _ in roots_fn[:3]]
+    for ef_id in entry_cands:
+        s0 = syms.get(ef_id) or syms.get(str(ef_id))
+        if not s0:
+            continue
+        chain = [(ef_id, s0)]
+        visited = {str(ef_id)}
+        cur = s0
+        while len(chain) < 5:
+            callees = cur.get("ce") or []
+            nxt = None
+            for cid_s, _w in callees:
+                cand = syms.get(cid_s) or syms.get(str(cid_s))
+                if cand and str(cid_s) not in visited and cand.get("d"):
+                    nxt = (cid_s, cand)
+                    break
+            if not nxt:
+                break
+            visited.add(str(nxt[0]))
+            chain.append(nxt)
+            cur = nxt[1]
+        if len(chain) >= 2:
+            steps = []
+            for sy_id, sy in chain:
+                fpath = files_list[sy["f"]]["path"] if 0 <= sy["f"] < len(files_list) else ""
+                steps.append({
+                    "target": f"#s/{sy_id}",
+                    "path": fpath,
+                    "start_line": sy.get("l") or 1,
+                    "end_line": sy.get("e") or sy.get("l") or 1,
+                    "title": sy.get("q") or sy.get("n") or f"symbol #{sy_id}",
+                    "caption": (sy.get("p") or f"Defined in {fpath} (lines {sy.get('l')}-{sy.get('e')}).")[:280],
+                })
+            tid = f"auto-entry-{ef_id}"
+            if tid not in seen_ids:
+                seen_ids.add(tid)
+                rows.append((
+                    tid,
+                    len(rows),
+                    f"Execution trace: {s0.get('n') or s0.get('q')}",
+                    f"Follows the call path starting from {s0.get('q') or s0.get('n')}.",
+                    "auto",
+                    _j(steps),
+                ))
+                break
+
+    if rows:
+        db.executemany("INSERT OR REPLACE INTO tours VALUES (?,?,?,?,?,?)", rows)
+
+
 def read_diff(db):
     """Read the latest precomputed commit diff payload from commit_diffs, or None."""
     try:
@@ -779,3 +904,20 @@ def read_diff(db):
         return json.loads(row[0])
     except ValueError:
         return None
+
+
+def read_tours(db):
+    """Read guided tours from the `tours` table, or [] on older databases."""
+    try:
+        rows = db.execute("SELECT id, title, summary, source, steps FROM tours ORDER BY seq").fetchall()
+    except sqlite3.OperationalError:
+        return []
+    out = []
+    for tid, title, summary, source, steps_json in rows:
+        try:
+            steps = json.loads(steps_json or "[]")
+        except ValueError:
+            steps = []
+        if steps:
+            out.append({"id": tid, "title": title, "summary": summary, "source": source, "steps": steps})
+    return out

@@ -362,3 +362,13 @@ CREATE TABLE commit_diffs (
     computed_at TEXT NOT NULL,
     payload     TEXT NOT NULL
 );
+
+-- Persistent guided walkthrough tours (curated in docs/lantern/tours.json or auto-generated).
+CREATE TABLE tours (
+    id       TEXT PRIMARY KEY,
+    seq      INTEGER NOT NULL,
+    title    TEXT NOT NULL,
+    summary  TEXT NOT NULL DEFAULT '',
+    source   TEXT NOT NULL DEFAULT 'curated',
+    steps    TEXT NOT NULL
+);

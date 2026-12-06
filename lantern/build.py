@@ -3402,6 +3402,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     stats = kdb.read_statistics(st.db())
     reviews = kdb.read_reviews(st.db())
     diff = kdb.read_diff(st.db())
+    tours = kdb.read_tours(st.db())
     m = st.meta()
     data = {
         "project": {"title": C.project.get("title") or m["project"], "plain": C.project.get("plain", ""),
@@ -3415,7 +3416,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         "xref": xref, "mentions": mentions, "facts": dict(C.facts),
         "folders": folders, "fdeps": fdeps, "glossary": rd["glossary"], "project_gl": rd["gm"].get("top", {}), "imath": imath,
         "entry_flows": entry_flows,
-        "docs": docs, "stats": stats, "reviews": reviews, "diff": diff,
+        "docs": docs, "stats": stats, "reviews": reviews, "diff": diff, "tours": tours,
     }
     st.close()
     if not keep_root:

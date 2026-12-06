@@ -187,6 +187,8 @@
     if (h === "diff") return { t: "diff" };
     if (h === "trace") return { t: "trace" };
     if ((m = /^trace\/(impact|path)\/(f|s)\/(.+)$/.exec(h))) return { t: "trace", mode: m[1], scope: m[2] === "s" ? "symbol" : "file", arg: m[3] };
+    if (h === "tours") return { t: "tours" };
+    if ((m = /^tour\/(.+)$/.exec(h))) return { t: "tours", startId: m[1] };
     if ((m = /^l\/(.+)$/.exec(h)) && D.layers[m[1]] && HAS_LAYERS) return { t: "layer", id: m[1] };
     if ((m = /^f\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "file", path: m[1] };
     if ((m = /^code\/(.+?)(?::(\d+))?$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +(m[2] || 0) };
@@ -204,6 +206,7 @@
     if (r.t === "reviews") return "reviews";
     if (r.t === "diff") return "diff";
     if (r.t === "trace") return "trace";
+    if (r.t === "tours") return "tours";
     if (r.t === "top" || r.t === "concept" || r.t === "missing") return "flow";
     // a file, code or symbol page stays in the view it was opened from
     return MODE === "build" && !HAS_LAYERS ? "flow" : MODE;
@@ -236,6 +239,7 @@
     if (r.t === "reviews") return [{ label: "Reviews", href: "#reviews", level: "reviews" }];
     if (r.t === "diff") return [{ label: "Diff", href: "#diff", level: "diff" }];
     if (r.t === "trace") return [{ label: "Trace", href: "#trace", level: "trace" }];
+    if (r.t === "tours") return [{ label: "Tours", href: "#tours", level: "tours" }];
     if (modeOf(r) === "files" && file) {
       out = folderChain(dirOf(file.path));
     } else if (modeOf(r) === "build") {
@@ -745,7 +749,8 @@
     docs: ["Docs", "Document"],
     reviews: ["Reviews"],
     diff: ["Diff"],
-    trace: ["Trace"]
+    trace: ["Trace"],
+    tours: ["Tours"]
   };
   function levelName(r) {
     if (r.t === "top") return "Overview";
@@ -762,6 +767,7 @@
     if (r.t === "reviews") return "Reviews";
     if (r.t === "diff") return "Diff";
     if (r.t === "trace") return "Trace";
+    if (r.t === "tours") return "Tours";
     return "File";
   }
   // the level name of a symbol page: Function for functions, otherwise its own kind (Class, Struct, ...)
@@ -1671,6 +1677,15 @@
       $("outline").innerHTML = '<p class="ohead">Trace Explorer</p><ul class="ixo">' +
         [["impact", "Impact (Blast Radius)"], ["path", "Find Path (A \u2192 B)"]].map(function (x) {
           return '<li><a href="#trace" data-trmode="' + x[0] + '"' + (TRACE_STATE.mode === x[0] ? ' class="cur"' : "") + ">" + x[1] + "</a></li>";
+        }).join("") + "</ul>";
+      return;
+    }
+    if (MODE === "tours") {
+      var ts = D.tours || [];
+      $("outline").innerHTML = '<p class="ohead">Guided Tours (' + ts.length + ')</p><ul class="ixo">' +
+        ts.map(function (t) {
+          return '<li><a href="#tour/' + esc(t.id) + '" data-gtstart="' + esc(t.id) + '">' + esc(t.title) +
+            '</a><span class="count">' + (t.steps ? t.steps.length : 0) + "</span></li>";
         }).join("") + "</ul>";
       return;
     }
@@ -4109,6 +4124,7 @@
     if (r.t === "reviews") return "reviews";
     if (r.t === "diff") return "diff";
     if (r.t === "trace") return "trace";
+    if (r.t === "tours") return "tours";
     return "top";
   }
 
@@ -6073,14 +6089,85 @@
     c.filesReviewed = Object.keys(seenFile).length;
     return c;
   }
-  var MORE_MODE_LABELS = { index: "Index", docs: "Docs", stats: "Stats", reviews: "Reviews", trace: "Trace", diff: "Diff" };
+  var MORE_MODE_LABELS = { index: "Index", docs: "Docs", tours: "Tours", stats: "Stats", reviews: "Reviews", trace: "Trace", diff: "Diff" };
   var DIFF_STATE = { tab: "files", openPatches: Object.create(null) };
   var DIFF_FILE_STATUS = Object.create(null);
   var DIFF_FILE_COUNT = 0;
   var TRACE_STATE = { mode: "impact", scope: "file", src: "", dst: "", dir: "callers", depth: 3 };
   var TRACE_FILE_ADJ = null;
+  var TOUR_PLAYER = { tour: null, idx: 0, el: null };
   function isMetaTarget(t) {
-    return !t || t === "stats" || t === "docs" || t === "reviews" || t === "diff" || t === "trace";
+    return !t || t === "stats" || t === "docs" || t === "reviews" || t === "diff" || t === "trace" || t === "tours";
+  }
+  function tourClose() {
+    TOUR_PLAYER.tour = null;
+    TOUR_PLAYER.idx = 0;
+    if (TOUR_PLAYER.el && TOUR_PLAYER.el.parentNode) TOUR_PLAYER.el.parentNode.removeChild(TOUR_PLAYER.el);
+    TOUR_PLAYER.el = null;
+  }
+  function tourStepTo(idx) {
+    var t = TOUR_PLAYER.tour;
+    if (!t || !t.steps || !t.steps.length) { tourClose(); return; }
+    TOUR_PLAYER.idx = Math.max(0, Math.min(t.steps.length - 1, idx));
+    var step = t.steps[TOUR_PLAYER.idx];
+    if (!TOUR_PLAYER.el) {
+      var bar = document.createElement("div");
+      bar.className = "trp-bar";
+      bar.setAttribute("role", "region");
+      bar.setAttribute("aria-label", "Guided tour player");
+      document.body.appendChild(bar);
+      TOUR_PLAYER.el = bar;
+    }
+    var n = t.steps.length, i = TOUR_PLAYER.idx;
+    TOUR_PLAYER.el.innerHTML =
+      '<div class="trp-top"><span class="tr-hop">Step ' + (i + 1) + " / " + n + "</span><b>" + esc(step.title || t.title) + "</b>" +
+      '<span class="muted" style="margin-left:auto">' + esc(t.title) + "</span></div>" +
+      (step.caption ? '<p class="trp-cap">' + esc(step.caption) + "</p>" : "") +
+      '<div class="trp-acts">' +
+      '<button type="button" class="tr-btn sec" data-trp="prev"' + (i === 0 ? " disabled" : "") + ">&larr; Prev</button>" +
+      '<button type="button" class="tr-btn" data-trp="next"' + (i >= n - 1 ? " disabled" : "") + ">Next &rarr;</button>" +
+      '<a class="tr-btn sec" href="#tours" style="display:inline-flex;align-items:center;text-decoration:none">All tours</a>' +
+      '<button type="button" class="tr-btn sec" data-trp="close" style="margin-left:auto">Close</button></div>';
+    var tgt = step.target || (step.path ? (step.start_line ? "#code/" + step.path + ":" + step.start_line : "#f/" + step.path) : "");
+    if (step.path && step.start_line && FILES[step.path]) {
+      PENDING_AI_HL = { path: step.path, start: step.start_line, end: step.end_line || step.start_line };
+    }
+    if (tgt) go(tgt);
+  }
+  function tourStartById(id) {
+    var list = D.tours || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) {
+        TOUR_PLAYER.tour = list[i];
+        tourStepTo(0);
+        return true;
+      }
+    }
+    return false;
+  }
+  function renderTours(r) {
+    if (r && r.startId && tourStartById(r.startId)) return;
+    var list = D.tours || [];
+    var h = '<div class="df-page"><div class="df-head"><h1>Guided Tours</h1>' +
+      '<span class="df-revs">' + list.length + (list.length === 1 ? " tour" : " tours") + "</span></div>";
+    if (!list.length) {
+      h += '<p class="muted">No guided tours are embedded in this build yet.</p>' +
+        '<p>Add curated walkthroughs in <code>docs/lantern/tours.json</code> and rebuild to share interactive step-by-step tours.</p>';
+    } else {
+      h += '<div class="gt-grid">' + list.map(function (t) {
+        var steps = t.steps || [];
+        return '<div class="gt-card"><div class="gt-meta"><span class="df-tag ' + (t.source === "curated" ? "added" : "renamed") + '">' + esc(t.source || "tour") + "</span>" +
+          "<span>" + steps.length + (steps.length === 1 ? " step" : " steps") + "</span></div>" +
+          "<h2>" + esc(t.title) + "</h2>" +
+          (t.summary ? '<p class="muted small" style="margin:0">' + esc(t.summary) + "</p>" : "") +
+          '<ol class="gt-steps">' + steps.slice(0, 5).map(function (s) { return "<li>" + esc(s.title || s.path || s.target) + "</li>"; }).join("") +
+          (steps.length > 5 ? "<li>... +" + (steps.length - 5) + " more</li>" : "") + "</ol>" +
+          '<div class="gt-foot"><button type="button" class="tr-btn" data-gtstart="' + esc(t.id) + '">Start tour &rarr;</button></div></div>';
+      }).join("") + "</div>";
+    }
+    $("view").innerHTML = h + "</div>";
+    setPanel("#tours", "<h2>Guided Tours</h2><p>Step through curated or auto-generated execution and architecture walkthroughs with line highlights and notes.</p>" +
+      '<p class="small">Author custom tours in <code>docs/lantern/tours.json</code> to onboard teammates directly inside this offline viewer.</p>');
   }
   function traceFileAdj() {
     if (TRACE_FILE_ADJ) return TRACE_FILE_ADJ;
@@ -7222,6 +7309,7 @@
     else if (r.t === "reviews") renderReviews();
     else if (r.t === "diff") renderDiff();
     else if (r.t === "trace") renderTrace(r);
+    else if (r.t === "tours") renderTours(r);
     else if (r.t === "file" || r.t === "code" || r.t === "raw") {
       renderCode(FILES[r.path], r.t === "code" ? r.line : 0, null, r.t === "raw");
       setPanel("#f/" + r.path, filePanel(FILES[r.path]));
@@ -7411,6 +7499,9 @@
     if (!HAS_LAYERS) Array.prototype.forEach.call($("modes").querySelectorAll('[data-mode="build"]'), function (a) { a.hidden = true; });
     if (D.docs.length && $("more-modes") && $("more-modes").querySelectorAll) {
       Array.prototype.forEach.call($("more-modes").querySelectorAll('[data-mode="docs"]'), function (a) { a.hidden = false; });
+    }
+    if ((D.tours || []).length && $("more-modes") && $("more-modes").querySelectorAll) {
+      Array.prototype.forEach.call($("more-modes").querySelectorAll('[data-mode="tours"]'), function (a) { a.hidden = false; });
     }
     diffInit();
     if (D.diff && $("more-modes") && $("more-modes").querySelectorAll) {
@@ -7622,6 +7713,17 @@
         TRACE_STATE.src = TRACE_STATE.dst;
         TRACE_STATE.dst = tmpSrc;
         renderTrace();
+        return;
+      }
+      var gts = t.closest("[data-gtstart]");
+      if (gts) { e.preventDefault(); tourStartById(gts.getAttribute("data-gtstart")); return; }
+      var trp = t.closest("[data-trp]");
+      if (trp) {
+        e.preventDefault();
+        var act = trp.getAttribute("data-trp");
+        if (act === "prev") tourStepTo(TOUR_PLAYER.idx - 1);
+        else if (act === "next") tourStepTo(TOUR_PLAYER.idx + 1);
+        else tourClose();
         return;
       }
       if (!t.closest("#xmenu")) xpToggle(false);
@@ -7953,6 +8055,7 @@
       tid: function (h) { return tid(h); },
       getReviews: function (target) { return target ? revForTarget(target) : revAll(false); },
       getDiff: function () { return D.diff || null; },
+      getTours: function () { return D.tours || []; },
       toggleReviewed: function (target, lineAnchor) {
         var pr = revPrimary(target);
         var patch = { status: (pr && pr.status === "reviewed") ? null : "reviewed" };

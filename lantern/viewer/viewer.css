@@ -1158,3 +1158,18 @@ tr.rv-line-row td { padding: 4px 10px 6px 46px !important; background: var(--sur
 .tr-step:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
 .tr-arrow { color: var(--text-3); font-size: .85rem; }
 .tr-hop { display: inline-block; padding: 1px 7px; border-radius: 99px; background: var(--accent-bg); color: var(--accent); font-size: .72rem; font-weight: 600; }
+
+/* Guided Tours (#tours) & floating tour player */
+.gt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }
+.gt-card { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.gt-card h2 { margin: 0; font-size: 1.02rem; }
+.gt-meta { display: flex; align-items: center; gap: 8px; font-size: var(--fs-meta); color: var(--text-3); }
+.gt-steps { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-meta); color: var(--text-2); }
+.gt-steps li { margin: 2px 0; }
+.gt-foot { margin-top: auto; padding-top: 8px; display: flex; align-items: center; gap: 8px; }
+.trp-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 75; width: min(680px, calc(100vw - 32px));
+  background: var(--surface); color: var(--text); border: 1px solid var(--accent); border-radius: var(--r); box-shadow: var(--shadow); padding: 11px 14px; }
+.trp-top { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; font-size: var(--fs-meta); color: var(--text-3); }
+.trp-top b { color: var(--text); font-size: var(--fs-body); }
+.trp-cap { margin: 0 0 8px; font-size: var(--fs-body); color: var(--text-2); line-height: 1.45; }
+.trp-acts { display: flex; align-items: center; gap: 6px; }
