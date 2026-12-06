@@ -1,100 +1,80 @@
 # Lantern
 
-Lantern explains a code base by levels in one HTML file that you open with a double click. It
-indexes the code into SQLite, joins the index with the project's knowledge files into a knowledge
-database, then `lantern build` writes from that database alone a self-contained page (inline
-CSS, JS and SVG, no network) that goes from the big picture down to every line:
+Lantern indexes a codebase (Python, Go, Rust, TypeScript/JavaScript, C/C++) into SQLite and builds
+an offline interactive HTML viewer (chunked `.lantern/site/` or single-file `.lantern/lantern.html`,
+zero network, zero CDN) that goes from the big picture down to every line:
 
-    Concepts:    overview  >  concepts (any depth)  >  group of files  >  file  >  code
-    Architecture: layers   >  one layer                                >  file  >  code
+    Concepts:     overview > concepts (any depth) > group of files > file > code
+    Architecture: layers   > one layer                             > file > code
+    Files:        folders  > subfolders                            > file > code
 
-Each level is one view; clicking a box (or zooming into it) goes into it and the view is replaced.
-The two views are two ways into the same files: "Concepts" follows the pipeline (what goes in,
-the stages, what comes out), "Architecture" stacks the code in layers from the programs you run
-down to the outside libraries, with the dependency arrows that go the wrong way drawn in red. The concepts, the
-plain-language explanations and the flows between parts come from the knowledge files, kept in the
-project's own repository (`docs/lantern`, below), which are Lantern's format for conceptual layers. The math comes from LaTeX
-notes whose equation labels the code cites in a comment tag, `[IM label]` by default (`[math] code_tag`).
+## Quick Start
 
-It is meant as an audit tool as much as a guide. The deepest level is always the actual file, every
-line in order, as it was at the indexed commit (the hash is shown). Everything Lantern adds (notes,
-links, equations) is a layer on top that one toggle hides, and every file has a "show the raw file"
-view and a link to the working copy.
+```sh
+pip install -e .                  # or run python3 -m lantern / bin/lantern directly
+
+lantern doctor                    # check tools and detected LLM backends
+lantern build .                   # interactive depth (0-4) + token estimate -> .lantern/site/
+lantern build . --level 0         # instant, free deterministic map (no LLM)
+lantern build . --level 2         # architecture + every file explained (auto-picks LLM)
+lantern open .                    # open the built viewer in your browser
+lantern assist .                  # serve viewer with the live AI assistant bridge
+lantern update .                  # incrementally refresh stale notes and compute diff
+```
+
+### Architecture Diffs, CI Gating, and Graph Tracing
+
+```sh
+lantern diff HEAD~1                         # structural diff (files, symbols, edges, layer breaks)
+lantern diff main..HEAD --markdown          # GitHub/GitLab-ready PR summary
+lantern diff main..HEAD --fail-on-layer-break  # exit code 2 if new layer breaks are introduced
+lantern diff HEAD~1 --build --open          # embed diff into the viewer and open #diff
+
+lantern trace src/core.py                   # multi-hop upstream blast radius (impact)
+lantern trace src/cli.py src/storage.py     # shortest directed dependency paths
+```
 
 ## Install
 
-Requirements: Python 3.11 or newer (stdlib only), git, and:
+Requirements: Python 3.11 or newer (**stdlib only** for runtime), `git`, and optional tools:
 
-* **libclang** for C and C++ indexing: the Homebrew LLVM (`brew install llvm`). Lantern looks
-  under `/opt/homebrew/opt/llvm` (change with `index.llvm_prefix`). **scip-clang** is used instead
-  when `indexer = "auto"` finds it on PATH.
-* **Graphviz** for the diagrams: `brew install graphviz`. Without it the page shows lists instead.
-* **A TeX installation** with `latex` and `dvisvgm` (MacTeX; `/Library/TeX/texbin` is searched
-  first) for the equations. Without it the page shows each equation's LaTeX source.
+* **Python, Go, Rust, TypeScript/JavaScript:** built-in pure-stdlib indexers (no external tools required).
+* **C and C++:** libclang via Homebrew LLVM (`brew install llvm`, change with `index.llvm_prefix`) or **scip-clang** when `indexer = "auto"` finds it on `PATH`, plus a `compile_commands.json`.
+* **Graphviz** (`brew install graphviz`): lays out interactive vector diagrams; without it, Lantern falls back cleanly to lists.
+* **TeX** (`latex` and `dvisvgm`, e.g. MacTeX): renders LaTeX equations to inline SVG; without it, equations show their LaTeX source.
 
-No install step is needed: run `bin/lantern` from the checkout (or `python3 -m lantern` with the
-checkout on PYTHONPATH). `pip install -e .` also works and gives a `lantern` command.
+## Everyday & Feature Commands
 
-## Commands
+```
+Everyday commands:
+  lantern build [path]    Index, explain, and build the viewer into .lantern/site/
+                          (--level 0..4, --estimate, --llm <spec>, --diff <rev>, --single-file)
+  lantern open [path]     Open the built viewer in your browser (--assist for live AI)
+  lantern assist [path]   Start the local Live Assistant bridge and serve the viewer
+  lantern update [path]   Incrementally refresh stale notes, preserve reviews, and embed diff
+  lantern doctor [path]   Check installed tools and detect available LLM backends
+  lantern config [path]   Show effective config or write starter lantern.toml (--init / --init-global)
+  lantern help [topic]    Built-in manuals: llm, config, levels, plumbing, all (or --man)
 
-    lantern run      <repo> (--out <page.html> | --dir <outdir>) [--level 0..4] [--only <scope>] [--update] [--plain]
-                     [--backend <claude-cli|agy-cli|anthropic-api|openai|deepseek|gemini|openai-compat|cmd|none>]
-                     [--workers N] [--skip-documented] [--embed-db] [--math <dir>] [--compdb <file>] [--config lantern.toml]
-    lantern index    <repo> --db <name.index.sqlite> [--compdb <compile_commands.json>] [--config lantern.toml] [--jobs N]
-    lantern prepare  <repo> --out <package> [--config lantern.toml] [--since <package>] [--index <name.index.sqlite>]
-    lantern packs    <package> (--knowledge <dir> | --pilot --files <a,b,...|@list>) --pack-tokens N [--style <card.md>]
-    lantern checks   <package> <check> [options] [--out <result.json>]      # exit 0 pass, 1 fail
-    lantern generate <package> --knowledge <repo>/docs/lantern [--repo <repo>] --level <0..4>
-                     [--only <scope>] [--update] [--plain] [--backend <claude-cli|agy-cli|anthropic-api|openai|deepseek|gemini|openai-compat|cmd|none>]
-                     [--model-high <m>] [--model-fast <m>] [--skip-documented] [--audit N] [--workers N] [--dry-run]
-    lantern plain    <knowledge> [--backend <name>] [--model <m>] [--only <filter>] [--workers N] [--dry-run] [--json]
-    lantern build-db --index <name.index.sqlite> --knowledge <repo>/docs/lantern --math <repo>/docs/math
-                     --out <name.lantern.sqlite> [--pdf <notes.pdf>] [--commit <hash prefix>]
-    lantern build    --db <name.lantern.sqlite> (--out <page.html> | --dir <outdir>) [--cache <dir>] [--dot <path>] [--texbin <dir>]
-                     [--snapshot | --snapshot-worktree] [--snapshot-git] [--embed-db] [--snapshot-max-mb N] [--repo <repo>]
-                     [--keep-root]
-    lantern extract  <page.html> <outdir> [--force]             # writes out what the page embeds
-    lantern check    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--math <repo>/docs/math]
-    lantern stamp    --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--dry-run]
-    lantern reanchor --knowledge <repo>/docs/lantern --repo <repo> [--index <name.index.sqlite>] [--rev <git rev>] [--dry-run]
-    lantern fill-regions --knowledge <repo>/docs/lantern --index <name.index.sqlite> --repo <repo> [--dry-run]
-    lantern info     --db <file.sqlite>
-    lantern assist   --db <name.lantern.sqlite> [--serve <page.html|outdir>] [--knowledge <dir>] [--repo <repo>]
-                     [--harness auto|acp|claude|opencode] [--agent "<cmd>"] [--model <m>] [--port 8766] [--open]
-    lantern serve    --db <name.index.sqlite> [--port 8765]      # the older live page, see below
+Feature commands:
+  lantern diff [A] [B]    Compare commits or DBs (--markdown, --out, --fail-on-layer-break, --build)
+  lantern trace <A> [B]   Multi-hop blast radius (impact) or shortest call/dependency path
+  lantern reviews         Export or merge reader review notes and status flags
+  lantern extract         Extract embedded or sidecar archives from a built page
+```
 
-The pipeline: `index` reads the code (the index database, rebuildable); `build-db` adds the
-knowledge files and the math notes (the knowledge database); `build` renders the page from the
-knowledge database only, without an LLM, in seconds. `lantern run <repo> --dir out --level 1`
-runs the full six-step pipeline (`index` -> `prepare` -> `generate` -> `fill-regions` -> `build-db`
--> `build`) in one command, and `--update` incrementally re-anchors shifted regions, prunes deleted
-files, places newly added files, and regenerates only stale items. Both databases are generated and
-stay out of git; the knowledge files are versioned with the code they describe.
+Run `lantern --help-all` or `lantern help plumbing` to list all low-level plumbing commands (`index`, `prepare`, `packs`, `checks`, `generate`, `plain`, `fill-regions`, `build-db`, `build --db`, `check`, `reanchor`, `stamp`, `info`, `serve`, `run`).
 
-### Viewer highlights
+### Viewer Highlights
 
-* **Canvas default layout (`V` toggles Panes):** diagrams fill the window with vector zoom and pan,
-  a right-side `Details` explanation sheet (`i`), collapsible level headers (`Hide info`), and
-  capped expandable folder lists.
-* **Decluttered diagrams:** tiered architectural block rows, polyline arrows snapped cleanly to
-  rounded rectangle borders, merged mutual edges, backbone pruning on dense code-only views,
-  clickable `+N more` overflow menus, and hover focus dimming.
-* **Architecture deepening layers:** color-coded `L1..LN` bands with a `Top -> Base` depth rail,
-  downward link counts and upward break badges between layers, individual and global collapse
-  toggles, and live trace badges on collapsed layers.
-* **Compact file overviews:** `Compact | List | Cards` toggle bar, live filter box, and collapsible
-  folder groups wherever files are listed.
-* **Clickable level ladder & Export menu:** every populated level in the breadcrumb ladder jumps up
-  or opens a scoped filterable picker; the top-bar Export menu always offers SVG diagram and JSON
-  overview downloads alongside any embedded database or source zip exports.
-* **In-viewer AI assistant:** an optional `AI` button in the top bar connects to browser-direct
-  transports (local Ollama or LM Studio on `127.0.0.1`, OpenRouter OAuth PKCE, or direct API keys)
-  or a local `lantern assist` bridge backed by CLI or ACP coding agents (such as Claude Code,
-  OpenCode, or `--agent "gemini --acp"` / `"codex --acp"`). Right-clicking code lines, diagram
-  nodes, layers, symbols, regions, or selecting code opens spatial actions (`Explain here`,
-  `Trace connections`, `Rewrite in plain English`, `Ask assistant...`) that render inline
-  annotations, diagram spotlights, guided tours, or in-place plain-English note updates, with
-  optional write-back to `knowledge/` when `--knowledge` is passed and the user explicitly saves.
+* **Clean navigation (`Concepts | Architecture | Files | More`):** `More` groups `Index`, `Docs` (`#docs`), `Tours` (`#tours`), `Stats` (`#stats`), `Reviews` (`#reviews`), `Trace` (`#trace`), and `Diff` (`#diff`, shown when a diff is embedded).
+* **Commit Diffs (`#diff`):** expandable unified diff hunks (chunked on demand into `data/diff_patches.js`), symbol signature/code changes, file edge and layer break deltas, affected review notes, and `+`/`~` change markers + `Diff (N)` filter pill in the left outline.
+* **Offline Trace Explorer (`#trace`):** 1-click multi-hop blast radius and shortest path finder from any file or symbol sidebar, computed 100% offline.
+* **Persistent Guided Tours (`#tours`):** curated (`docs/lantern/tours.json`) and auto-generated execution/architecture walkthroughs with a floating step-by-step tour player and code line highlighting.
+* **Typed Search (`/`):** filter instantly with `f:` (file), `s:` / `fn:` / `type:` / `struct:` / `class:` (symbol), `c:` (concept), `l:` (layer), `d:` (doc), `t:` (tour), `r:` (review), `diff:` (diff changes), and `code:` (line-level code grep, augmented by `/api/search` when `lantern assist` is connected).
+* **Reader Reviews (`#reviews`):** mark files, symbols, lines, regions, concepts, or equations as `Reviewed`, `Question`, `Suspect`, or `Follow-up`, attach notes (`r` / `q` shortcuts or right-click), carry them across rebuilds, and export/import as JSON or merged DB ZIPs.
+* **Project Docs (`#docs`) & Statistics (`#stats`):** browse repository Markdown/text docs and codebase/coverage metrics offline.
+* **In-viewer AI assistant:** connect via `lantern assist` (Claude Code, Codex, Gemini CLI, OpenCode, ACP agents, Ollama/LM Studio, or OpenAI-compatible endpoints) or browser-direct providers for context-aware explanations, traces, and spatial annotations.
 
 For vesuvius (config and knowledge in `docs/lantern` of the vesuvius repo):
 
