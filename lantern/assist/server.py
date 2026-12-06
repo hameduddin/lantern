@@ -440,10 +440,15 @@ class _AssistHandler(BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "forbidden origin"})
                 return
             st = self._state
+            from lantern.assist.harnesses import probe_local_harnesses
+            probed = [{"id": p["id"], "kind": p["kind"], "label": p["label"], "healthy": p.get("healthy", True)}
+                      for p in probe_local_harnesses() if p.get("available")]
             self._send_json(200, {
                 "ok": True,
                 "harness": st.harness.label,
                 "harness_kind": st.harness.kind,
+                "model": getattr(st.harness, "model", None) or "",
+                "detected_agents": probed,
                 "project": st.ctx.project_title,
                 "requires_pair": True,
                 "can_save_notes": bool(st.knowledge_dir),

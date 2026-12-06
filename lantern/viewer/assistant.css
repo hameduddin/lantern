@@ -23,20 +23,25 @@
 .ai-selpill button:hover { background: var(--bar-2); color: #fff; }
 .ai-selpill .ai-sep { width: 1px; height: 14px; background: var(--bar-line); }
 
-/* Anchored inline prompt and quick reply popover */
-.ai-pop { position: fixed; z-index: 92; width: min(380px, calc(100vw - 24px)); background: var(--surface); color: var(--text);
-  border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); overflow: hidden; font-size: var(--fs-body); }
-.ai-pop-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--surface-2); border-bottom: 1px solid var(--line-2); }
+/* Anchored inline prompt and quick reply popover (draggable and resizable) */
+.ai-pop { position: fixed; z-index: 92; width: min(440px, calc(100vw - 24px)); min-width: 280px; min-height: 150px;
+  max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); resize: both; overflow: hidden;
+  display: flex; flex-direction: column; background: var(--surface); color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); font-size: var(--fs-body); }
+.ai-pop-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--surface-2);
+  border-bottom: 1px solid var(--line-2); cursor: move; user-select: none; flex: none; }
 .ai-pop-title { font-size: var(--fs-meta); font-weight: 600; color: var(--text-2); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-pop-form { display: flex; gap: 6px; padding: 8px 10px; }
+.ai-pop-form { display: flex; gap: 6px; padding: 8px 10px; flex: none; }
 .ai-pop-form input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r-sm);
   background: var(--bg); color: var(--text); font: var(--fs-body) var(--font); }
 .ai-pop-form input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-.ai-pop-body { padding: 9px 11px; max-height: 260px; overflow: auto; line-height: 1.5; }
+.ai-pop-body { padding: 9px 11px; flex: 1; min-height: 60px; overflow: auto; line-height: 1.5; }
 .ai-pop-body p { margin: 0 0 6px; }
 .ai-pop-body p:last-child { margin-bottom: 0; }
+.ai-pop-body ul, .ai-pop-body ol { margin: 4px 0 6px; padding-left: 18px; }
 .ai-pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px;
-  background: var(--surface-2); border-top: 1px solid var(--line-2); font-size: var(--fs-meta); }
+  background: var(--surface-2); border-top: 1px solid var(--line-2); font-size: var(--fs-meta); flex: none; }
+.ai-detected-list { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0; }
 
 /* Shared buttons and badges */
 .ai-icbtn { background: none; border: 1px solid transparent; border-radius: var(--r-sm); color: var(--text-2);

@@ -90,7 +90,7 @@
       localLlmUrl: "http://127.0.0.1:11434/v1", localLlmModel: "", openrouterModel: "openrouter/free",
       apiProvider: "openrouter", apiModel: "openrouter/free", tabOnly: true
     }, loadJson("lantern.ai.cfg", {})),
-    connected: false, busy: false, abortCtrl: null, drawerOpen: false, ctxExpanded: false,
+    connected: false, enabled: false, agentLabel: "", busy: false, abortCtrl: null, drawerOpen: false, ctxExpanded: false,
     history: [], sentHashes: {}, excluded: {}, extraPins: [], serverCtx: null, afterRoute: [],
     activeTour: null, activeSpot: null, lastTarget: null, lastSelection: null, threadId: "t-" + Date.now().toString(36)
   };
@@ -101,12 +101,23 @@
   const setHarnessToken = (tok) => setVal("lantern.ai.assistToken", tok || "", true);
   const isHarnessPaired = () => ST.cfg.transport === "local-harness" && ST.cfg.harnessKind === "lantern" && !!getHarnessToken();
   const defaultModelFor = (p) => ({ openai: "gpt-4o-mini", anthropic: "claude-sonnet-4-20250514", gemini: "gemini-2.5-flash" }[p] || "openrouter/free");
+  function currentAgentName() {
+    if (ST.agentLabel) return ST.agentLabel;
+    const id = ST.cfg.transport;
+    if (id === "local-harness") return ST.cfg.harnessKind === "opencode" ? "OpenCode" : (ST.cfg.harnessLabel || "Local Helper");
+    if (id === "local-llm") return "Local LLM (" + (ST.cfg.localLlmModel || "local") + ")";
+    if (id === "openrouter") return "OpenRouter (" + (ST.cfg.openrouterModel || "openrouter/free") + ")";
+    return (ST.cfg.apiProvider || "API") + " (" + (ST.cfg.apiModel || defaultModelFor(ST.cfg.apiProvider)) + ")";
+  }
   function refreshConnected() {
     const id = ST.cfg.transport;
-    ST.connected = id === "local-harness" ? (ST.cfg.harnessKind === "opencode" || !!getHarnessToken())
+    const ready = id === "local-harness" ? (ST.cfg.harnessKind === "opencode" || !!getHarnessToken())
       : id === "local-llm" ? !!(ST.cfg.localLlmUrl && ST.cfg.localLlmModel)
       : id === "openrouter" ? !!getApiKey("openrouter") : (id === "api-key" && !!getApiKey(ST.cfg.apiProvider));
+    ST.connected = !!(ST.enabled && ready);
     updateStatusDot();
+    const btn = document.getElementById("ai-btn");
+    if (btn) btn.title = ST.connected ? ("AI Assistant: " + currentAgentName()) : "Connect AI assistant";
   }
 
   // ------------------------------------------------------------------ 5-tier context builder
@@ -478,9 +489,19 @@
       id: "local-harness", label: "Local Helper",
       async probe() {
         for (const u of [...new Set([isHttp() ? location.origin : "", ST.cfg.harnessUrl, "http://127.0.0.1:8766"].filter(Boolean))]) {
-          try { const r = await fetchTimeout(u.replace(/\/$/, "") + "/api/health", {}, 900); if (r.ok) { const j = await r.json(); if (j && j.ok) return { detected: true, kind: "lantern", url: u.replace(/\/$/, ""), label: "lantern assist (" + (j.harness || "ready") + ")", note: j.requires_pair && !getHarnessToken() ? "Enter 6-char pairing code" : "Paired" }; } } catch (e) {}
+          try {
+            const r = await fetchTimeout(u.replace(/\/$/, "") + "/api/health", {}, 900);
+            if (r.ok) {
+              const j = await r.json();
+              if (j && j.ok) {
+                const hName = j.harness || "Local Helper";
+                const mName = j.model ? (" [" + j.model + "]") : "";
+                return { detected: true, kind: "lantern", url: u.replace(/\/$/, ""), label: hName + mName, harnessName: hName + mName, detectedAgents: j.detected_agents || [], note: j.requires_pair && !getHarnessToken() ? "Enter 6-char pairing code from terminal" : "Ready to connect (" + hName + mName + ")" };
+              }
+            }
+          } catch (e) {}
         }
-        try { const oc = await fetchTimeout("http://127.0.0.1:4096/global/health", {}, 700); if (oc.ok) return { detected: true, kind: "opencode", url: "http://127.0.0.1:4096", label: "opencode serve", note: "Detected on 127.0.0.1:4096" }; } catch (e) {}
+        try { const oc = await fetchTimeout("http://127.0.0.1:4096/global/health", {}, 700); if (oc.ok) return { detected: true, kind: "opencode", url: "http://127.0.0.1:4096", label: "OpenCode Server", harnessName: "OpenCode Server", note: "Detected OpenCode on 127.0.0.1:4096" }; } catch (e) {}
         return { detected: false, label: "Not running", note: "Run: lantern assist --db ... --serve ..." };
       },
       async *stream(req) {
@@ -527,7 +548,7 @@
           try { const r = await fetchTimeout(ep.url + "/models", {}, 900); if (r.ok) { const j = await r.json(); found.push({ name: ep.name, url: ep.url, models: (j.data || j.models || []).map((m) => m.id || m.name).filter(Boolean) }); } }
           catch (e) { if (!isHttp() && e && e.name === "TypeError") cors = true; }
         }
-        return found.length ? { detected: true, endpoints: found, label: found.map((x) => x.name).join(", ") }
+        return found.length ? { detected: true, endpoints: found, label: found.map((x) => x.name + (x.models && x.models[0] ? ": " + x.models[0] : "")).join(", ") }
           : { detected: false, endpoints: [], label: "Not detected", note: cors ? "CORS blocked on file://. Set OLLAMA_ORIGINS=* or run lantern assist --serve" : "Start Ollama (:11434) or LM Studio (:1234)" };
       },
       stream(req) { return streamOpenAICompat((ST.cfg.localLlmUrl || "http://127.0.0.1:11434/v1").replace(/\/$/, "") + "/chat/completions", {}, ST.cfg.localLlmModel || "llama3.2", req); }
@@ -570,7 +591,7 @@
     setVal("lantern.ai.or_verifier", "", true);
     try {
       const r = await fetch("https://openrouter.ai/api/v1/auth/keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, code_verifier: verifier, code_challenge_method: "S256" }) });
-      if (r.ok) { const j = await r.json(); if (j && j.key) { setApiKey("openrouter", j.key, ST.cfg.tabOnly); ST.cfg.transport = "openrouter"; saveCfg(); refreshConnected(); } }
+      if (r.ok) { const j = await r.json(); if (j && j.key) { setApiKey("openrouter", j.key, ST.cfg.tabOnly); ST.cfg.transport = "openrouter"; ST.enabled = true; ST.agentLabel = "OpenRouter (" + (ST.cfg.openrouterModel || "openrouter/free") + ")"; saveCfg(); refreshConnected(); } }
     } catch (e) {}
     if (window.history && history.replaceState) { sp.delete("code"); const q = sp.toString(); history.replaceState(null, "", location.pathname + (q ? "?" + q : "") + (location.hash || "")); }
   }
@@ -782,18 +803,20 @@
     });
     document.body.appendChild(m); ui.menu = m;
   }
-  function showSelPill(rect, sel) {
+  function showSelPill(rect, sel, mousePt) {
     closeSelPill(); ST.lastSelection = sel;
     const p = mk("div", "ai-selpill", '<button type="button" data-sp="explain">Explain</button><span class="ai-sep"></span><button type="button" data-sp="ask">Ask</button>');
-    const pos = clampPos(rect.left + rect.width / 2 - 58, rect.top - 36, 126, 32);
+    const mx = (mousePt && mousePt.x > 0) ? mousePt.x : (rect.left + Math.min(rect.width / 2, 120));
+    const my = (mousePt && mousePt.y > 0) ? mousePt.y : rect.top;
+    const pos = clampPos(mx - 63, my - 42, 126, 32);
     p.style.left = pos.x + "px"; p.style.top = pos.y + "px";
     p.addEventListener("mousedown", (e) => e.preventDefault());
     p.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-sp]"); if (!b) return;
       const act = b.getAttribute("data-sp"); closeSelPill();
-      const anchor = { x: pos.x, y: rect.bottom + 8 };
+      const anchor = { x: Math.max(12, mx - 40), y: my + 12 };
       if (act === "ask") showAskPopover(anchor, null, sel);
-      else runQuery({ prompt: "Explain these selected lines and emit an annotate action on lines " + sel.startLine + "-" + sel.endLine + ".", intent: "explain", selection: sel, anchor, inline: true });
+      else runQuery({ prompt: "Explain these selected lines clearly and concisely; also emit an annotate action on lines " + sel.startLine + "-" + sel.endLine + ".", intent: "explain", selection: sel, anchor, inline: true });
     });
     document.body.appendChild(p); ui.selPill = p;
   }
@@ -809,22 +832,62 @@
     list.querySelectorAll("input[data-cid]").forEach((cb) => cb.addEventListener("change", () => { ST.excluded[cb.getAttribute("data-cid")] = !cb.checked; ST.serverCtx = null; mountCtxBar(container, opts); }));
     bind(list, "[data-pinadd]", "click", () => { const v = list.querySelector("[data-pininp]").value.trim(); if (v && !ST.extraPins.includes(v)) { ST.extraPins.push(v); ST.serverCtx = null; mountCtxBar(container, opts); } });
   }
+  function makeDraggable(pop) {
+    const head = pop && pop.querySelector(".ai-pop-head");
+    if (!head || typeof window.addEventListener !== "function") return;
+    head.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || (e.target && e.target.closest && e.target.closest("button, input, a"))) return;
+      e.preventDefault();
+      const rect = pop.getBoundingClientRect(), ox = e.clientX - rect.left, oy = e.clientY - rect.top;
+      const onMove = (ev) => {
+        const w = pop.offsetWidth || 380, h = pop.offsetHeight || 180;
+        const pos = clampPos(ev.clientX - ox, ev.clientY - oy, w, h);
+        pop.style.left = pos.x + "px"; pop.style.top = pos.y + "px";
+      };
+      const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+      window.addEventListener("mousemove", onMove); window.addEventListener("mouseup", onUp);
+    });
+  }
+  function summarizeActionsHtml(actions, hasText) {
+    const parts = [];
+    (actions || []).forEach((a) => {
+      if (a.type === "highlight") {
+        const links = (a.targets || []).map((t) => {
+          const h = String(t || "").startsWith("#") ? t : ("#f/" + t);
+          return '<li><a class="ai-link" href="' + esc(h) + '">' + esc(t) + "</a></li>";
+        }).join("");
+        parts.push("<p><b>" + esc(a.caption || "Highlighted connections") + "</b></p>" + (links ? "<ul>" + links + "</ul>" : ""));
+      } else if (a.type === "tour" && Array.isArray(a.steps) && a.steps.length) {
+        const items = a.steps.map((s, i) => '<li><a class="ai-link" href="' + esc(s.target || "#") + '"><b>' + esc(s.title || ("Step " + (i + 1))) + "</b></a>" + (s.caption ? ": " + esc(s.caption) : "") + "</li>").join("");
+        parts.push("<p><b>" + esc(a.title || "Guided tour") + "</b></p><ol>" + items + "</ol>");
+      } else if (a.type === "annotate" && !hasText) {
+        parts.push("<p><b>" + esc(a.title || "Explanation") + "</b></p>" + renderMd(a.text || ""));
+      } else if (a.type === "navigate" && (a.hash || a.target)) {
+        const h = a.hash || a.target;
+        parts.push('<p>Navigated to <a class="ai-link" href="' + esc(h) + '">' + esc(h) + "</a>.</p>");
+      }
+    });
+    return parts.join("");
+  }
   function showAskPopover(anchor, tgt, sel) {
+    if (!ST.connected) return openConnectModal();
     closePopover();
     const label = sel ? (sel.path + ":" + sel.startLine + "-" + sel.endLine) : (tgt ? tgt.label : "Current view");
-    const pop = mk("div", "ai-pop", '<div class="ai-pop-head"><span class="ai-pop-title">Ask about ' + esc(label) + '</span><button type="button" class="ai-icbtn" data-px="1">x</button></div><div class="ai-ctxbar" data-pctx="1"></div><form class="ai-pop-form"><input type="text" placeholder="Ask a question..." aria-label="Ask assistant"><button type="submit" class="ai-actbtn prim">Ask</button></form>');
-    const pos = clampPos((anchor && anchor.x) || 140, (anchor && anchor.y) || 120, 380, 160);
+    const pop = mk("div", "ai-pop", '<div class="ai-pop-head" title="Drag to move"><span class="ai-pop-title">Ask about ' + esc(label) + '</span><button type="button" class="ai-icbtn" data-px="1">x</button></div><div class="ai-ctxbar" data-pctx="1"></div><form class="ai-pop-form"><input type="text" placeholder="Ask a question..." aria-label="Ask assistant"><button type="submit" class="ai-actbtn prim">Ask</button></form>');
+    const pos = clampPos((anchor && anchor.x) || 140, (anchor && anchor.y) || 120, 440, 180);
     pop.style.left = pos.x + "px"; pop.style.top = pos.y + "px";
     mountCtxBar(pop.querySelector("[data-pctx]"), { target: tgt, selection: sel });
+    makeDraggable(pop);
     bind(pop, "[data-px]", "click", closePopover);
     bind(pop, "form", "submit", (e) => { e.preventDefault(); const q = pop.querySelector("input").value.trim(); if (q) runQuery({ prompt: q, intent: "ask", target: tgt, selection: sel, anchor: pos, inline: true }); });
     document.body.appendChild(pop); ui.pop = pop; const inp = pop.querySelector("input"); if (inp) inp.focus();
   }
   function showPopover(anchor, title, bodyHtml, showCont) {
     closePopover();
-    const pop = mk("div", "ai-pop", '<div class="ai-pop-head"><span class="ai-pop-title">' + esc(title || "Assistant") + '</span><button type="button" class="ai-icbtn" data-px="1">x</button></div><div class="ai-pop-body">' + (bodyHtml || '<span class="muted">Thinking...</span>') + "</div>" + (showCont ? '<div class="ai-pop-foot"><span class="muted">Esc to close</span><button type="button" class="ai-actbtn" data-pc="1">Continue in chat</button></div>' : ""));
-    const pos = clampPos((anchor && anchor.x) || 140, (anchor && anchor.y) || 120, 380, 220);
+    const pop = mk("div", "ai-pop", '<div class="ai-pop-head" title="Drag to move"><span class="ai-pop-title">' + esc(title || "Assistant") + '</span><button type="button" class="ai-icbtn" data-px="1">x</button></div><div class="ai-pop-body">' + (bodyHtml || '<span class="muted">Thinking...</span>') + "</div>" + (showCont ? '<div class="ai-pop-foot"><span class="muted">Drag header to move &middot; Esc to close</span><button type="button" class="ai-actbtn" data-pc="1">Open in chat</button></div>' : ""));
+    const pos = clampPos((anchor && anchor.x) || 140, (anchor && anchor.y) || 120, 440, 260);
     pop.style.left = pos.x + "px"; pop.style.top = pos.y + "px";
+    makeDraggable(pop);
     bind(pop, "[data-px]", "click", closePopover);
     bind(pop, "[data-pc]", "click", () => { closePopover(); openDrawer(true); });
     document.body.appendChild(pop); ui.pop = pop; return pop;
@@ -844,7 +907,7 @@
   function openDrawer(open) {
     const d = ensureDrawer(); ST.drawerOpen = !!open; d.hidden = !ST.drawerOpen;
     if (document.body && document.body.classList) document.body.classList.toggle("ai-drawer-open", ST.drawerOpen);
-    if (ST.drawerOpen) { const sub = d.querySelector("[data-dsub]"); if (sub) sub.textContent = (TRANSPORTS[ST.cfg.transport] || {}).label || ""; refreshContextPill(); renderFeed(); }
+    if (ST.drawerOpen) { const sub = d.querySelector("[data-dsub]"); if (sub) sub.textContent = currentAgentName(); refreshContextPill(); renderFeed(); }
   }
   function refreshContextPill() { if (ui.drawer) mountCtxBar(ui.drawer.querySelector("[data-dctx]"), { selection: ST.lastSelection }); }
   function renderFeed() {
@@ -925,8 +988,15 @@
         if (ST.cfg.transport === "local-harness") ST.sentHashes = ctx.nextHashes;
         if (actions.length) {
           applyActions(actions, { target: opts.target, selection: opts.selection, anchor: opts.anchor });
-          if (pop && actions.some((a) => a.type !== "navigate") && !asstMsg.content) closePopover();
-          else if (pop && asstMsg.content) pop.querySelector(".ai-pop-body").innerHTML = renderMd(asstMsg.content);
+          const onlyReplace = actions.every((a) => a.type === "replace_note");
+          if (pop && onlyReplace && !asstMsg.content) closePopover();
+          else if (pop) {
+            const parts = [];
+            if (asstMsg.content) parts.push(renderMd(asstMsg.content));
+            const sum = summarizeActionsHtml(actions, !!asstMsg.content);
+            if (sum) parts.push(sum);
+            pop.querySelector(".ai-pop-body").innerHTML = parts.join("") || '<span class="muted">Done.</span>';
+          }
         } else if (pop) pop.querySelector(".ai-pop-body").innerHTML = renderMd(asstMsg.content) || '<span class="muted">Done.</span>';
       }
     } catch (e) {
@@ -950,25 +1020,34 @@
     const probes = { "local-harness": { label: "Probing..." }, "local-llm": { label: "Probing..." }, "openrouter": { label: "..." }, "api-key": { label: "..." } };
     function draw() {
       const tabs = ui.modal.querySelector("[data-mtabs]"), body = ui.modal.querySelector("[data-mbody]"), pr = probes[tab] || {};
-      tabs.innerHTML = ["local-harness", "local-llm", "openrouter", "api-key"].map((id) => '<button type="button" class="ai-tab' + (tab === id ? " on" : "") + '" data-tid="' + id + '"><strong>' + esc(TRANSPORTS[id].label) + '</strong><span class="ai-badge' + ((probes[id] || {}).detected ? " ok" : "") + '">' + esc((probes[id] || {}).detected ? "Detected" : ((probes[id] || {}).label || "")) + "</span></button>").join("");
+      tabs.innerHTML = ["local-harness", "local-llm", "openrouter", "api-key"].map((id) => {
+        const pinfo = probes[id] || {};
+        const badgeTxt = pinfo.detected ? (pinfo.harnessName || pinfo.label || "Detected") : (pinfo.label || "");
+        return '<button type="button" class="ai-tab' + (tab === id ? " on" : "") + '" data-tid="' + id + '"><strong>' + esc(TRANSPORTS[id].label) + '</strong><span class="ai-badge' + (pinfo.detected ? " ok" : "") + '">' + esc(badgeTxt) + "</span></button>";
+      }).join("");
       tabs.querySelectorAll("[data-tid]").forEach((b) => b.addEventListener("click", () => { tab = b.getAttribute("data-tid"); draw(); }));
       if (tab === "local-harness") {
         const paired = !!getHarnessToken();
+        const activeName = pr.harnessName || ST.cfg.harnessLabel || (ST.cfg.harnessKind === "opencode" ? "OpenCode Server" : "Local Helper");
+        const detHtml = (pr.detectedAgents && pr.detectedAgents.length)
+          ? '<div class="ai-field"><label>Detected local agents</label><div class="ai-detected-list">' + pr.detectedAgents.map((a) => '<span class="ai-badge' + (a.healthy !== false ? " ok" : "") + '">' + esc(a.label) + "</span>").join("") + "</div></div>"
+          : "";
         body.innerHTML = '<p class="ai-hint">Connect to <code>lantern assist</code> (Claude Code, Codex, Gemini CLI, ACP agents) or <code>opencode serve</code> on localhost.</p>' +
+          detHtml +
           field("Helper URL", '<input type="text" data-hurl="1" value="' + esc(ST.cfg.harnessUrl) + '">') +
-          field("6-character pairing code", '<div class="ai-row"><input type="text" data-hcode="1" placeholder="ABC-123" style="flex:1"><button type="button" class="ai-actbtn prim" data-hpair="1">Pair</button></div>') +
-          '<p class="ai-hint" data-hmsg="1">' + esc(paired ? "Paired with local helper." : (pr.note || "Run: lantern assist --db <db> --serve <html_dir>")) + '</p><div class="ai-row"><button type="button" class="ai-actbtn" data-huse="1">Use ' + (ST.cfg.harnessKind === "opencode" ? "OpenCode" : "Local Helper") + "</button>" + (paired ? '<button type="button" class="ai-actbtn warn" data-hdisc="1">Disconnect</button>' : "") + "</div>";
+          (paired ? "" : field("6-character pairing code", '<div class="ai-row"><input type="text" data-hcode="1" placeholder="ABC-123" style="flex:1"><button type="button" class="ai-actbtn prim" data-hpair="1">Pair &amp; Connect</button></div>')) +
+          '<p class="ai-hint" data-hmsg="1">' + esc(ST.connected && ST.cfg.transport === "local-harness" ? ("Connected to " + activeName + ".") : (paired ? ("Paired with " + activeName + " (click Connect to enable).") : (pr.note || "Run: lantern assist --db <db> --serve <html_dir>"))) + '</p><div class="ai-row">' + ((paired || ST.cfg.harnessKind === "opencode") ? '<button type="button" class="ai-actbtn prim" data-huse="1">Connect ' + esc(activeName) + "</button>" : "") + ((paired || ST.connected) ? '<button type="button" class="ai-actbtn warn" data-hdisc="1">Disconnect</button>' : "") + "</div>";
         bind(body, "[data-hpair]", "click", async () => {
           const url = body.querySelector("[data-hurl]").value.trim().replace(/\/$/, ""), code = body.querySelector("[data-hcode]").value.trim(), msg = body.querySelector("[data-hmsg]");
           if (!code) { msg.textContent = "Enter the pairing code shown by lantern assist."; return; }
           try {
             const r = await fetch(url + "/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) }), j = await r.json();
-            if (r.ok && j.token) { setHarnessToken(j.token); ST.cfg.harnessUrl = url; ST.cfg.harnessKind = "lantern"; ST.cfg.transport = "local-harness"; saveCfg(); refreshConnected(); closeConnectModal(); openDrawer(true); }
+            if (r.ok && j.token) { setHarnessToken(j.token); ST.cfg.harnessUrl = url; ST.cfg.harnessKind = "lantern"; ST.cfg.harnessLabel = activeName; ST.cfg.transport = "local-harness"; ST.enabled = true; ST.agentLabel = activeName; saveCfg(); refreshConnected(); closeConnectModal(); }
             else { msg.className = "ai-hint warn"; msg.textContent = j.error || "Pairing failed (HTTP " + r.status + ")"; }
           } catch (e) { msg.className = "ai-hint warn"; msg.textContent = "Could not reach " + url; }
         });
-        bind(body, "[data-huse]", "click", () => { ST.cfg.harnessUrl = body.querySelector("[data-hurl]").value.trim().replace(/\/$/, ""); ST.cfg.transport = "local-harness"; saveCfg(); refreshConnected(); closeConnectModal(); if (ST.connected) openDrawer(true); });
-        bind(body, "[data-hdisc]", "click", () => { setHarnessToken(""); refreshConnected(); draw(); });
+        bind(body, "[data-huse]", "click", () => { ST.cfg.harnessUrl = body.querySelector("[data-hurl]").value.trim().replace(/\/$/, ""); ST.cfg.harnessLabel = activeName; ST.cfg.transport = "local-harness"; ST.enabled = true; ST.agentLabel = activeName; saveCfg(); refreshConnected(); closeConnectModal(); });
+        bind(body, "[data-hdisc]", "click", () => { ST.enabled = false; ST.agentLabel = ""; setHarnessToken(""); refreshConnected(); openDrawer(false); draw(); });
       } else if (tab === "local-llm") {
         const models = (pr.endpoints || []).flatMap((e) => (e.models || []).map((m) => ({ url: e.url, model: m, label: e.name + ": " + m })));
         body.innerHTML = '<p class="ai-hint">Direct connection to Ollama (<code>:11434/v1</code>) or LM Studio (<code>:1234/v1</code>) with in-browser Lantern tools.</p>' +
@@ -976,35 +1055,36 @@
           (models.length ? field("Detected models", '<select data-lmdd="1">' + models.map((x) => '<option value="' + esc(x.url + "|" + x.model) + '"' + (x.model === ST.cfg.localLlmModel ? " selected" : "") + ">" + esc(x.label) + "</option>").join("") + "</select>") : "") +
           field("OpenAI-compatible base URL", '<input type="text" data-lmurl="1" value="' + esc(ST.cfg.localLlmUrl) + '">') +
           field("Model", '<input type="text" data-lmmod="1" value="' + esc(ST.cfg.localLlmModel || (models[0] ? models[0].model : "llama3.2")) + '">') +
-          '<div class="ai-row"><button type="button" class="ai-actbtn prim" data-lmsave="1">Connect Local LLM</button></div>';
+          '<div class="ai-row"><button type="button" class="ai-actbtn prim" data-lmsave="1">Connect Local LLM</button>' + (ST.connected && ST.cfg.transport === "local-llm" ? '<button type="button" class="ai-actbtn warn" data-lmdisc="1">Disconnect</button>' : "") + "</div>";
         bind(body, "[data-lmdd]", "change", (e) => { const [u, m] = e.target.value.split("|"); body.querySelector("[data-lmurl]").value = u; body.querySelector("[data-lmmod]").value = m; });
-        bind(body, "[data-lmsave]", "click", () => { ST.cfg.localLlmUrl = body.querySelector("[data-lmurl]").value.trim(); ST.cfg.localLlmModel = body.querySelector("[data-lmmod]").value.trim(); ST.cfg.transport = "local-llm"; saveCfg(); refreshConnected(); closeConnectModal(); openDrawer(true); });
+        bind(body, "[data-lmsave]", "click", () => { ST.cfg.localLlmUrl = body.querySelector("[data-lmurl]").value.trim(); ST.cfg.localLlmModel = body.querySelector("[data-lmmod]").value.trim(); ST.cfg.transport = "local-llm"; ST.enabled = true; ST.agentLabel = "Local LLM (" + ST.cfg.localLlmModel + ")"; saveCfg(); refreshConnected(); closeConnectModal(); });
+        bind(body, "[data-lmdisc]", "click", () => { ST.enabled = false; ST.agentLabel = ""; refreshConnected(); openDrawer(false); draw(); });
       } else if (tab === "openrouter") {
         const hasOr = !!getApiKey("openrouter");
         body.innerHTML = '<p class="ai-hint">Browser-native OpenRouter OAuth PKCE (S256). Works on HTTP/HTTPS or <code>lantern assist --serve</code>.</p>' +
           (isHttp() ? '<div class="ai-row"><button type="button" class="ai-actbtn prim" data-oroauth="1">' + (hasOr ? "Reconnect with OpenRouter OAuth" : "Sign in with OpenRouter") + "</button></div>" : '<p class="ai-hint warn">OAuth PKCE requires HTTP/HTTPS (run <code>lantern assist --serve</code> or static hosting). Paste a key below instead.</p>') +
           field("Model", '<input type="text" data-ormod="1" value="' + esc(ST.cfg.openrouterModel || "openrouter/free") + '">') +
           field("Or paste OpenRouter API key", '<input type="password" data-orkey="1" placeholder="sk-or-..." value="' + (hasOr ? "********" : "") + '">') +
-          '<label class="ai-check"><input type="checkbox" data-ortab="1"' + (ST.cfg.tabOnly ? " checked" : "") + '> Remember only for this tab</label><div class="ai-row"><button type="button" class="ai-actbtn prim" data-orsave="1">Save &amp; Use OpenRouter</button>' + (hasOr ? '<button type="button" class="ai-actbtn warn" data-orclr="1">Clear key</button>' : "") + "</div>";
+          '<label class="ai-check"><input type="checkbox" data-ortab="1"' + (ST.cfg.tabOnly ? " checked" : "") + '> Remember only for this tab</label><p class="ai-hint warn" data-ormsg="1" hidden></p><div class="ai-row"><button type="button" class="ai-actbtn prim" data-orsave="1">Connect OpenRouter</button>' + (hasOr ? '<button type="button" class="ai-actbtn warn" data-orclr="1">Disconnect / Clear key</button>' : "") + "</div>";
         bind(body, "[data-oroauth]", "click", () => { ST.cfg.openrouterModel = body.querySelector("[data-ormod]").value.trim() || "openrouter/free"; ST.cfg.tabOnly = body.querySelector("[data-ortab]").checked; saveCfg(); startOpenRouterOAuth(); });
-        bind(body, "[data-orsave]", "click", () => { const k = body.querySelector("[data-orkey]").value.trim(); ST.cfg.openrouterModel = body.querySelector("[data-ormod]").value.trim() || "openrouter/free"; ST.cfg.tabOnly = body.querySelector("[data-ortab]").checked; if (k && k !== "********") setApiKey("openrouter", k, ST.cfg.tabOnly); ST.cfg.transport = "openrouter"; saveCfg(); refreshConnected(); closeConnectModal(); if (ST.connected) openDrawer(true); });
-        bind(body, "[data-orclr]", "click", () => { setApiKey("openrouter", "", true); refreshConnected(); draw(); });
+        bind(body, "[data-orsave]", "click", () => { const k = body.querySelector("[data-orkey]").value.trim(), msg = body.querySelector("[data-ormsg]"); ST.cfg.openrouterModel = body.querySelector("[data-ormod]").value.trim() || "openrouter/free"; ST.cfg.tabOnly = body.querySelector("[data-ortab]").checked; if (k && k !== "********") setApiKey("openrouter", k, ST.cfg.tabOnly); if (!getApiKey("openrouter")) { msg.hidden = false; msg.textContent = "Sign in with OpenRouter or paste an API key first."; return; } ST.cfg.transport = "openrouter"; ST.enabled = true; ST.agentLabel = "OpenRouter (" + ST.cfg.openrouterModel + ")"; saveCfg(); refreshConnected(); closeConnectModal(); });
+        bind(body, "[data-orclr]", "click", () => { ST.enabled = false; ST.agentLabel = ""; setApiKey("openrouter", "", true); refreshConnected(); openDrawer(false); draw(); });
       } else {
         const pv = ST.cfg.apiProvider || "openrouter", hasK = !!getApiKey(pv);
         body.innerHTML = '<p class="ai-hint">Direct browser API key (OpenRouter, OpenAI, Anthropic direct-browser-access, Gemini).</p>' +
           field("Provider", '<select data-apip="1">' + ["openrouter", "openai", "anthropic", "gemini"].map((x) => '<option value="' + x + '"' + (pv === x ? " selected" : "") + ">" + x + "</option>").join("") + "</select>") +
           field("Model", '<input type="text" data-apim="1" value="' + esc(ST.cfg.apiModel || defaultModelFor(pv)) + '">') +
           field("API Key", '<input type="password" data-apik="1" placeholder="Paste API key" value="' + (hasK ? "********" : "") + '">') +
-          '<label class="ai-check"><input type="checkbox" data-apitab="1"' + (ST.cfg.tabOnly ? " checked" : "") + '> Remember only for this tab</label><div class="ai-row"><button type="button" class="ai-actbtn prim" data-apisave="1">Save &amp; Connect</button>' + (hasK ? '<button type="button" class="ai-actbtn warn" data-apiclr="1">Clear key</button>' : "") + "</div>";
+          '<label class="ai-check"><input type="checkbox" data-apitab="1"' + (ST.cfg.tabOnly ? " checked" : "") + '> Remember only for this tab</label><p class="ai-hint warn" data-apimsg="1" hidden></p><div class="ai-row"><button type="button" class="ai-actbtn prim" data-apisave="1">Connect</button>' + (hasK ? '<button type="button" class="ai-actbtn warn" data-apiclr="1">Disconnect / Clear key</button>' : "") + "</div>";
         bind(body, "[data-apip]", "change", (e) => { ST.cfg.apiProvider = e.target.value; ST.cfg.apiModel = defaultModelFor(ST.cfg.apiProvider); draw(); });
-        bind(body, "[data-apisave]", "click", () => { const p = body.querySelector("[data-apip]").value, k = body.querySelector("[data-apik]").value.trim(); ST.cfg.apiProvider = p; ST.cfg.apiModel = body.querySelector("[data-apim]").value.trim() || defaultModelFor(p); ST.cfg.tabOnly = body.querySelector("[data-apitab]").checked; if (k && k !== "********") setApiKey(p, k, ST.cfg.tabOnly); ST.cfg.transport = "api-key"; saveCfg(); refreshConnected(); closeConnectModal(); if (ST.connected) openDrawer(true); });
-        bind(body, "[data-apiclr]", "click", () => { setApiKey(pv, "", true); refreshConnected(); draw(); });
+        bind(body, "[data-apisave]", "click", () => { const p = body.querySelector("[data-apip]").value, k = body.querySelector("[data-apik]").value.trim(), msg = body.querySelector("[data-apimsg]"); ST.cfg.apiProvider = p; ST.cfg.apiModel = body.querySelector("[data-apim]").value.trim() || defaultModelFor(p); ST.cfg.tabOnly = body.querySelector("[data-apitab]").checked; if (k && k !== "********") setApiKey(p, k, ST.cfg.tabOnly); if (!getApiKey(p)) { msg.hidden = false; msg.textContent = "Paste an API key first."; return; } ST.cfg.transport = "api-key"; ST.enabled = true; ST.agentLabel = p + " (" + ST.cfg.apiModel + ")"; saveCfg(); refreshConnected(); closeConnectModal(); });
+        bind(body, "[data-apiclr]", "click", () => { ST.enabled = false; ST.agentLabel = ""; setApiKey(pv, "", true); refreshConnected(); openDrawer(false); draw(); });
       }
     }
     draw();
     Promise.all(["local-harness", "local-llm", "openrouter", "api-key"].map((id) => TRANSPORTS[id].probe().then((r) => {
       probes[id] = r;
-      if (id === "local-harness" && r.detected && r.url) { ST.cfg.harnessUrl = r.url; ST.cfg.harnessKind = r.kind || "lantern"; }
+      if (id === "local-harness" && r.detected && r.url) { ST.cfg.harnessUrl = r.url; ST.cfg.harnessKind = r.kind || "lantern"; if (r.harnessName) ST.cfg.harnessLabel = r.harnessName; }
       if (id === "local-llm" && r.detected && r.endpoints && r.endpoints[0] && !ST.cfg.localLlmModel && r.endpoints[0].models[0]) { ST.cfg.localLlmUrl = r.endpoints[0].url; ST.cfg.localLlmModel = r.endpoints[0].models[0]; }
     }).catch(() => { probes[id] = { detected: false, label: "Offline" }; }))).then(draw);
   }
@@ -1025,7 +1105,7 @@
     if ((!r1 && !r2) || !f) return closeSelPill();
     const a = +(r1 ? (r1.getAttribute("data-n") || r1.getAttribute("data-l")) : (r2.getAttribute("data-n") || r2.getAttribute("data-l")));
     const b = +(r2 ? (r2.getAttribute("data-n") || r2.getAttribute("data-l")) : a);
-    if (a) showSelPill(range.getBoundingClientRect(), { path: f.path, startLine: Math.min(a, b), endLine: Math.max(a, b), text: String(sel.toString()).trim() });
+    if (a) showSelPill(range.getBoundingClientRect(), { path: f.path, startLine: Math.min(a, b), endLine: Math.max(a, b), text: String(sel.toString()).trim() }, { x: e.clientX, y: e.clientY });
   }
   function handleKeyDown(e) {
     if (e.key !== "Escape") return;

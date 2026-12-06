@@ -921,7 +921,7 @@
       get: function () { return SET.imlabels ? "on" : "off"; }, set: function (v) { setLabels(v === "on"); } },
     { g: "Layout", id: "layout", label: "Layout", choices: [["panes", "Panes"], ["canvas", "Canvas"]], dflt: "panes",
       get: function () { return isCanvas() ? "canvas" : "panes"; }, set: function (v) { setLayout(v); } },
-    { g: "Layout", id: "fileView", label: "File lists", choices: [["auto", "auto"], ["compact", "compact"], ["list", "list"], ["cards", "cards"]], dflt: "auto" },
+    { g: "Layout", id: "fileView", label: "File lists", choices: [["list", "list"], ["compact", "compact"], ["cards", "cards"], ["auto", "auto"]], dflt: "list" },
     { g: "Layout", id: "panel", label: "Right pane", choices: [["on", "open"], ["off", "closed"]], dflt: "on", when: function () { return !isCanvas(); },
       get: function () { return SET.panel === false ? "off" : "on"; }, set: function (v) { if ((v === "on") !== (SET.panel !== false)) togglePanel(); } }
   ];
@@ -2272,9 +2272,10 @@
     return one(e.usedby, "Used by") + one(e.uses, "Uses");
   }
   function fileViewMode(count) {
-    var pref = vopt("fileView") || "auto";
+    var pref = vopt("fileView") || "list";
     if (pref === "compact" || pref === "list" || pref === "cards") return pref;
-    return count > 24 ? "compact" : count > 8 ? "list" : "cards";
+    if (pref === "auto") return count > 24 ? "compact" : count > 8 ? "list" : "cards";
+    return "list";
   }
   function fileBar(count, noun, mode) {
     return '<div class="fbar">' +
