@@ -747,6 +747,11 @@ class TestRustEndToEndPipeline(unittest.TestCase):
             self.assertFalse(any("internal_mix" in n for n in pub_names), pub_names)
             self.assertFalse(any("test_engine" in n for n in pub_names), pub_names)
 
+            # 4b. Cargo.toml manifests attach to their crate's cluster rather than spawning manifest-only concepts
+            by_cid = {c["id"]: set(c.get("members") or []) for c in (content.get("concepts") or [])}
+            self.assertIn("crates/core/Cargo.toml", by_cid.get("cluster-0", set()), by_cid)
+            self.assertIn("crates/cli/Cargo.toml", by_cid.get("cluster-0", set()), by_cid)
+
             # 5. Generated HTML builds cleanly
             self.assertTrue(os.path.isfile(html))
             self.assertGreater(os.path.getsize(html), 1024)

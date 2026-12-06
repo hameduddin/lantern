@@ -2516,20 +2516,26 @@
       '<button type="button" class="afoldall" data-afoldall="1">' + (allFolded ? "&#9656; Expand all layers" : "&#9662; Collapse all layers") + "</button></span>" +
       "</div>";
     var strip = vopt("archout") !== "off" && side.length ? '<div class="astrip"><div class="ast">Outside the layers</div>' + side.map(function (id) { return band(id, true, 0, 0); }).join("") + "</div>" : "";
-    return '<p class="hint">Point at a chip to see what it uses (marked &#8595;) and what uses it (marked &#8593;), with the number of links; click to keep it selected and look it up.</p>' +
+    return '<p class="hint">Point at a layer or chip to see what it uses (marked &#8595;) and what uses it (marked &#8593;), with the number of links; click a chip to keep it selected, or click a layer to expand it.</p>' +
       legend + '<div class="astack">' + depthRail + '<div class="abands">' + main + "</div></div>" + strip;
   }
-  // the chips and collapsed bands related to unit id: uses and used by, with counts
+  // the chips and bands related to unit or layer id: uses and used by, with counts
   function archRelate(id, on) {
     var view = $("view");
     if (!view.querySelectorAll) return;
     Array.prototype.forEach.call(view.querySelectorAll(".achip"), function (c) { c.classList.remove("hot", "uses", "usedby", "brkhot"); var cc = c.querySelector(".acc"); if (cc) cc.textContent = ""; });
-    Array.prototype.forEach.call(view.querySelectorAll(".aband"), function (b) { b.classList.remove("fuses", "fusedby", "fbrk"); var ft = b.querySelector(".afold-trace"); if (ft) ft.innerHTML = ""; });
+    Array.prototype.forEach.call(view.querySelectorAll(".aband"), function (b) { b.classList.remove("fhot", "fuses", "fusedby", "fbrk"); var ft = b.querySelector(".afold-trace"); if (ft) ft.innerHTML = ""; });
     view.classList.toggle("atrace", !!(on && id));
     if (!on || !id) return;
-    var deps = archDeps(archUnitOfFile);
-    var me = view.querySelector('.achip[data-au="' + cssq(id) + '"]');
-    if (me) me.classList.add("hot");
+    var isLayer = /^l:/.test(id);
+    var deps = archDeps(isLayer ? archLayerOfFile : archUnitOfFile);
+    if (isLayer) {
+      var mb = view.querySelector('.aband[data-al="' + cssq(id.slice(2)) + '"]');
+      if (mb) mb.classList.add("fhot");
+    } else {
+      var me = view.querySelector('.achip[data-au="' + cssq(id) + '"]');
+      if (me) me.classList.add("hot");
+    }
     var byLayer = {};
     Object.keys(deps).forEach(function (k) {
       var p = k.split(">"), n = depN(deps[k]);
@@ -2542,6 +2548,7 @@
         st[cls] += n;
         if (isBrk) st.brk += n;
       }
+      if (isLayer) return;
       var c = view.querySelector('.achip[data-au="' + cssq(other) + '"]');
       if (!c) return;
       c.classList.add(cls);
@@ -2566,9 +2573,14 @@
     v.addEventListener("mouseover", function (e) {
       if (!v.classList.contains("archmode")) return;
       var c = e.target.closest && e.target.closest(".achip[data-au]");
+      var id = c ? c.getAttribute("data-au") : null;
+      if (!id) {
+        var b = e.target.closest && (e.target.closest(".aband.folded[data-al]") || (e.target.closest(".abl") && e.target.closest(".aband[data-al]")));
+        if (b) id = "l:" + b.getAttribute("data-al");
+      }
       // between chips of the bands the last pointed chip stays lit, so the counts do not flicker
-      if (!c && e.target.closest && e.target.closest(".abands,.astrip")) return;
-      var id = c ? c.getAttribute("data-au") : ARCH.sel;
+      if (!id && e.target.closest && e.target.closest(".abands,.astrip")) return;
+      id = id || ARCH.sel;
       if (id !== ARCH.hover) { ARCH.hover = id; archRelate(id, !!id); }
     });
     v.addEventListener("mouseleave", function () { if (v.classList.contains("archmode")) { ARCH.hover = ARCH.sel; archRelate(ARCH.sel, !!ARCH.sel); } });

@@ -675,8 +675,48 @@ def concept_dossier(pkg_dir, max_symbols_per_cluster=8, max_docs=25):
 
     rem_other = sorted(f for f in inv if f not in assigned)
     if rem_other:
-        by_folder = {}
+        code_langs = {"cpp", "c", "python", "typescript", "javascript", "rust"}
+        cluster_gids = [gid for gid, g in groups.items() if g["kind"] == "cluster"]
+        folder_clusters = {}
+        for gid in cluster_gids:
+            for cf in groups[gid]["files"]:
+                fd = folder_of(cf)
+                fc = folder_clusters.setdefault(fd, Counter())
+                fc[gid] += 1
+        still_other = []
+        config_files = []
         for f in rem_other:
+            fd = folder_of(f)
+            best_gid = None
+            if fd in folder_clusters:
+                best_gid = min(folder_clusters[fd], key=lambda g: (-folder_clusters[fd][g], g))
+            elif inv[f].get("language") not in code_langs and fd != "(root)":
+                prefix = fd + "/"
+                sub_counts = Counter()
+                for gid in cluster_gids:
+                    n = sum(1 for cf in groups[gid]["files"] if cf.startswith(prefix))
+                    if n:
+                        sub_counts[gid] = n
+                if sub_counts:
+                    best_gid = min(sub_counts, key=lambda g: (-sub_counts[g], g))
+            if best_gid is not None:
+                groups[best_gid]["files"].append(f)
+                groups[best_gid]["files"].sort()
+                assigned[f] = best_gid
+            elif inv[f].get("language") not in code_langs:
+                config_files.append(f)
+            else:
+                still_other.append(f)
+        if config_files:
+            gid = "config"
+            while gid in groups:
+                gid += "x"
+            groups[gid] = {"id": gid, "kind": "folder", "files": sorted(config_files),
+                           "rule": "build manifests and configuration files"}
+            for f in config_files:
+                assigned[f] = gid
+        by_folder = {}
+        for f in still_other:
             by_folder.setdefault(folder_of(f), []).append(f)
         for folder, fs in sorted(by_folder.items()):
             slug = re.sub(r"[^a-z0-9]+", "-", folder.lower()).strip("-") or "root"

@@ -866,10 +866,11 @@ g.edge.allx:not(.hot) path, g.edge.allx:not(.hot) polygon { opacity: 0.45; }
 .aband.folded .abc { display: none; }
 .aband.folded .absum { display: flex; padding: 4px 10px; }
 #view.atrace .aband.folded { opacity: .55; transition: opacity .12s; }
-#view.atrace .aband.folded.fuses, #view.atrace .aband.folded.fusedby, #view.atrace .aband.folded.fbrk { opacity: 1; }
-#view.atrace .aband.folded.fuses .absum { background: var(--a-uses-bg, #f1f5fd); }
-#view.atrace .aband.folded.fusedby .absum { background: var(--a-usedby-bg, #fdf7ea); }
-#view.atrace .aband.folded.fbrk .absum { background: var(--a-brk-bg, #fdf0ee); }
+#view.atrace .aband.folded.fhot, #view.atrace .aband.folded.fuses, #view.atrace .aband.folded.fusedby, #view.atrace .aband.folded.fbrk { opacity: 1; }
+#view.atrace .aband.fhot { box-shadow: inset 0 0 0 1.5px var(--a-text, #1f2937); }
+#view.atrace .aband.fuses .absum, #view.atrace .aband.fuses .abc { background: var(--a-uses-bg, #f1f5fd); }
+#view.atrace .aband.fusedby .absum, #view.atrace .aband.fusedby .abc { background: var(--a-usedby-bg, #fdf7ea); }
+#view.atrace .aband.fbrk .absum, #view.atrace .aband.fbrk .abc { background: var(--a-brk-bg, #fdf0ee); }
 .afb.afmore { width: 100%; text-align: left; font: inherit; cursor: pointer; border-style: dashed; }
 .afb.afmore:hover { border-color: var(--accent); background: var(--accent-bg); }
 .astack { display: flex; align-items: stretch; gap: 10px; }

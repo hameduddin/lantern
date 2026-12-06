@@ -1131,16 +1131,34 @@ class _RustIndexer:
                     if alias != "_":
                         if not item_is_test or alias not in scope.extern_aliases:
                             scope.extern_aliases[alias] = cname
-                        if cname in self.crate_root_by_name:
+                        crate_info = self.graph.crate_by_root.get(mod_node.crate_root)
+                        canon_ec = crate_info.deps.get(cname, cname) if crate_info else cname
+                        target_root = self.crate_root_by_name.get(cname) or self.crate_root_by_name.get(canon_ec)
+                        if target_root:
                             self._bind_scope_submod(
                                 scope,
                                 alias,
-                                self.crate_root_by_name[cname],
+                                target_root,
                                 vis == "pub",
                                 item_is_test,
                             )
                     if not item_is_test:
                         self._record_external_crate(rel, mod_node, scope, cname, tokens[j + 2].line)
+                        crate_info = self.graph.crate_by_root.get(mod_node.crate_root)
+                        canon_ec = crate_info.deps.get(cname, cname) if crate_info else cname
+                        target_root = self.crate_root_by_name.get(cname) or self.crate_root_by_name.get(canon_ec)
+                        target_mod = self.graph.modules.get(target_root) if target_root else None
+                        if target_root and target_root != rel and not (target_mod and target_mod.is_test_scope):
+                            self.data.relationships.add(
+                                RelRec(
+                                    "includes",
+                                    src_path=rel,
+                                    dst_path=target_root,
+                                    site_path=rel,
+                                    site_line=tokens[j].line,
+                                    site_col=tokens[j].col,
+                                )
+                            )
                 i = (semi + 1) if semi is not None else end
                 continue
 
