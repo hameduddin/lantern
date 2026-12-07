@@ -2551,9 +2551,10 @@
         var b = x.p && brk[x.p] ? '<span class="brk">layer break: uses ' + esc(base(brk[x.p][0].to)) +
           (brk[x.p].length > 1 ? " and " + (brk[x.p].length - 1) + " more" : "") + "</span>" : "";
         var search = ((x.p || x.n.label) + " " + desc).toLowerCase();
+        var pin = revPinHtml(x.n.href, x.n.label);
         return '<a class="tile' + (b ? " hasbrk" : "") + '" href="' + esc(x.n.href) + '" data-node="' + esc(x.n.id) + '" data-fsearch="' + esc(search) + '"><span class="tn">' + esc(x.n.label) + staleTag(f) + "</span>" +
           (desc ? '<span class="td">' + esc(desc) + "</span>" : "") +
-          (meta.length || b ? '<span class="tm"><span class="tml">' + esc(meta.join(", ")) + (meta.length && b ? " &middot; " : "") + b + '</span><span class="tmc">' + esc(cmeta) + (b ? ' <span class="brk">!</span>' : "") + "</span></span>" : "") + "</a>";
+          (meta.length || b ? '<span class="tm"><span class="tml">' + esc(meta.join(", ")) + (meta.length && b ? " &middot; " : "") + b + '</span><span class="tmc">' + esc(cmeta) + (b ? ' <span class="brk">!</span>' : "") + "</span></span>" : "") + pin + "</a>";
       }).join("") + "</div></div>";
     });
     return h + "</div>" + endsLine(view);
@@ -3536,20 +3537,43 @@
     var edges = [], shapes = [];
     function arrow(d, cls) { edges.push('<path class="cfg-edge' + (cls ? " " + cls : "") + '" d="' + d + '" marker-end="url(#cfg-arr)"/>'); }
     function lbl(x, y, t, cls) { shapes.push('<text class="cfg-lbl' + (cls ? " " + cls : "") + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '">' + esc(t) + "</text>"); }
-    function drawBox(x, y, w, h, cls, title, sub, a, b, fold) {
+    function cfgNotePinSvg(px, py, hits, fpath, sym, a, b, isStart) {
+      if (!hits || !hits.length) return "";
+      var primary = hits[0];
+      var st = primary.status || "";
+      var bg = st === "reviewed" ? "#e6f4ea" : st === "question" ? "#eaf1fc" : st === "suspect" ? "#fdecea" : "#fef3c7";
+      var bd = st === "reviewed" ? "#2e7d32" : st === "question" ? "#2457a6" : st === "suspect" ? "#b42318" : "#d97706";
+      var fg = st === "reviewed" ? "#1b5e20" : st === "question" ? "#1a3f7a" : st === "suspect" ? "#8c1b12" : "#92400e";
+      var lbl = isStart ? sname(sym) : (fpath + ":" + a + (b && b !== a ? "-" + b : ""));
+      var tip = primary.body ? firstLine(primary.body, 120) : (st ? "Status: " + st.replace("_", " ") : "Note");
+      if (hits.length > 1) tip += " (+" + (hits.length - 1) + " more)";
+      var w = hits.length > 1 ? 26 : 18;
+      return '<g class="cfg-note-pin" data-rvcfg-t="' + esc(primary.target) + '" data-rvcfg-lbl="' + esc(lbl) + '" data-rvcfg-a="' + (a || 0) + '" data-rvcfg-b="' + (b || 0) + '">' +
+        "<title>" + esc(tip) + "</title>" +
+        '<rect class="cfg-np-bg" x="' + (px - w).toFixed(1) + '" y="' + py.toFixed(1) + '" width="' + w + '" height="16" rx="4" fill="' + bg + '" stroke="' + bd + '" stroke-width="1.2"/>' +
+        '<path d="M' + (px - w + 4).toFixed(1) + " " + (py + 3).toFixed(1) + "h8v7l-2.5 2.5h-5.5z\" fill=\"" + fg + '" fill-opacity=".18" stroke="' + fg + '" stroke-width="1.1" stroke-linejoin="round"/>' +
+        '<path d="M' + (px - w + 9.5).toFixed(1) + " " + (py + 10).toFixed(1) + "h2.5l-2.5 2.5z\" fill=\"" + fg + '" fill-opacity=".5"/>' +
+        (hits.length > 1 ? '<text x="' + (px - 6).toFixed(1) + '" y="' + (py + 11.5).toFixed(1) + '" font-size="9" font-weight="700" text-anchor="middle" fill="' + fg + '">' + hits.length + "</text>" : "") +
+        "</g>";
+    }
+    function drawBox(x, y, w, h, cls, title, sub, a, b, fold, isStart) {
+      var hits = revCfgNotesForRange(f, ir.sym, a, b, !!isStart);
       var g = '<g class="cfg-node ' + cls + '" data-a="' + (a || 0) + '" data-b="' + (b || 0) + '"' + (fold ? ' data-cfgfold="1"' : "") + '>';
       g += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + w + '" height="' + h + '" rx="' + (cls === "cfg-exit" || cls === "cfg-term" ? h / 2 : 7) + '"/>';
       g += '<text class="cfg-t" x="' + (x + w / 2).toFixed(1) + '" y="' + (y + (sub ? 18 : h / 2 + 4)).toFixed(1) + '">' + esc(title) + "</text>";
       if (sub) g += '<text class="cfg-s" x="' + (x + w / 2).toFixed(1) + '" y="' + (y + 33).toFixed(1) + '">' + esc(sub) + "</text>";
+      g += cfgNotePinSvg(x + w - 3, y - 5, hits, f.path, ir.sym, a, b, !!isStart);
       g += "</g>";
       shapes.push(g);
     }
     function drawDiamond(cx, y, w, h, title, a, b, cls) {
+      var hits = revCfgNotesForRange(f, ir.sym, a, b, false);
       var cy = y + h / 2, pts = cx.toFixed(1) + "," + y.toFixed(1) + " " + (cx + w / 2).toFixed(1) + "," + cy.toFixed(1) + " " +
         cx.toFixed(1) + "," + (y + h).toFixed(1) + " " + (cx - w / 2).toFixed(1) + "," + cy.toFixed(1);
       shapes.push('<g class="cfg-node ' + (cls || "cfg-dec") + '" data-a="' + (a || 0) + '" data-b="' + (b || 0) + '">' +
         '<polygon points="' + pts + '"/>' +
-        '<text class="cfg-t" x="' + cx.toFixed(1) + '" y="' + (cy + 4).toFixed(1) + '">' + esc(title) + "</text></g>");
+        '<text class="cfg-t" x="' + cx.toFixed(1) + '" y="' + (cy + 4).toFixed(1) + '">' + esc(title) + "</text>" +
+        cfgNotePinSvg(cx + w / 2 - 4, y + 2, hits, f.path, ir.sym, a, b, false) + "</g>");
     }
 
     function drawSeq(seqM, cx, y) {
@@ -3639,7 +3663,7 @@
     }
 
     var sy = pad;
-    drawBox(rootCx - startM.w / 2, sy, startM.w, startM.h, "cfg-term", startM.n.label, "", ir.sym.l, ir.sym.l);
+    drawBox(rootCx - startM.w / 2, sy, startM.w, startM.h, "cfg-term", startM.n.label, "", ir.sym.l, ir.sym.l, false, true);
     var bodyY = sy + startM.h + VG;
     if (bodyM.items.length) {
       arrow("M" + rootCx.toFixed(1) + " " + (sy + startM.h).toFixed(1) + " L" + rootCx.toFixed(1) + " " + bodyY.toFixed(1));
@@ -3652,10 +3676,11 @@
       '<defs><marker id="cfg-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="currentColor"/></marker></defs>' +
       '<g class="cfg-edges">' + edges.join("") + "</g><g class=\"cfg-shapes\">" + shapes.join("") + "</g></svg>";
   }
+  var FLOW_OPEN_SYM = null;
   function mountFlowBox(f, sym, openByDefault) {
     var slot = document.getElementById("flowslot");
     if (!slot || !sym || !hasFlowchart(f, sym)) return;
-    var state = { open: !!openByDefault, showChecks: false, expandAll: false };
+    var state = { open: !!(openByDefault || FLOW_OPEN_SYM === sym.id), showChecks: false, expandAll: false };
     function draw() {
       var ir = buildCfgIR(f, sym, state);
       var h = '<div class="flowbox' + (state.open ? " open" : "") + '"><div class="flowbar">' +
@@ -3674,13 +3699,26 @@
       h += "</div>";
       slot.innerHTML = h;
       var tog = slot.querySelector(".flowtog");
-      if (tog) tog.onclick = function () { state.open = !state.open; draw(); syncMargin(); };
+      if (tog) tog.onclick = function () { state.open = !state.open; FLOW_OPEN_SYM = state.open ? sym.id : null; draw(); syncMargin(); };
       var chk = slot.querySelector('[data-cfgchk="1"]');
       if (chk) chk.onchange = function () { state.showChecks = !!chk.checked; draw(); syncMargin(); };
       var exp = slot.querySelector('[data-cfgexp="1"]');
       if (exp) exp.onclick = function () { state.expandAll = !state.expandAll; draw(); syncMargin(); };
+      Array.prototype.forEach.call(slot.querySelectorAll(".cfg-note-pin"), function (pin) {
+        pin.onclick = function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          var rt = pin.getAttribute("data-rvcfg-t");
+          var rl = pin.getAttribute("data-rvcfg-lbl") || rt;
+          var pa = +pin.getAttribute("data-rvcfg-a") || 0, pb = +pin.getAttribute("data-rvcfg-b") || pa;
+          var rr = pin.getBoundingClientRect ? pin.getBoundingClientRect() : { left: 160, bottom: 140 };
+          var la = (rt.indexOf("file:") === 0 && pa) ? revLineAnchorFor(f.path, pa, pb) : null;
+          revOpenNoteView(rt, rl, { x: rr.left, y: rr.bottom + 6 }, { lineAnchor: la });
+        };
+      });
       Array.prototype.forEach.call(slot.querySelectorAll(".cfg-node"), function (nd) {
-        nd.onclick = function () {
+        nd.onclick = function (ev) {
+          if (ev && ev.target && ev.target.closest && ev.target.closest(".cfg-note-pin")) return;
           if (nd.getAttribute("data-cfgfold") === "1" && !state.expandAll) { state.expandAll = true; draw(); syncMargin(); return; }
           var a = +nd.getAttribute("data-a") || 0, b = +nd.getAttribute("data-b") || a;
           if (!a) return;
@@ -4488,6 +4526,7 @@
         n.el.style.fontSize = "";
       }
     });
+    syncDiagramPins();
   }
 
   // ------------------------------------------------------------------ zoom
@@ -5028,11 +5067,13 @@
     st.addEventListener("gesturechange", function (e) { e.preventDefault(); cvZoomAt(e.clientX, e.clientY, e.scale / g1); g1 = e.scale; });
     st.addEventListener("mousedown", function (e) {
       if (!CV || e.button !== 0 || CV.busy) return;
+      if (e.target && e.target.closest && e.target.closest(".rv-pin")) return;
       CV.drag = { x: e.clientX, y: e.clientY, vx: CV.vb.x, vy: CV.vb.y };
       CV.moved = false;
     });
     st.addEventListener("click", function (e) {
       if (!CV) return;
+      if (e.target && e.target.closest && e.target.closest(".rv-pin")) return;
       if (CV.moved) { e.preventDefault(); e.stopPropagation(); CV.moved = false; return; }
       var g = e.target.closest ? e.target.closest("g.node") : null;
       var n = g && CV.nodes.filter(function (x) { return x.g === g; })[0];
@@ -5251,6 +5292,7 @@
       }
       if (!fitted) el.style.fontSize = "8px";
       n.show = 1;
+      syncOneNodePin(n);
       return;
     }
     n.show = 1;
@@ -5262,6 +5304,7 @@
       el.innerHTML = '<div class="cvi">' + t + "</div>";
     }
     n.fit = n.show === 2 || !tries.length;
+    syncOneNodePin(n);
   }
   function cvSummary(d) {
     var h = d.href || "", m, txt = "";
@@ -6029,6 +6072,7 @@
     if (!target || target === "top") return "#";
     if (target.indexOf("concept:") === 0) return "#c/" + target.slice(8);
     if (target.indexOf("layer:") === 0) return "#l/" + target.slice(6);
+    if (target.indexOf("folder:") === 0) return "#d/" + target.slice(7);
     if (target.indexOf("file:") === 0) {
       var rest = target.slice(5);
       return rest.indexOf(":") > 0 ? "#code/" + rest : "#f/" + rest;
@@ -6145,14 +6189,243 @@
     if (done === total) return '<span class="rv-rollup" title="All ' + total + ' files reviewed">&#10003;</span>';
     return '<span class="rv-rollup partial" title="' + done + " of " + total + ' files reviewed">' + done + "/" + total + "</span>";
   }
+  var RV_NOTE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h10v8l-3 4H3V2z" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M10 10h3l-3 4v-4z" fill="currentColor" fill-opacity=".48"/><path d="M5.5 5.5h5M5.5 8h3.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
+  function revConceptScope(cid) {
+    var cids = {}, fpaths = {};
+    function walk(id) {
+      if (!id || cids[id] || !D.concepts[id]) return;
+      cids[id] = true;
+      var c = D.concepts[id];
+      (c.members || []).forEach(function (p) { fpaths[p] = true; });
+      (c.children || []).forEach(walk);
+    }
+    walk(cid);
+    return { cids: cids, fpaths: fpaths };
+  }
+  function revHasContent(r) {
+    return !!(r && (r.body || r.status || (r.tags && r.tags.length)));
+  }
+  function revTargetFilePath(t) {
+    if (!t) return "";
+    if (t.indexOf("file:") === 0) {
+      var rest = t.slice(5), m = /^(.+?):\d+$/.exec(rest);
+      return m ? m[1] : rest;
+    }
+    if (t.indexOf("region:") === 0) {
+      var r = t.slice(7), ci = r.lastIndexOf(":");
+      return ci > 0 ? r.slice(0, ci) : r;
+    }
+    if (t.indexOf("symbol:") === 0) {
+      var s = t.slice(7), at = s.lastIndexOf("@");
+      return at > 0 ? s.slice(at + 1) : "";
+    }
+    return "";
+  }
+  function revNestedNotesFor(target) {
+    if (!target || isMetaTarget(target)) return [];
+    var all = revAll(false).filter(revHasContent);
+    if (!all.length) return [];
+    if (target === "top") {
+      return all.filter(function (x) { return x.target !== "top"; });
+    }
+    if (target.indexOf("concept:") === 0) {
+      var sc = revConceptScope(target.slice(8));
+      return all.filter(function (x) {
+        if (x.target === target) return false;
+        if (x.target.indexOf("concept:") === 0) return !!sc.cids[x.target.slice(8)];
+        var fp = revTargetFilePath(x.target);
+        return !!(fp && sc.fpaths[fp]);
+      });
+    }
+    if (target.indexOf("layer:") === 0) {
+      var lid = target.slice(6), l = D.layers[lid];
+      if (!l) return [];
+      var lf = {};
+      (l.members || []).forEach(function (p) { lf[p] = true; });
+      return all.filter(function (x) {
+        if (x.target === target) return false;
+        var fp = revTargetFilePath(x.target);
+        return !!(fp && lf[fp]);
+      });
+    }
+    if (target.indexOf("folder:") === 0) {
+      var dir = target.slice(7).replace(/\/$/, "");
+      var dpfx = dir ? (dir + "/") : "";
+      return all.filter(function (x) {
+        if (x.target === target) return false;
+        var fp = revTargetFilePath(x.target);
+        return !!(fp && (!dpfx || fp.indexOf(dpfx) === 0));
+      });
+    }
+    if (target.indexOf("file:") === 0) {
+      var p = target.slice(5);
+      if (!p || /:\d+$/.test(p)) return [];
+      var lpfx = "file:" + p + ":", rpfx = "region:" + p + ":", spfx = "@" + p;
+      return all.filter(function (x) {
+        return x.target !== target && (x.target.indexOf(lpfx) === 0 || x.target.indexOf(rpfx) === 0 ||
+          (x.target.indexOf("symbol:") === 0 && x.target.slice(-spfx.length) === spfx));
+      });
+    }
+    return [];
+  }
+  function revNodeNoteInfo(href) {
+    if (!href || href.charAt(0) !== "#") return null;
+    var target = tid(href);
+    if (!target || isMetaTarget(target) || target === "top") return null;
+    var direct = revPrimary(target);
+    var hasDirect = revHasContent(direct);
+    var nested = revNestedNotesFor(target);
+    var count = (hasDirect ? 1 : 0) + nested.length;
+    if (!count) return null;
+    var st = (hasDirect && direct.status) ? direct.status : "";
+    if (!st) {
+      for (var i = 0; i < nested.length; i++) {
+        if (nested[i].status === "suspect" || nested[i].status === "question") { st = nested[i].status; break; }
+      }
+      if (!st && nested.length) st = nested[0].status || "";
+    }
+    var preview = (hasDirect && direct.body) ? firstLine(direct.body, 110)
+      : (hasDirect && direct.status ? ("Status: " + direct.status.replace("_", " "))
+        : (nested.length === 1 && nested[0].body ? firstLine(nested[0].body, 110)
+          : plural(nested.length, "note") + " inside"));
+    return { target: target, href: href, direct: hasDirect ? direct : null, nested: nested, count: count, status: st, preview: preview };
+  }
+  function revPinHtml(href, label) {
+    var info = revNodeNoteInfo(href);
+    if (!info) return "";
+    var cls = "rv-pin" + (info.status ? " st-" + info.status : "") + (!info.direct ? " nested" : "");
+    var tip = info.preview + " (click to open note)";
+    return '<button type="button" class="' + cls + '" data-rvpin="' + esc(info.target) + '" data-rvpinhref="' + esc(href) +
+      '" data-rvpinlbl="' + esc(label || info.target) + '" title="' + esc(tip) + '" aria-label="View note on ' + esc(label || info.target) + '">' +
+      RV_NOTE_SVG + (info.count > 1 ? "<span>" + info.count + "</span>" : "") + "</button>";
+  }
+  function syncOneNodePin(n) {
+    if (!n || !n.el || !n.el.querySelector) return;
+    var old = n.el.querySelector(".rv-pin");
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var href = (n.data && n.data.href) || n.href || "";
+    if (!href || (n.data && n.data.esc)) return;
+    var html = revPinHtml(href, (n.data && n.data.label) || "");
+    if (!html) return;
+    var tmp = document.createElement("span");
+    tmp.innerHTML = html;
+    if (tmp.firstChild) n.el.appendChild(tmp.firstChild);
+  }
+  function syncDiagramPins() {
+    if (DG && DG.nodes) DG.nodes.forEach(syncOneNodePin);
+    if (CV && CV.nodes) CV.nodes.forEach(syncOneNodePin);
+  }
+  function revCfgNotesForRange(f, sym, a, b, isStart) {
+    if (!f || !a) return [];
+    var lo = Math.min(a, b || a), hi = Math.max(a, b || a);
+    var fp = f.path, lpfx = "file:" + fp + ":", rpfx = "region:" + fp + ":";
+    var symT = (isStart && sym) ? ("symbol:" + sym.q + "@" + fp) : "";
+    return revAll(false).filter(function (r) {
+      if (!revHasContent(r)) return false;
+      if (symT && r.target === symT) return true;
+      if (r.target.indexOf(lpfx) === 0) {
+        var ln = parseInt(r.target.slice(lpfx.length), 10) || 0;
+        return ln >= lo && ln <= hi;
+      }
+      if (r.target.indexOf(rpfx) === 0) {
+        var m = /^(\d+)(?:-(\d+))?$/.exec(r.target.slice(rpfx.length));
+        if (!m) return false;
+        var ra = +m[1], rb = +(m[2] || m[1]);
+        return ra <= hi && rb >= lo;
+      }
+      return false;
+    });
+  }
+  function revTargetShortLabel(target) {
+    if (!target) return "";
+    if (target.indexOf("concept:") === 0) {
+      var c = D.concepts[target.slice(8)];
+      return c ? c.title : target.slice(8);
+    }
+    if (target.indexOf("layer:") === 0) {
+      var l = D.layers[target.slice(6)];
+      return l ? l.title : target.slice(6);
+    }
+    if (target.indexOf("folder:") === 0) return target.slice(7) || D.project.title;
+    if (target.indexOf("file:") === 0) {
+      var rest = target.slice(5), m = /^(.+?):(\d+)$/.exec(rest);
+      return m ? (base(m[1]) + " L" + m[2]) : base(rest);
+    }
+    if (target.indexOf("region:") === 0) {
+      var r = target.slice(7), ci = r.lastIndexOf(":");
+      return ci > 0 ? (base(r.slice(0, ci)) + " L" + r.slice(ci + 1)) : base(r);
+    }
+    if (target.indexOf("symbol:") === 0) {
+      var s = target.slice(7), at = s.lastIndexOf("@");
+      return at > 0 ? shortName(s.slice(0, at)) : shortName(s);
+    }
+    return target;
+  }
   function revRefreshAll() {
     buildOutline();
     render();
+    syncDiagramPins();
     if (LK.open) lkRender();
   }
   function revClosePopover() {
     if (REV.popEl && REV.popEl.parentNode) REV.popEl.parentNode.removeChild(REV.popEl);
     REV.popEl = null;
+    REV.popTarget = null;
+  }
+  function revOpenNoteView(target, label, anchor, opts) {
+    opts = opts || {};
+    if (REV.popEl && REV.popTarget === target && !opts.edit) { revClosePopover(); return; }
+    revClosePopover();
+    tipHide();
+    if (!target || typeof document === "undefined" || !document.body) return;
+    var r = revPrimary(target);
+    var hasDirect = revHasContent(r);
+    var nested = revNestedNotesFor(target);
+    if (opts.edit || (!hasDirect && !nested.length)) {
+      revOpenPopover(target, label, anchor, opts.lineAnchor || null);
+      return;
+    }
+    var st = (hasDirect && r.status) ? r.status : "";
+    var pop = document.createElement("div");
+    pop.className = "rv-pop" + (st ? " st-" + st : "");
+    var href = opts.href || revTargetHref(target, r);
+    var curHref = location.hash || "#";
+    var showGo = !!(href && href !== curHref);
+    var h = '<div class="rv-pop-head"><span class="rv-pop-title">' + RV_NOTE_SVG + "<span>" + esc(label || revTargetShortLabel(target)) + "</span></span>" +
+      '<span class="rv-pop-acts">' +
+      (st ? '<span class="rv-pill on st-' + esc(st) + '">' + esc(st.replace("_", " ")) + "</span>" : "") +
+      '<button type="button" class="rv-btn" data-rvpopedit="1">' + (hasDirect ? "Edit" : "+ Note") + "</button>" +
+      (showGo ? '<a class="rv-btn" href="' + esc(href) + '" data-rvpopgo="1">Open &rarr;</a>' : "") +
+      '<button type="button" class="rv-pop-close" data-rvpopx="1" aria-label="Close note">&times;</button></span></div>';
+    if (hasDirect) {
+      if (r.body) h += '<p class="rv-pop-body">' + esc(r.body) + "</p>";
+      else if (st) h += '<p class="small muted" style="margin:2px 0 6px">Marked as <b>' + esc(st.replace("_", " ")) + "</b> (no note text yet).</p>";
+      if (r.tags && r.tags.length) h += '<div class="rv-tags" style="margin-bottom:6px">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>";
+      if (r.updated_at) h += '<div class="small muted">' + esc(String(r.updated_at).slice(0, 10)) + (revIsStale(r) ? ' &middot; <span class="rv-stale">Changed since review</span>' : "") + "</div>";
+    }
+    if (nested.length) {
+      h += '<div class="rv-pop-sub"><h4>Notes inside (' + nested.length + ")</h4>" + nested.slice(0, 12).map(function (x) {
+        var nh = revTargetHref(x.target, x);
+        var nst = x.status ? (' <span class="rv-tag">' + esc(x.status.replace("_", " ")) + "</span>") : "";
+        return '<div class="rv-pop-subitem"><a href="' + esc(nh) + '" data-rvpopgo="1"><b>' + esc(revTargetShortLabel(x.target)) + "</b></a>" + nst +
+          (x.body ? ": " + esc(firstLine(x.body, 140)) : "") + "</div>";
+      }).join("") + (nested.length > 12 ? '<div class="small muted">+' + (nested.length - 12) + " more in Reviews</div>" : "") + "</div>";
+    }
+    pop.innerHTML = h;
+    var x0 = Math.max(8, Math.min((anchor && anchor.x) || 140, (window.innerWidth || 1200) - 395));
+    var y0 = Math.max(8, Math.min((anchor && anchor.y) || 120, (window.innerHeight || 800) - 260));
+    pop.style.left = x0 + "px"; pop.style.top = y0 + "px";
+    pop.addEventListener("click", function (e) {
+      if (e.target.closest && e.target.closest("[data-rvpopx]")) { revClosePopover(); return; }
+      if (e.target.closest && e.target.closest("[data-rvpopgo]")) { revClosePopover(); return; }
+      if (e.target.closest && e.target.closest("[data-rvpopedit]")) {
+        e.preventDefault();
+        revOpenPopover(target, label, anchor, opts.lineAnchor || null);
+      }
+    });
+    document.body.appendChild(pop);
+    REV.popEl = pop;
+    REV.popTarget = target;
   }
   function revLineAnchorFor(path, startLine, endLine) {
     var f = FILES[path];
@@ -6166,6 +6439,7 @@
   }
   function revOpenPopover(target, label, anchor, lineAnchor) {
     revClosePopover();
+    tipHide();
     if (!target || typeof document === "undefined" || !document.body) return;
     var r = revPrimary(target);
     var curSt = r ? (r.status || "") : "";
@@ -6212,6 +6486,7 @@
     });
     document.body.appendChild(pop);
     REV.popEl = pop;
+    REV.popTarget = target;
     var ta = pop.querySelector("textarea");
     if (ta) ta.focus();
   }
@@ -6903,8 +7178,10 @@
     var curSt = r ? (r.status || "") : "";
     var labels = { reviewed: "&#10003; Reviewed", question: "? Question", suspect: "! Suspect", follow_up: "Follow-up" };
     var hasNote = !!(r && r.body);
-    var chipLbl = curSt ? (labels[curSt] + (hasNote ? " &middot; Note" : "")) : (hasNote ? "Note" : "Review");
-    box.innerHTML = '<button type="button" class="rv-chip' + (curSt ? " st-" + curSt : "") + '" data-rvchip="1" aria-haspopup="true" aria-expanded="false" title="Review status and notes (r: reviewed, q: question)">' +
+    var chipLbl = curSt ? labels[curSt] : "Review";
+    box.innerHTML = '<button type="button" class="rv-note-btn' + (hasNote ? " has" : "") + '" data-rvedit="' + esc(target) + '" title="' + (hasNote ? "Edit your note on this item" : "Add a note on this item") + '">' +
+      RV_NOTE_SVG + "<span>" + (hasNote ? "Note" : "+ Note") + "</span></button>" +
+      '<button type="button" class="rv-chip' + (curSt ? " st-" + curSt : "") + '" data-rvchip="1" aria-haspopup="true" aria-expanded="false" title="Review status and notes (r: reviewed, q: question)">' +
       chipLbl + ' &#9662;</button><div class="rv-menu" role="menu" hidden>' +
       REV_STATUSES.map(function (s) {
         return '<button type="button" role="menuitem" class="' + (curSt === s[0] ? "on" : "") + '" data-rvst="' + s[0] + '" data-rvt="' + esc(target) + '">' +
@@ -6914,22 +7191,12 @@
       '<div class="rv-msep"></div>' +
       '<button type="button" role="menuitem" data-rvedit="' + esc(target) + '">' + (hasNote ? "Edit note..." : "+ Add note...") + "</button></div>";
   }
-  function revFileSubNotes(target) {
-    if (!target || target.indexOf("file:") !== 0) return [];
-    var p = target.slice(5);
-    if (!p || /:\d+$/.test(p)) return [];
-    var lpfx = "file:" + p + ":", rpfx = "region:" + p + ":";
-    return revAll(false).filter(function (x) {
-      return (x.target.indexOf(lpfx) === 0 || x.target.indexOf(rpfx) === 0) &&
-        (x.body || x.status || (x.tags && x.tags.length));
-    });
-  }
   function revNoteCardHtml(target) {
     if (isMetaTarget(target)) return "";
     var r = revPrimary(target);
     var editing = REV.editingTarget === target;
     var stale = revIsStale(r);
-    var sub = revFileSubNotes(target);
+    var sub = revNestedNotesFor(target);
     var hasMain = !!(r && (r.body || (r.tags && r.tags.length) || stale));
     if (!editing && !hasMain && !sub.length) return "";
     var h = '<div class="rv-top">';
@@ -6950,18 +7217,16 @@
         (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div>";
     }
     if (sub.length) {
-      var fp = target.slice(5);
+      var subTitle = target.indexOf("file:") === 0 ? ("Notes in this file (" + sub.length + ")") : ("Notes in this view (" + sub.length + ")");
       h += '<div class="rv-note-card" style="' + ((editing || hasMain) ? "margin-top:8px" : "") + '">' +
-        '<div class="rv-note-meta"><b>Notes in this file (' + sub.length + ')</b></div>' +
-        sub.map(function (x) {
-          var mL = /^file:.+:(\d+)$/.exec(x.target);
-          var mR = /^region:.+:(\d+-\d+)$/.exec(x.target);
-          var ln = mL ? mL[1] : (mR ? mR[1].split("-")[0] : "1");
-          var lbl = mL ? ("Line " + mL[1]) : (mR ? ("Lines " + mR[1]) : x.target);
+        '<div class="rv-note-meta">' + RV_NOTE_SVG + "<b>" + esc(subTitle) + "</b></div>" +
+        sub.slice(0, 15).map(function (x) {
+          var nh = revTargetHref(x.target, x);
+          var lbl = revTargetShortLabel(x.target);
           var stTag = x.status ? (' <span class="rv-tag">' + esc(x.status.replace("_", " ")) + "</span>") : "";
-          return '<p class="rv-note-text" style="margin-top:4px"><a href="#code/' + esc(fp) + ":" + ln + '"><b>' + esc(lbl) + "</b></a>" + stTag +
-            (x.body ? ": " + esc(x.body) : "") + "</p>";
-        }).join("") + "</div>";
+          return '<p class="rv-note-text" style="margin-top:4px"><a href="' + esc(nh) + '"><b>' + esc(lbl) + "</b></a>" + stTag +
+            (x.body ? ": " + esc(firstLine(x.body, 140)) : "") + "</p>";
+        }).join("") + (sub.length > 15 ? '<p class="small muted" style="margin-top:4px"><a href="#reviews">View all ' + sub.length + " notes &rarr;</a></p>" : "") + "</div>";
     }
     return h + "</div>";
   }
@@ -7571,8 +7836,45 @@
     v.addEventListener("mousedown", function (e) {
       var d = zoomBox();
       if (!d || e.button !== 0 || !d.contains(e.target)) return;
+      if (e.target && e.target.closest && e.target.closest(".rv-pin")) return;
       Z.drag = { x: e.clientX, y: e.clientY, zx: Z.x, zy: Z.y };
       Z.moved = false;
+    });
+    v.addEventListener("contextmenu", function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      // Right-click a diagram box, file tile, or CFG flowchart step to attach/edit a note directly
+      var cfgN = t.closest(".cfg-node");
+      if (cfgN && CODE && CODE.f) {
+        var ca = +cfgN.getAttribute("data-a") || 0, cb = +cfgN.getAttribute("data-b") || ca;
+        if (ca) {
+          e.preventDefault();
+          var cTgt = (cb > ca) ? ("region:" + CODE.f.path + ":" + ca + "-" + cb) : ("file:" + CODE.f.path + ":" + ca);
+          var cLbl = base(CODE.f.path) + " L" + ca + (cb > ca ? "-" + cb : "");
+          revOpenPopover(cTgt, cLbl, { x: e.clientX + 6, y: e.clientY + 6 }, revLineAnchorFor(CODE.f.path, ca, cb));
+          return;
+        }
+      }
+      var gn = t.closest(".diagram g.node");
+      if (gn && !gn.classList.contains("esc")) {
+        var nh = hrefOf(gn);
+        var nt = nh ? tid(nh) : "";
+        if (nt && !isMetaTarget(nt) && nt !== "top") {
+          e.preventDefault();
+          var nd = DG && DG.nodes ? DG.nodes.filter(function (x) { return x.g === gn; })[0] : null;
+          revOpenPopover(nt, (nd && nd.data && nd.data.label) || revTargetShortLabel(nt), { x: e.clientX + 6, y: e.clientY + 6 }, null);
+          return;
+        }
+      }
+      var tile = t.closest("a.tile[href]");
+      if (tile) {
+        var th = tile.getAttribute("href"), tt = th ? tid(th) : "";
+        if (tt && !isMetaTarget(tt)) {
+          e.preventDefault();
+          var tn = tile.querySelector(".tn");
+          revOpenPopover(tt, (tn && tn.textContent) || revTargetShortLabel(tt), { x: e.clientX + 6, y: e.clientY + 6 }, null);
+        }
+      }
     });
     window.addEventListener("mousemove", function (e) {
       if (CV && CV.drag) {
@@ -7806,6 +8108,17 @@
       if (t.closest("#ladmenu a")) closeLadderMenu();
       if (t.closest("[data-moreclose]") || t.closest("#moremenu a")) { closeMoreMenu(); if (t.closest("[data-moreclose]")) { e.preventDefault(); return; } }
       else if (!t.closest("#moremenu, g.node.esc.more, [data-afmore]")) closeMoreMenu();
+      if (REV.popEl && !t.closest(".rv-pop") && !t.closest("[data-rvpin]") && !t.closest(".cfg-note-pin") && !t.closest("[data-rvpopopen]")) {
+        revClosePopover();
+      }
+      var rvpin = t.closest("[data-rvpin]");
+      if (rvpin) {
+        e.preventDefault();
+        e.stopPropagation();
+        var pr = rvpin.getBoundingClientRect ? rvpin.getBoundingClientRect() : { left: 160, bottom: 140 };
+        revOpenNoteView(rvpin.getAttribute("data-rvpin"), rvpin.getAttribute("data-rvpinlbl"), { x: pr.left, y: pr.bottom + 6 }, { href: rvpin.getAttribute("data-rvpinhref") });
+        return;
+      }
       var lb = t.closest("[data-lkb]");
       if (lb) { e.preventDefault(); lkButton(lb); return; }
       // a box or connector of a diagram: a click goes there, Cmd or Ctrl and click looks it up here
