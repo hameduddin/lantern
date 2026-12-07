@@ -4324,7 +4324,7 @@
     var id = tid(href);
     return TABS.filter(function (t) { return t.render && (!t.when || t.when(id)); }).map(function (t) {
       return "<h3>" + esc(typeof t.label === "function" ? t.label(id) : t.label || t.id) + "</h3>" + t.render(href, id);
-    }).join("") + revBottomCardHtml(id);
+    }).join("");
   }
   registerBadge(function (id, fs) {
     var by = {};
@@ -4333,8 +4333,9 @@
   });
   window.Lantern = { registerTab: registerTab, registerAction: registerAction, registerBadge: registerBadge, factsFor: factsFor, id: tid };
   function setPanel(href, html) {
-    revRenderSideChip(tid(href));
-    $("panel").innerHTML = extTop(href) + html + extBottom(href);
+    var id = tid(href);
+    revRenderSideChip(id);
+    $("panel").innerHTML = extTop(href) + revNoteCardHtml(id) + html + extBottom(href);
     eqFit($("panel"));
     paint($("panel"));
   }
@@ -6900,8 +6901,8 @@
     var r = revPrimary(target);
     var curSt = r ? (r.status || "") : "";
     var labels = { reviewed: "&#10003; Reviewed", question: "? Question", suspect: "! Suspect", follow_up: "Follow-up" };
-    var chipLbl = curSt ? labels[curSt] : (r && r.body ? "Note" : "Review");
     var hasNote = !!(r && r.body);
+    var chipLbl = curSt ? (labels[curSt] + (hasNote ? " &middot; Note" : "")) : (hasNote ? "Note" : "Review");
     box.innerHTML = '<button type="button" class="rv-chip' + (curSt ? " st-" + curSt : "") + '" data-rvchip="1" aria-haspopup="true" aria-expanded="false" title="Review status and notes (r: reviewed, q: question)">' +
       chipLbl + ' &#9662;</button><div class="rv-menu" role="menu" hidden>' +
       REV_STATUSES.map(function (s) {
@@ -6912,14 +6913,14 @@
       '<div class="rv-msep"></div>' +
       '<button type="button" role="menuitem" data-rvedit="' + esc(target) + '">' + (hasNote ? "Edit note..." : "+ Add note...") + "</button></div>";
   }
-  function revBottomCardHtml(target) {
+  function revNoteCardHtml(target) {
     if (isMetaTarget(target)) return "";
     var r = revPrimary(target);
     var editing = REV.editingTarget === target;
     var stale = revIsStale(r);
     if (!editing && !(r && (r.body || (r.tags && r.tags.length) || stale))) return "";
     if (editing) {
-      return '<div class="rv-bottom"><div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b></div>' +
+      return '<div class="rv-top"><div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b></div>' +
         '<form class="rv-editor" data-rvform="' + esc(target) + '">' +
         '<textarea name="body" placeholder="Write your review note (stays in this browser unless exported)...">' + esc(r ? r.body : "") + "</textarea>" +
         '<input type="text" name="tags" placeholder="Tags (comma-separated, e.g. perf, safety)" value="' + esc(r && r.tags ? r.tags.join(", ") : "") + '">' +
@@ -6927,7 +6928,7 @@
         '<button type="button" class="rv-btn" data-rvcancel="1">Cancel</button>' +
         (r ? '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button>' : "") + "</div></form></div></div>";
     }
-    return '<div class="rv-bottom"><div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b><span>' + esc(String(r.updated_at || "").slice(0, 10)) + "</span>" +
+    return '<div class="rv-top"><div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b><span>' + esc(String(r.updated_at || "").slice(0, 10)) + "</span>" +
       (stale ? '<span class="rv-stale">Changed since review</span>' : "") +
       '<button type="button" class="rv-btn" style="margin-left:auto" data-rvedit="' + esc(target) + '">Edit</button>' +
       '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button></div>' +
@@ -7843,7 +7844,9 @@
         revRefreshAll();
         var rta = document.querySelector(".rv-editor textarea");
         if (rta) {
-          if (rta.scrollIntoView) rta.scrollIntoView({ block: "nearest" });
+          var pnl = $("panel");
+          if (pnl && rta.closest && rta.closest("#panel")) pnl.scrollTop = 0;
+          else if (rta.scrollIntoView) rta.scrollIntoView({ block: "nearest" });
           rta.focus();
         }
         return;

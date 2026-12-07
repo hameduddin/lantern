@@ -1080,7 +1080,7 @@ tr.rv-line-row td { padding: 4px 10px 6px 46px !important; background: var(--sur
 #help-btn { width: 30px; padding: 5px 0 !important; text-align: center; font-weight: 600; }
 #vopt-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; padding: 5px 0 !important; }
 
-/* Option B: quiet review chip in .sidehead + bottom note card */
+/* Quiet review chip in .sidehead + top note card in #panel */
 .side-rev { position: relative; margin-left: auto; display: flex; align-items: center; gap: 4px; }
 .rv-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 99px;
   background: var(--surface); color: var(--text-3); font-size: var(--fs-meta); cursor: pointer; white-space: nowrap; }
@@ -1097,8 +1097,8 @@ tr.rv-line-row td { padding: 4px 10px 6px 46px !important; background: var(--sur
 .rv-menu button:hover { background: var(--accent-bg); }
 .rv-menu button.on { font-weight: 600; color: var(--accent); }
 .rv-menu .rv-msep { height: 1px; margin: 4px 0; background: var(--line-2); }
-.rv-bottom { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
-.rv-bottom .rv-note-card { margin-top: 0; }
+.rv-top { margin: 4px 0 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line-2); }
+.rv-top .rv-note-card { margin-top: 0; background: var(--surface-2); }
 
 /* Commit Diff (#diff) page and outline change markers */
 .df-page { max-width: 1040px; margin: 0 auto; padding: 20px 24px 48px; }
