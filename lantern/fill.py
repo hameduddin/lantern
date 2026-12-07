@@ -443,6 +443,17 @@ def unit_of(ctx, i, notes_by_q):
             return (("inc",), "inc", None)
         if i in ctx.rs_mod_opens or i in ctx.rs_impl_headers:
             return (("nsline", i), "nsopen", None)
+    if ctx.lang == "java":
+        if re.match(r"^(?:package|import)\b", s):
+            return (("inc",), "inc", None)
+        # package-info.java annotations preceding a `package ...;` declaration
+        if s.startswith("@") and not ctx.type_at(i):
+            for nxt in range(i, min(len(ctx.lines), i + 10)):
+                ns = ctx.lines[nxt].strip()
+                if ns.startswith("package "):
+                    return (("inc",), "inc", None)
+                if ns and not ns.startswith(("@", "//", "/*", "*")):
+                    break
     t = ctx.type_at(i)
     if ctx.pp[i - 1]:
         if s.startswith("#include"):
@@ -662,6 +673,71 @@ def _rust_function_note(sig, kind):
     return f"A {kind} that {takes} and returns a value."
 
 
+def _strip_java_annotations(s):
+    """Strip Java annotations (`@Anno`, `@pkg.Anno(...)` with balanced parens/strings) from `s`."""
+    out = []
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if ch in ('"', "'"):
+            q = ch
+            j = i + 1
+            while j < n and s[j] != q:
+                j += 2 if s[j] == "\\" else 1
+            out.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if ch == "@" and not re.match(r"@\s*interface\b", s[i:]):
+            j = i + 1
+            while j < n and (s[j].isalnum() or s[j] in ("_", "$", ".")):
+                j += 1
+            while j < n and s[j].isspace():
+                j += 1
+            if j < n and s[j] == "(":
+                _, end = _rust_balanced_group(s, j, "(", ")")
+                j = end if end > j else j + 1
+            out.append(" ")
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return " ".join("".join(out).split()).strip()
+
+
+def _java_function_note(sig, kind, sym_kind):
+    """Summarize a Java method or constructor signature in plain English."""
+    cleaned = _strip_java_annotations(sig)
+    # Find the parameter list `(...)` at depth 0 (skipping leading `<...>` generics)
+    i, n = 0, len(cleaned)
+    paren_at = -1
+    while i < n:
+        c = cleaned[i]
+        if c == "<":
+            _, end = _rust_balanced_group(cleaned, i, "<", ">")
+            i = end if end > i else i + 1
+            continue
+        if c == "(":
+            paren_at = i
+            break
+        i += 1
+    if paren_at < 0:
+        if sym_kind == "constructor":
+            return "A constructor."
+        return f"A {kind}."
+    params_raw, _ = _rust_balanced_group(cleaned, paren_at, "(", ")")
+    if params_raw is None:
+        return f"A {kind}."
+    plist = _split_top_commas(params_raw)
+    pn = len(plist)
+    takes = "takes no parameters" if pn == 0 else ("takes one parameter" if pn == 1 else f"takes {pn} parameters")
+    # Return type lives before the method name (last word in `cleaned[:paren_at]`)
+    prefix = cleaned[:paren_at].strip()
+    before_name = re.sub(r"[A-Za-z_$][A-Za-z0-9_$]*\s*$", "", prefix).strip()
+    if sym_kind == "constructor" or re.search(r"\bvoid\b", before_name):
+        return f"A {kind} that {takes} and returns nothing."
+    return f"A {kind} that {takes} and returns a value."
+
+
 def standard_function_note(sym, lang="cpp"):
     """A note for a function without a written one: what the signature says in words, not its text."""
     sig = (sym["sig"] or "").strip()
@@ -680,6 +756,8 @@ def standard_function_note(sym, lang="cpp"):
         if ret.strip():
             return f"A {kind} that {takes} and returns a value."
         return f"A {kind} that {takes} and returns nothing."
+    if lang == "java":
+        return _java_function_note(sig, kind, sym["kind"])
     if lang == "python":
         m = re.match(r"^(?:async\s+)?(?:def\s+\w+)?\s*\((.*)\)\s*(?:->\s*(.+))?$", sig)
         if not m:
@@ -737,6 +815,32 @@ def preamble_note(ctx, a, b):
             mi = re.search(r'"([^"]+)"', s)
             if mi:
                 imps.append(mi.group(1).rsplit("/", 1)[-1])
+        parts = []
+        if pkg:
+            parts.append(f"declares package {pkg}")
+        if imps:
+            uniq = list(dict.fromkeys(imps))
+            shown = _join(uniq[:4]) + (f" and {len(uniq) - 4} more" if len(uniq) > 4 else "")
+            parts.append(f"imports {shown}")
+        return ("This section " + " and ".join(parts) + ".") if parts else "Package and import declarations."
+    if ctx.lang == "java":
+        pkg = ""
+        imps = []
+        for i in range(a, b + 1):
+            if ctx.kind[i - 1] != "code":
+                continue
+            s = ctx.lines[i - 1].strip()
+            mp = re.match(r"^package\s+([\w.]+)\s*;", s)
+            if mp:
+                pkg = mp.group(1)
+                continue
+            mi = re.match(r"^import\s+(?:static\s+)?([\w.*]+)\s*;", s)
+            if mi:
+                target = mi.group(1)
+                if target.endswith(".*"):
+                    imps.append(target[:-2].rsplit(".", 1)[-1] + ".*")
+                else:
+                    imps.append(target.rsplit(".", 1)[-1])
         parts = []
         if pkg:
             parts.append(f"declares package {pkg}")
@@ -1172,7 +1276,7 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     paths = [(r[0], r[1] or "cpp") for r in con.execute(
-        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python', 'typescript', 'javascript', 'rust', 'go') ORDER BY path", (cid,))]
+        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python', 'typescript', 'javascript', 'rust', 'go', 'java') ORDER BY path", (cid,))]
     cfg = resolve_config(config, repo=repo, knowledge=knowledge)
     s = settings(cfg)
     comments.configure(cfg.comments, cfg.comment_labels)

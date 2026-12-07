@@ -298,6 +298,7 @@
     if (lang === "cpp" || lang === "c") return "text/x-c++src";
     if (lang === "python") return "python";
     if (lang === "rust") return "rust";
+    if (lang === "java") return "text/x-java";
     return "text/plain";
   }
 

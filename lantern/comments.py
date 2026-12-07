@@ -198,6 +198,51 @@ def _scan_code_tail(text, str_state):
     return str_state, depth
 
 
+def _scan_java_tail(text, in_text_block):
+    """Advance Java text-block (\"\"\"...\"\"\") and block-comment state across a code fragment.
+    Returns (in_text_block, block_depth) left open at end of text."""
+    i, n = 0, len(text)
+    depth = 0
+    while i < n:
+        if in_text_block:
+            ch = text[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif text[i:i + 3] == '"""':
+                in_text_block = False
+                i += 3
+            else:
+                i += 1
+            continue
+        if depth > 0:
+            j = text.find("*/", i)
+            if j < 0:
+                return False, 1
+            depth = 0
+            i = j + 2
+            continue
+        ch = text[i]
+        if ch == "/" and text[i:i + 2] == "//":
+            break
+        if ch == "/" and text[i:i + 2] == "/*":
+            depth = 1
+            i += 2
+            continue
+        if ch == '"' and text[i:i + 3] == '"""':
+            in_text_block = True
+            i += 3
+            continue
+        if ch in ('"', "'"):
+            q = ch
+            i += 1
+            while i < n and text[i] != q:
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        i += 1
+    return in_text_block, depth
+
+
 def scan(lines, path, language=None):
     """Per line: 'blank', 'comment' (only a comment, block comments included) or 'code'."""
     if lines and (language or lines[0].startswith("#!")) and path not in _SEEN:
@@ -205,10 +250,18 @@ def scan(lines, path, language=None):
     sp = spec(path)
     blocks = sorted(_blocks(sp), key=lambda x: -len(x[0]))  # --[[ before --, /** before /*
     nest = sp.get("nest")
+    is_java = (language == "java") or path.endswith(".java")
     track_str = bool(nest and "//" in sp.get("line", []) and ["/*", "*/"] in sp.get("block", []))
     out, close, depth, opener, str_state = [], None, 0, None, None
+    java_tb = False
     for ln in lines:
         s = ln.strip()
+        if java_tb:
+            out.append("code")
+            java_tb, bd = _scan_java_tail(ln, True)
+            if bd > 0:
+                close, depth, opener = "*/", bd, "/*"
+            continue
         if str_state is not None:
             out.append("code")
             str_state, bd = _scan_code_tail(ln, str_state)
@@ -223,7 +276,11 @@ def scan(lines, path, language=None):
                 rest = rest.strip()
                 if rest and not _line_start(rest, rest, sp):
                     out[-1] = "code"
-                    if track_str:
+                    if is_java:
+                        java_tb, bd = _scan_java_tail(rest, False)
+                        if bd > 0:
+                            close, depth, opener = "*/", bd, "/*"
+                    elif track_str:
                         str_state, bd = _scan_code_tail(rest, None)
                         if bd > 0:
                             close, depth, opener = "*/", bd, "/*"
@@ -242,7 +299,11 @@ def scan(lines, path, language=None):
                 if d == 0:
                     rest = rest.strip()
                     kind = "comment" if not rest or _line_start(rest, rest, sp) else "code"
-                    if kind == "code" and track_str:
+                    if kind == "code" and is_java:
+                        java_tb, bd = _scan_java_tail(rest, False)
+                        if bd > 0:
+                            close, depth, opener = "*/", bd, "/*"
+                    elif kind == "code" and track_str:
                         str_state, bd = _scan_code_tail(rest, None)
                         if bd > 0:
                             close, depth, opener = "*/", bd, "/*"
@@ -251,7 +312,11 @@ def scan(lines, path, language=None):
                 break
         if kind is None:
             kind = "comment" if _line_start(s, ln, sp) else "code"
-            if kind == "code" and track_str:
+            if kind == "code" and is_java:
+                java_tb, bd = _scan_java_tail(ln, False)
+                if bd > 0:
+                    close, depth, opener = "*/", bd, "/*"
+            elif kind == "code" and track_str:
                 str_state, bd = _scan_code_tail(ln, None)
                 if bd > 0:
                     close, depth, opener = "*/", bd, "/*"

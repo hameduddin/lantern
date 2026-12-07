@@ -20,6 +20,7 @@ LANGUAGE_EXTENSIONS = {
     "javascript": [".js", ".jsx", ".mjs", ".cjs"],
     "rust": [".rs"],
     "go": [".go"],
+    "java": [".java"],
 }
 CXX = ("cpp", "c")
 TS_JS = ("typescript", "javascript")
@@ -98,6 +99,10 @@ class Config:
             return True
         if "go" in self.languages and (rel == "go.mod" or rel.endswith("/go.mod")):
             return True
+        if "java" in self.languages and os.path.basename(rel) in (
+            "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+        ):
+            return True
         if os.path.splitext(rel)[1].lower() in self.extensions():
             limit = self.language_paths.get(self.language_of(rel))
             if limit is None or match_any(rel, limit):
@@ -170,7 +175,7 @@ def detect_repo_languages(repo, compdb=None):
             break
     if not counts:
         return ["cpp"], found_compdb
-    non_cxx = [l for l in ("go", "rust", "python", "typescript", "javascript") if counts.get(l)]
+    non_cxx = [l for l in ("go", "rust", "java", "python", "typescript", "javascript") if counts.get(l)]
     cxx = [l for l in ("cpp", "c") if counts.get(l)]
     if non_cxx and not found_compdb:
         return non_cxx, ""

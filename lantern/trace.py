@@ -196,32 +196,54 @@ class TraceGraph:
                 ambiguous_files = base_hits
 
         if kind in ("auto", "symbol"):
+            def _fmt_ambig(hits: list[int]) -> str:
+                labels = [f"{self.symbols[i]['qualified_name']}@{self.symbols[i]['path']}" for i in hits[:6]]
+                if len(set(labels)) < len(labels):
+                    return ", ".join(
+                        f"{self.symbols[i]['qualified_name']}@{self.symbols[i]['path']} (id={i})" for i in hits[:6]
+                    )
+                return ", ".join(labels)
+
             if q.isdigit() and int(q) in self.symbols:
                 return "symbol", int(q)
             if "@" in q:
                 name_part, path_part = q.rsplit("@", 1)
-                hits = [
+                in_path = [
                     sid for sid, s in self.symbols.items()
-                    if (s["qualified_name"] == name_part or s["name"] == name_part)
-                    and (s["path"] == path_part or s["path"].endswith("/" + path_part))
+                    if s["path"] == path_part or s["path"].endswith("/" + path_part)
                 ]
+                hits = [sid for sid in in_path if self.symbols[sid]["qualified_name"] == name_part]
+                if not hits and ("." in name_part or "::" in name_part):
+                    hits = [
+                        sid for sid in in_path
+                        if self.symbols[sid]["qualified_name"].endswith("." + name_part)
+                        or self.symbols[sid]["qualified_name"].endswith("::" + name_part)
+                    ]
+                if not hits:
+                    hits = [sid for sid in in_path if self.symbols[sid]["name"] == name_part]
                 if len(hits) == 1:
                     return "symbol", hits[0]
                 if len(hits) > 1:
-                    sample = ", ".join(f"{self.symbols[i]['qualified_name']}@{self.symbols[i]['path']}" for i in hits[:6])
-                    raise TraceError(f"ambiguous symbol {raw!r}; matches: {sample}")
+                    raise TraceError(f"ambiguous symbol {raw!r}; matches (use numeric id): {_fmt_ambig(hits)}")
             q_hits = [sid for sid, s in self.symbols.items() if s["qualified_name"] == q]
             if len(q_hits) == 1:
                 return "symbol", q_hits[0]
             if len(q_hits) > 1:
-                sample = ", ".join(f"{self.symbols[i]['qualified_name']}@{self.symbols[i]['path']}" for i in q_hits[:6])
-                raise TraceError(f"ambiguous symbol {raw!r}; disambiguate with name@path: {sample}")
+                raise TraceError(f"ambiguous symbol {raw!r}; disambiguate with name@path or id: {_fmt_ambig(q_hits)}")
+            if "." in q or "::" in q:
+                suf_hits = [
+                    sid for sid, s in self.symbols.items()
+                    if s["qualified_name"].endswith("." + q) or s["qualified_name"].endswith("::" + q)
+                ]
+                if len(suf_hits) == 1:
+                    return "symbol", suf_hits[0]
+                if len(suf_hits) > 1:
+                    raise TraceError(f"ambiguous symbol {raw!r}; disambiguate with name@path or id: {_fmt_ambig(suf_hits)}")
             n_hits = [sid for sid, s in self.symbols.items() if s["name"] == q]
             if len(n_hits) == 1:
                 return "symbol", n_hits[0]
             if len(n_hits) > 1:
-                sample = ", ".join(f"{self.symbols[i]['qualified_name']}@{self.symbols[i]['path']}" for i in n_hits[:6])
-                raise TraceError(f"ambiguous symbol {raw!r}; disambiguate with name@path: {sample}")
+                raise TraceError(f"ambiguous symbol {raw!r}; disambiguate with name@path or id: {_fmt_ambig(n_hits)}")
 
         if ambiguous_files:
             raise TraceError(f"ambiguous file {raw!r}; matches: {', '.join(ambiguous_files[:8])}")

@@ -81,7 +81,7 @@ Create starter files with:
 
 Sections in lantern.toml:
   [project]       name = "myproject"
-  [index]         languages = ["python", "go", "rust", "cpp", "c", "typescript", "javascript"]
+  [index]         languages = ["python", "go", "rust", "java", "cpp", "c", "typescript", "javascript"]
                   indexer = "auto" | "scip-clang" | "libclang"
                   compdb = "build/compile_commands.json"
                   jobs = 0

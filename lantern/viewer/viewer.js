@@ -541,7 +541,7 @@
   // Where the own name starts in a qualified name: after the last scope separator outside brackets,
   // "::" in C and C++, "." in Python (lang is the file's language); -1 when there is none
   function qualSplit(q, lang) {
-    var dot = lang === "python" || lang === "typescript" || lang === "javascript", depth = 0, at = -1;
+    var dot = lang === "python" || lang === "typescript" || lang === "javascript" || lang === "go" || lang === "java", depth = 0, at = -1;
     for (var i = 0; i < q.length; i++) {
       var c = q.charAt(i);
       if (c === "<" || c === "(" || c === "[") depth++;
@@ -3020,6 +3020,7 @@
   var JS_KW = words("abstract as async await break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in instanceof interface keyof let namespace new null of override private protected public readonly require return satisfies set static super switch this throw true try type typeof undefined var void while with yield");
   var RS_KW = words("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while");
   var GO_KW = words("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false iota nil");
+  var JAVA_KW = words("abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package permits private protected public record return sealed short static strictfp super switch synchronized this throw throws transient try var void volatile while yield true false null");
   function words(s) { var o = {}; s.split(" ").forEach(function (w) { o[w] = 1; }); return o; }
   function langOf(path) {
     var ext = (path.split(".").pop() || "").toLowerCase();
@@ -3028,6 +3029,7 @@
     if (/^(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(ext)) return "js";
     if (ext === "rs") return "rs";
     if (ext === "go") return "go";
+    if (ext === "java") return "java";
     if (/^(toml|sh|cmake|txt|yml|yaml)$/.test(ext) || base(path) === "CMakeLists.txt") return "hash";
     return "plain";
   }
@@ -3055,13 +3057,25 @@
     return best;
   }
   function lineHtml(text, lang, occs, state, f) {
-    var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : lang === "js" ? JS_KW : lang === "rs" ? RS_KW : lang === "go" ? GO_KW : CPP_KW;
+    var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : lang === "js" ? JS_KW : lang === "rs" ? RS_KW : lang === "go" ? GO_KW : lang === "java" ? JAVA_KW : CPP_KW;
     var at = {};
     (occs || []).forEach(function (o) { at[o[1] - 1] = o; });
     function span(cls, s) { return '<span class="' + cls + '">' + s + "</span>"; }
     if (lang === "plain") return imLinks(esc(text));
     while (i < n) {
       if (state.raw) {
+        if (lang === "java" && state.raw === '"""') {
+          var jk = i, closed = false;
+          while (jk < n) {
+            if (text[jk] === "\\" && jk + 1 < n) { jk += 2; continue; }
+            if (text.slice(jk, jk + 3) === '"""') { jk += 3; closed = true; break; }
+            jk += 1;
+          }
+          out += span("s", esc(text.slice(i, jk)));
+          if (closed) state.raw = null;
+          i = jk;
+          continue;
+        }
         var re = text.indexOf(state.raw, i);
         var rj = re < 0 ? n : re + state.raw.length;
         out += span("s", esc(text.slice(i, rj)));
@@ -3090,7 +3104,7 @@
         continue;
       }
       var ch = text[i], rest = text.slice(i);
-      var cLike = lang === "c" || lang === "js" || lang === "rs" || lang === "go";
+      var cLike = lang === "c" || lang === "js" || lang === "rs" || lang === "go" || lang === "java";
       if (cLike && rest.indexOf("//") === 0 || (!cLike && ch === "#")) {
         out += span("c", imLinks(esc(rest)));
         break;
@@ -3147,6 +3161,27 @@
         i = gj;
         continue;
       }
+      if (lang === "java" && rest.indexOf('"""') === 0) {
+        var jk2 = i + 3, closed2 = false;
+        while (jk2 < n) {
+          if (text[jk2] === "\\" && jk2 + 1 < n) { jk2 += 2; continue; }
+          if (text.slice(jk2, jk2 + 3) === '"""') { jk2 += 3; closed2 = true; break; }
+          jk2 += 1;
+        }
+        out += span("s", esc(text.slice(i, jk2)));
+        if (!closed2) state.raw = '"""';
+        i = jk2;
+        continue;
+      }
+      if (lang === "java" && ch === "@") {
+        var ja = /^@[A-Za-z_$][A-Za-z0-9_$]*/.exec(rest);
+        if (ja && ja[0] !== "@interface") {
+          if (at[i + 1]) { out += span("pp", "@"); i += 1; continue; }
+          out += span("pp", esc(ja[0]));
+          i += ja[0].length;
+          continue;
+        }
+      }
       if (ch === '"' || (lang !== "rs" && ch === "'") || (lang === "js" && ch === "`")) {
         var k = i + 1;
         while (k < n && text[k] !== ch) k += text[k] === "\\" ? 2 : 1;
@@ -3158,7 +3193,7 @@
         var m = /^#\s*[A-Za-z_]+/.exec(rest);
         if (m) { out += span("pp", esc(m[0])); i += m[0].length; continue; }
       }
-      var id = (lang === "js" ? /^[A-Za-z_$][A-Za-z0-9_$]*/ : /^[A-Za-z_][A-Za-z0-9_]*/).exec(rest);
+      var id = ((lang === "js" || lang === "java") ? /^[A-Za-z_$][A-Za-z0-9_$]*/ : /^[A-Za-z_][A-Za-z0-9_]*/).exec(rest);
       if (id) {
         var w = id[0], o = at[i], piece, sm = kw[w] ? -1 : smAt(f, w, text, i);
         if (o && D.symbols[o[3]]) {

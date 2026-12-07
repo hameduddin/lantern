@@ -1,6 +1,6 @@
 # Lantern
 
-Lantern indexes a codebase (Python, Go, Rust, TypeScript/JavaScript, C/C++) into SQLite and builds
+Lantern indexes a codebase (Python, Go, Rust, Java, TypeScript/JavaScript, C/C++) into SQLite and builds
 an offline interactive HTML viewer (chunked `.lantern/site/` or single-file `.lantern/lantern.html`,
 zero network, zero CDN) that goes from the big picture down to every line:
 
@@ -32,13 +32,16 @@ lantern diff HEAD~1 --build --open          # embed diff into the viewer and ope
 
 lantern trace src/core.py                   # multi-hop upstream blast radius (impact)
 lantern trace src/cli.py src/storage.py     # shortest directed dependency paths
+
+lantern mcp . --print-config                # print MCP config snippet for Claude Code / Cursor / Codex
+lantern mcp .                               # start read-only local MCP stdio server for AI agents
 ```
 
 ## Install
 
 Requirements: Python 3.11 or newer (**stdlib only** for runtime), `git`, and optional tools:
 
-* **Python, Go, Rust, TypeScript/JavaScript:** built-in pure-stdlib indexers (no external tools required).
+* **Python, Go, Rust, Java, TypeScript/JavaScript:** built-in pure-stdlib indexers (no external tools required).
 * **C and C++:** libclang via Homebrew LLVM (`brew install llvm`, change with `index.llvm_prefix`) or **scip-clang** when `indexer = "auto"` finds it on `PATH`, plus a `compile_commands.json`.
 * **Graphviz** (`brew install graphviz`): lays out interactive vector diagrams; without it, Lantern falls back cleanly to lists.
 * **TeX** (`latex` and `dvisvgm`, e.g. MacTeX): renders LaTeX equations to inline SVG; without it, equations show their LaTeX source.
@@ -59,6 +62,7 @@ Everyday commands:
 Feature commands:
   lantern diff [A] [B]    Compare commits or DBs (--markdown, --out, --fail-on-layer-break, --build)
   lantern trace <A> [B]   Multi-hop blast radius (impact) or shortest call/dependency path
+  lantern mcp [path]      Start read-only local MCP stdio server (--print-config for client JSON)
   lantern reviews         Export or merge reader review notes and status flags
   lantern extract         Extract embedded or sidecar archives from a built page
 ```
@@ -75,6 +79,7 @@ Run `lantern --help-all` or `lantern help plumbing` to list all low-level plumbi
 * **Reader Reviews (`#reviews`):** mark files, symbols, lines, regions, concepts, or equations as `Reviewed`, `Question`, `Suspect`, or `Follow-up`, attach notes (`r` / `q` shortcuts or right-click), carry them across rebuilds, and export/import as JSON or merged DB ZIPs.
 * **Project Docs (`#docs`) & Statistics (`#stats`):** browse repository Markdown/text docs and codebase/coverage metrics offline.
 * **In-viewer AI assistant:** connect via `lantern assist` (Claude Code, Codex, Gemini CLI, OpenCode, ACP agents, Ollama/LM Studio, or OpenAI-compatible endpoints) or browser-direct providers for context-aware explanations, traces, and spatial annotations.
+* **Local MCP server (`lantern mcp`):** exposes Lantern's architecture, search, file/symbol context, multi-hop trace, and structural commit diff directly to external coding agents (Claude Code, Cursor, Codex, etc.) over stdio JSON-RPC 2.0, strictly read-only with automatic reload after `lantern update`. Tools: `lantern_overview`, `lantern_search`, `lantern_file_context`, `lantern_symbol_context`, `lantern_trace_impact`, `lantern_trace_paths`, `lantern_diff`. Run `lantern mcp . --print-config` to generate the client config snippet.
 
 For vesuvius (config and knowledge in `docs/lantern` of the vesuvius repo):
 

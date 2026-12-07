@@ -9,7 +9,7 @@ import subprocess
 import time
 
 from lantern import backends, plugins
-from lantern.backends import go_backend, python_backend, ts_backend
+from lantern.backends import go_backend, java_backend, python_backend, ts_backend
 from lantern.backends import rust as rust_backend
 from lantern.config import CXX, TS_JS, load_config
 from lantern.model import IndexData, RelRec
@@ -74,6 +74,12 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
         log('hint: found Cargo.toml; add languages = ["rust"] under [index] in lantern.toml')
     if not files and "go" not in cfg.languages and os.path.isfile(os.path.join(repo, "go.mod")):
         log('hint: found go.mod; add languages = ["go"] under [index] in lantern.toml')
+    if not files and "java" not in cfg.languages and (
+        os.path.isfile(os.path.join(repo, "pom.xml"))
+        or os.path.isfile(os.path.join(repo, "build.gradle"))
+        or os.path.isfile(os.path.join(repo, "build.gradle.kts"))
+    ):
+        log('hint: found pom.xml/build.gradle; add languages = ["java"] under [index] in lantern.toml')
     t0 = time.time()
     data = None
     if any(lang in CXX for lang in cfg.languages):
@@ -98,6 +104,11 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
         if go_files:
             go = go_backend.run(repo, cfg, go_files, log)
             data = go if data is None else merge(data, go)
+    if "java" in cfg.languages:
+        java_files = [p for p in files if cfg.language_of(p) == "java"]
+        if java_files:
+            jv = java_backend.run(repo, cfg, java_files, log)
+            data = jv if data is None else merge(data, jv)
     if data is None:
         data = IndexData(indexer="none")
     shown = data.warnings if max_warnings is None else data.warnings[:max_warnings]

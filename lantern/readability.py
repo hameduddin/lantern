@@ -409,7 +409,8 @@ INCLUDE_CPP = re.compile(r"^\s*#\s*include\b")
 INCLUDE_PY = re.compile(r"^(?:import\s|from\s+\S+\s+import\b)")
 INCLUDE_RS = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:use\b|extern[ \t]+crate\b|mod[ \t]+\w+[ \t]*;)")
 INCLUDE_GO = re.compile(r"^[ \t]*import\b")
-INCLUDE_BY_LANG = {"py": INCLUDE_PY, "rs": INCLUDE_RS, "go": INCLUDE_GO, "cpp": INCLUDE_CPP}
+INCLUDE_JAVA = re.compile(r"^[ \t]*import\b")
+INCLUDE_BY_LANG = {"py": INCLUDE_PY, "rs": INCLUDE_RS, "go": INCLUDE_GO, "java": INCLUDE_JAVA, "cpp": INCLUDE_CPP}
 # Error-check and logging calls: generic forms plus those of well-known libraries (defaults); a project adds
 # its own under [conventions] check_calls and log_calls in lantern.toml (see configure).
 CHECK_NAMES = [r"check", r"CHECK_\w+", r"[A-Z][A-Z0-9]*_CHECK\w*", r"PetscCall\w*", r"PetscCheck\w*",
@@ -443,7 +444,9 @@ LOG_RS_DEFAULT = re.compile(
     r"(?:std::)?(?:eprintln|println|dbg)|trace|debug|info|warn|error)!\s*[(\[{]")
 LOG_RS = LOG_RS_DEFAULT
 LOG_GO = re.compile(r"^(?:fmt\.(?:Print|Printf|Println|Fprint|Fprintf|Fprintln)|log\.(?:Print|Printf|Println|Fatal|Fatalf)|slog\.(?:Debug|Info|Warn|Error))\s*\(")
-LOG_BY_LANG = {"py": LOG_PY, "rs": LOG_RS, "go": LOG_GO, "cpp": LOG_CPP}
+LOG_JAVA = re.compile(r"^(?:System\.(?:out|err)\.(?:print|println|printf)|(?:log|logger|LOG|LOGGER)\.(?:trace|debug|info|warn|error|fine|finer|finest|warning|severe))\s*\(")
+LOG_JAVA_DEFAULT = LOG_JAVA
+LOG_BY_LANG = {"py": LOG_PY, "rs": LOG_RS, "go": LOG_GO, "java": LOG_JAVA, "cpp": LOG_CPP}
 CHECK_BY_LANG = {"rs": [CHECK_RS], "cpp": [CHECK_CALL, CHECK_ASSIGN]}
 
 # The LaTeX conventions of the math notes (defaults; [math] in lantern.toml overrides): a file section
@@ -458,7 +461,7 @@ MATH_DEFAULT = dict(MATH)
 
 def configure(cfg):
     """Apply a project's [conventions] and [math] (lantern.config.Config) to the readers of this module."""
-    global CHECK_CALL, LOG_CPP, CHECK_RS, LOG_RS
+    global CHECK_CALL, LOG_CPP, CHECK_RS, LOG_RS, LOG_JAVA
     from lantern import comments
 
     comments.configure(getattr(cfg, "comments", None), getattr(cfg, "comment_labels", None))
@@ -468,8 +471,10 @@ def configure(cfg):
         CHECK_RS_DEFAULT.pattern + "".join(r"|^(?:" + p + r")(?:\s*!)?\s*[(\[{]" for p in cfg.check_calls))
     LOG_RS = re.compile(
         LOG_RS_DEFAULT.pattern + "".join(r"|^(?:" + p + r")(?:\s*!)?\s*[(\[{]" for p in cfg.log_calls))
+    LOG_JAVA = re.compile(LOG_JAVA_DEFAULT.pattern + "".join("|^(?:" + p + r")\s*\(" for p in cfg.log_calls))
     LOG_BY_LANG["cpp"] = LOG_CPP
     LOG_BY_LANG["rs"] = LOG_RS
+    LOG_BY_LANG["java"] = LOG_JAVA
     CHECK_BY_LANG["cpp"] = [CHECK_CALL, CHECK_ASSIGN]
     CHECK_BY_LANG["rs"] = [CHECK_RS]
     MATH.clear()
@@ -508,6 +513,8 @@ def _boilerplate_lang(path, language=None):
         return "rs"
     if language == "go" or path.endswith(".go"):
         return "go"
+    if language == "java" or path.endswith(".java"):
+        return "java"
     return "cpp"
 
 
