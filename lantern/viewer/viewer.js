@@ -4291,6 +4291,7 @@
     if (r.t === "concept") return "concept:" + r.id;
     if (r.t === "layer") return "layer:" + r.id;
     if (r.t === "layers") return "layers";
+    if (r.t === "folder") return "folder:" + r.path;
     if (r.t === "file") return "file:" + r.path;
     if (r.t === "code") return "file:" + r.path + (r.line ? ":" + r.line : "");
     if (r.t === "symbol") { var s = D.symbols[r.id]; return "symbol:" + s.q + "@" + D.files[s.f].path; }
@@ -6913,27 +6914,56 @@
       '<div class="rv-msep"></div>' +
       '<button type="button" role="menuitem" data-rvedit="' + esc(target) + '">' + (hasNote ? "Edit note..." : "+ Add note...") + "</button></div>";
   }
+  function revFileSubNotes(target) {
+    if (!target || target.indexOf("file:") !== 0) return [];
+    var p = target.slice(5);
+    if (!p || /:\d+$/.test(p)) return [];
+    var lpfx = "file:" + p + ":", rpfx = "region:" + p + ":";
+    return revAll(false).filter(function (x) {
+      return (x.target.indexOf(lpfx) === 0 || x.target.indexOf(rpfx) === 0) &&
+        (x.body || x.status || (x.tags && x.tags.length));
+    });
+  }
   function revNoteCardHtml(target) {
     if (isMetaTarget(target)) return "";
     var r = revPrimary(target);
     var editing = REV.editingTarget === target;
     var stale = revIsStale(r);
-    if (!editing && !(r && (r.body || (r.tags && r.tags.length) || stale))) return "";
+    var sub = revFileSubNotes(target);
+    var hasMain = !!(r && (r.body || (r.tags && r.tags.length) || stale));
+    if (!editing && !hasMain && !sub.length) return "";
+    var h = '<div class="rv-top">';
     if (editing) {
-      return '<div class="rv-top"><div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b></div>' +
+      h += '<div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b></div>' +
         '<form class="rv-editor" data-rvform="' + esc(target) + '">' +
         '<textarea name="body" placeholder="Write your review note (stays in this browser unless exported)...">' + esc(r ? r.body : "") + "</textarea>" +
         '<input type="text" name="tags" placeholder="Tags (comma-separated, e.g. perf, safety)" value="' + esc(r && r.tags ? r.tags.join(", ") : "") + '">' +
         '<div class="rv-edrow"><button type="submit" class="rv-btn prim">Save note</button>' +
         '<button type="button" class="rv-btn" data-rvcancel="1">Cancel</button>' +
-        (r ? '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button>' : "") + "</div></form></div></div>";
+        (r ? '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button>' : "") + "</div></form></div>";
+    } else if (hasMain) {
+      h += '<div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b><span>' + esc(String(r.updated_at || "").slice(0, 10)) + "</span>" +
+        (stale ? '<span class="rv-stale">Changed since review</span>' : "") +
+        '<button type="button" class="rv-btn" style="margin-left:auto" data-rvedit="' + esc(target) + '">Edit</button>' +
+        '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button></div>' +
+        (r.body ? '<p class="rv-note-text">' + esc(r.body) + "</p>" : "") +
+        (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div>";
     }
-    return '<div class="rv-top"><div class="rv-note-card"><div class="rv-note-meta"><b>Your note</b><span>' + esc(String(r.updated_at || "").slice(0, 10)) + "</span>" +
-      (stale ? '<span class="rv-stale">Changed since review</span>' : "") +
-      '<button type="button" class="rv-btn" style="margin-left:auto" data-rvedit="' + esc(target) + '">Edit</button>' +
-      '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Clear</button></div>' +
-      (r.body ? '<p class="rv-note-text">' + esc(r.body) + "</p>" : "") +
-      (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div></div>";
+    if (sub.length) {
+      var fp = target.slice(5);
+      h += '<div class="rv-note-card" style="' + ((editing || hasMain) ? "margin-top:8px" : "") + '">' +
+        '<div class="rv-note-meta"><b>Notes in this file (' + sub.length + ')</b></div>' +
+        sub.map(function (x) {
+          var mL = /^file:.+:(\d+)$/.exec(x.target);
+          var mR = /^region:.+:(\d+-\d+)$/.exec(x.target);
+          var ln = mL ? mL[1] : (mR ? mR[1].split("-")[0] : "1");
+          var lbl = mL ? ("Line " + mL[1]) : (mR ? ("Lines " + mR[1]) : x.target);
+          var stTag = x.status ? (' <span class="rv-tag">' + esc(x.status.replace("_", " ")) + "</span>") : "";
+          return '<p class="rv-note-text" style="margin-top:4px"><a href="#code/' + esc(fp) + ":" + ln + '"><b>' + esc(lbl) + "</b></a>" + stTag +
+            (x.body ? ": " + esc(x.body) : "") + "</p>";
+        }).join("") + "</div>";
+    }
+    return h + "</div>";
   }
   function revDotHtml(target) {
     var r = revPrimary(target);
@@ -8110,7 +8140,8 @@
       else if (!cv && (k === "o" || k === "O")) { e.preventDefault(); toggleOutline(); }
       else if (k === "a" || k === "A") { e.preventDefault(); setNotes(!SET.notes); }
       else if (k === "r") {
-        var curT = tid(location.hash || "#");
+        var rPr = parse(location.hash || "#");
+        var curT = (rPr.t === "code" || rPr.t === "raw") ? ("file:" + rPr.path) : tid(location.hash || "#");
         if (!isMetaTarget(curT)) {
           e.preventDefault();
           var pr = revPrimary(curT);
@@ -8118,7 +8149,8 @@
           buildOutline(); render();
         }
       } else if (k === "q") {
-        var curQ = tid(location.hash || "#");
+        var qPr = parse(location.hash || "#");
+        var curQ = (qPr.t === "code" || qPr.t === "raw") ? ("file:" + qPr.path) : tid(location.hash || "#");
         if (!isMetaTarget(curQ)) {
           e.preventDefault();
           revUpsert(curQ, { status: "question" });
