@@ -43,7 +43,10 @@ def run(repo, cfg, files, log):
         if cfg.jobs:
             cmd.append(f"-j={cfg.jobs}")
         log("running " + " ".join(cmd))
-        subprocess.run(cmd, cwd=repo, check=True)
+        r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout or "").strip()
+            raise RuntimeError(f"scip-clang failed (exit {r.returncode}): {err[:400]}")
         with open(out, "rb") as f:
             raw = f.read()
     data = load_index(raw, set(files))

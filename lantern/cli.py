@@ -31,6 +31,7 @@ Everyday commands:
 Feature commands:
   diff [A] [B]      Compare two commits or DBs (files, symbols, edges, layer breaks)
   trace <A> [B]     Multi-hop blast radius (impact) or shortest call/dependency path
+  mcp [path]        Run read-only Model Context Protocol (MCP) server over stdio
   reviews           Export or import reader review notes and flags
   extract           Extract embedded or sidecar archives from a built page
 
@@ -259,6 +260,13 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     p.add_argument("--max-nodes", type=int, default=200, help="cap reached nodes in impact mode (default: 200)")
     p.add_argument("--max-paths", type=int, default=5, help="max shortest paths to return (default: 5)")
     p.add_argument("--json", action="store_true", help="print result as JSON")
+
+    p = add_cmd("mcp", "Start a read-only Model Context Protocol (MCP) stdio server for external coding agents.")
+    p.add_argument("path", nargs="?", default=None, help="repository path (default: . when --db is omitted)")
+    p.add_argument("--work", help="custom workspace directory (default: <repo>/.lantern)")
+    p.add_argument("--db", help="explicit SQLite DB (default: .lantern/lantern.sqlite or .lantern/index.sqlite)")
+    p.add_argument("--print-config", action="store_true",
+                   help="print a ready-to-paste mcpServers JSON snippet for MCP clients and exit")
 
     p = add_cmd("reviews", "Export or import reader review notes and flags on a knowledge database.")
     p.add_argument("action", choices=["export", "import"], help="export to JSON or import/merge from JSON or another DB")
@@ -865,6 +873,29 @@ def main(argv=None):
             sys.exit(f"lantern trace: {e}")
         print(rendered)
         return 0
+
+    if a.cmd == "mcp":
+        from lantern.mcp import serve_stdio
+        from lantern.workspace import resolve_workspace
+
+        ws = resolve_workspace(a.path or ".", work=a.work)
+        if a.print_config:
+            cmd_args = ["mcp"]
+            if a.path is not None or not a.db:
+                cmd_args.append(ws.repo)
+            if a.work:
+                cmd_args += ["--work", os.path.abspath(a.work)]
+            if a.db:
+                cmd_args += ["--db", os.path.abspath(a.db)]
+            cfg = {"mcpServers": {"lantern": {"command": "lantern", "args": cmd_args}}}
+            print(json.dumps(cfg, indent=2))
+            return 0
+        db_path = a.db or (ws.kdb_path if os.path.isfile(ws.kdb_path) else ws.index_db)
+        if not os.path.isfile(db_path):
+            sys.exit(f"lantern mcp: database not found at {db_path} (run 'lantern build {a.path or '.'}' first)")
+        # When --db points to an external DB without an explicit path, let ContextBuilder use projects.root
+        eff_repo = ws.repo if (a.path is not None or not a.db) else None
+        return serve_stdio(db_path, repo=eff_repo, work=ws.work if not a.db else None)
 
     if a.cmd == "reviews":
         import sqlite3

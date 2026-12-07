@@ -237,6 +237,10 @@ and affected knowledge/review notes). Pass --markdown for PR summaries,
 Compute multi-hop upstream blast radius (impact) or shortest dependency/call paths
 between two files or symbols directly from the SQLite index.
 .TP
+.B lantern mcp [path]
+Run a read-only Model Context Protocol (MCP) JSON-RPC stdio server exposing
+Lantern's architecture map, symbol index, code search, trace, and diff tools.
+.TP
 .B lantern reviews export|import --db <db> --file <json>
 Export or merge reader review notes and flags.
 .TP

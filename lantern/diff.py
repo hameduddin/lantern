@@ -61,8 +61,17 @@ def _is_git_repo(repo: str | None) -> bool:
     return r.returncode == 0
 
 
+def _validate_rev_token(rev: str) -> str:
+    """Reject empty, option-like ('-...'), whitespace, or control-char git rev tokens."""
+    s = (rev or "").strip()
+    if not s or len(s) > 256 or s.startswith("-") or any(c.isspace() or ord(c) < 32 for c in s):
+        raise DiffError(f"invalid git revision: {rev!r}")
+    return s
+
+
 def resolve_git_rev(repo: str, rev: str) -> str:
     """Resolve a git revspec (branch, tag, HEAD~1, short SHA) to a full 40-char commit SHA."""
+    rev = _validate_rev_token(rev)
     if not _is_git_repo(repo):
         raise DiffError(f"{repo} is not a git repository; pass --from-db / --to-db instead")
     try:
@@ -1476,9 +1485,10 @@ def resolve_and_compute_diff(
 
     assert rev_a is not None
     if use_merge_base:
-        mb_target = rev_b or "HEAD"
-        sha_a = str(_git(ws.repo, "merge-base", rev_a, mb_target)).strip()
-        from_label = f"merge-base({rev_a}, {mb_target}) ({sha_a[:12]})"
+        mb_left = _validate_rev_token(rev_a)
+        mb_target = _validate_rev_token(rev_b or "HEAD")
+        sha_a = str(_git(ws.repo, "merge-base", mb_left, mb_target)).strip()
+        from_label = f"merge-base({mb_left}, {mb_target}) ({sha_a[:12]})"
         rev_a_eff = sha_a
     else:
         sha_a = resolve_git_rev(ws.repo, rev_a)
