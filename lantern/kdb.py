@@ -851,10 +851,11 @@ def _write_tours(db, knowledge_dir, data, log=print):
         )
     )
     entry_cands = []
-    for cand_id in list(data.get("entry_flows") or [])[:3] + [sid for sid, _ in roots_fn[:3]]:
+    for cand_id in list(data.get("entry_flows") or [])[:6] + [sid for sid, _ in roots_fn[:6]]:
         if cand_id not in entry_cands:
             entry_cands.append(cand_id)
-    for ef_id in entry_cands:
+    best_chain = None
+    for idx_c, ef_id in enumerate(entry_cands):
         s0 = syms.get(ef_id) or syms.get(str(ef_id))
         if not s0:
             continue
@@ -875,30 +876,35 @@ def _write_tours(db, knowledge_dir, data, log=print):
             chain.append(nxt)
             cur = nxt[1]
         if len(chain) >= 2:
-            steps = []
-            for sy_id, sy in chain:
-                fpath = files_list[sy["f"]]["path"] if 0 <= sy["f"] < len(files_list) else ""
-                steps.append({
-                    "target": f"#s/{sy_id}",
-                    "path": fpath,
-                    "start_line": sy.get("l") or 1,
-                    "end_line": sy.get("e") or sy.get("l") or 1,
-                    "title": sy.get("q") or f"symbol #{sy_id}",
-                    "caption": (sy.get("p") or f"Defined in {fpath} (lines {sy.get('l')}-{sy.get('e')}).")[:280],
-                })
-            tid = f"auto-entry-{ef_id}"
-            short0 = _short_sym_name(s0) or str(ef_id)
-            if tid not in seen_ids:
-                seen_ids.add(tid)
-                rows.append((
-                    tid,
-                    len(rows),
-                    f"Execution trace: {short0}",
-                    f"Follows the call path starting from {s0.get('q') or short0}.",
-                    "auto",
-                    _j(steps),
-                ))
-                break
+            is_ep = 1 if _short_sym_name(s0).lower() in ("main", "run", "cli") else 0
+            score = (len(chain), is_ep, -idx_c)
+            if best_chain is None or score > best_chain[0]:
+                best_chain = (score, ef_id, s0, chain)
+    if best_chain is not None:
+        _, ef_id, s0, chain = best_chain
+        steps = []
+        for sy_id, sy in chain:
+            fpath = files_list[sy["f"]]["path"] if 0 <= sy["f"] < len(files_list) else ""
+            steps.append({
+                "target": f"#s/{sy_id}",
+                "path": fpath,
+                "start_line": sy.get("l") or 1,
+                "end_line": sy.get("e") or sy.get("l") or 1,
+                "title": sy.get("q") or f"symbol #{sy_id}",
+                "caption": (sy.get("p") or f"Defined in {fpath} (lines {sy.get('l')}-{sy.get('e')}).")[:280],
+            })
+        tid = f"auto-entry-{ef_id}"
+        short0 = _short_sym_name(s0) or str(ef_id)
+        if tid not in seen_ids:
+            seen_ids.add(tid)
+            rows.append((
+                tid,
+                len(rows),
+                f"Execution trace: {short0}",
+                f"Follows the call path starting from {s0.get('q') or short0}.",
+                "auto",
+                _j(steps),
+            ))
 
     if rows:
         db.executemany("INSERT OR REPLACE INTO tours VALUES (?,?,?,?,?,?)", rows)

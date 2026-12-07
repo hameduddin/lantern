@@ -65,8 +65,21 @@ def resolve_git_rev(repo: str, rev: str) -> str:
     """Resolve a git revspec (branch, tag, HEAD~1, short SHA) to a full 40-char commit SHA."""
     if not _is_git_repo(repo):
         raise DiffError(f"{repo} is not a git repository; pass --from-db / --to-db instead")
-    out = _git(repo, "rev-parse", "--verify", f"{rev}^{{commit}}")
-    return str(out).strip()
+    try:
+        out = _git(repo, "rev-parse", "--verify", f"{rev}^{{commit}}")
+        return str(out).strip()
+    except DiffError as e:
+        sh = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--is-shallow-repository"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if sh.returncode == 0 and sh.stdout.strip() == "true":
+            raise DiffError(
+                f"{e} (repository is a shallow clone; run 'git fetch --unshallow' or pass an available commit)"
+            ) from e
+        raise
 
 
 def git_head_sha(repo: str | None) -> str | None:
@@ -621,7 +634,7 @@ def _diff_file_text(
         return added, removed, "", False, ("too_large" if include_patch else None), 0
 
     if not include_patch:
-        sm = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+        sm = difflib.SequenceMatcher(None, old_lines, new_lines)
         added = 0
         removed = 0
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
@@ -810,6 +823,14 @@ def _compute_knowledge_impact(
     touched_all = added_paths | removed_paths | modified_paths | renamed_old | renamed_new
     mod_sym_qnames = {(s["path"], s["qualified_name"]) for s in modified_symbols}
 
+    # Check which files in `kdb` are behind `to_files` (e.g., `lantern diff` run before `lantern update`)
+    kdb_file_shas: dict[str, str] = {}
+    if "files" in tables:
+        cid_row = kdb.execute("SELECT value FROM knowledge_meta WHERE key='commit_id'").fetchone() if "knowledge_meta" in tables else None
+        if cid_row and cid_row[0]:
+            for r in kdb.execute("SELECT path, sha256 FROM files WHERE commit_id=?", (int(cid_row[0]),)):
+                kdb_file_shas[r["path"]] = r["sha256"] or ""
+
     extra_valid: set[str] = set()
     if "extra_files" in tables:
         for r in kdb.execute("SELECT path FROM extra_files WHERE text IS NOT NULL"):
@@ -822,7 +843,7 @@ def _compute_knowledge_impact(
         p = r["path"]
         if p in removed_paths or p not in valid_paths:
             orphaned_file_notes.append(p)
-        elif r["stale"] or (p in modified_paths and r["sha256"] and p in to_files and r["sha256"] != to_files[p]["sha256"]):
+        elif r["stale"] or (p in to_files and p in kdb_file_shas and kdb_file_shas[p] != to_files[p]["sha256"]):
             stale_files.add(p)
 
     stale_symbols: list[dict[str, Any]] = []
@@ -831,9 +852,10 @@ def _compute_knowledge_impact(
         for r in kdb.execute("SELECT key, qualified_name, path, symbol_id, stale FROM symbol_notes ORDER BY path, key"):
             p = r["path"] or ""
             entry = {"key": r["key"], "qualified_name": r["qualified_name"], "path": p}
+            file_behind = bool(p and p in to_files and p in kdb_file_shas and kdb_file_shas[p] != to_files[p]["sha256"])
             if p and (p in removed_paths or p not in valid_paths):
                 orphaned_symbol_notes.append(entry)
-            elif r["stale"] or (p, r["qualified_name"]) in mod_sym_qnames:
+            elif r["stale"] or (file_behind and (p, r["qualified_name"]) in mod_sym_qnames):
                 stale_symbols.append(entry)
 
     stale_regions: list[dict[str, Any]] = []

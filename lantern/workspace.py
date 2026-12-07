@@ -279,6 +279,15 @@ def run_pipeline(
     if level is not None and level > 0 and llm.provider_id == "none" and not estimate_only:
         raise SystemExit(f"lantern: --level {level} requires an LLM backend.\n" + no_llm_hint())
 
+    # Validate --diff revision upfront so invalid revs or shallow clones fail fast before indexing
+    if diff_from:
+        from lantern.diff import DiffError, resolve_git_rev
+
+        try:
+            resolve_git_rev(ws.repo, diff_from)
+        except DiffError as e:
+            raise SystemExit(f"lantern: --diff {diff_from}: {e}") from e
+
     # Step 1: index
     overrides = {}
     if jobs is not None:
