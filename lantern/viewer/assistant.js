@@ -48,10 +48,31 @@
     if (ctrl && !o.signal) o.signal = ctrl.signal;
     return fetch(url, o).finally(() => { if (t) clearTimeout(t); });
   }
+  function safeHashHref(raw) {
+    var s = String(raw || "").trim();
+    return s.charAt(0) === "#" ? s : "#";
+  }
   function renderInline(line) {
     let h = typeof api.renderRich === "function" ? api.renderRich(line) : esc(line);
-    h = h.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    return h.replace(/(^|[\s(>])(#(?:f|s|c|l|code|d)\/[A-Za-z0-9_.:/\-]+)/g, (m, pre, u) => pre + '<a class="ai-link" href="' + esc(u) + '">' + esc(u) + "</a>");
+    // Only apply bold and `#...` linkification in plain text segments outside existing <a> or <code> tags
+    const parts = h.split(/(<[^>]+>)/);
+    let inA = 0, inCode = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p.charAt(0) === "<") {
+        if (/^<a\b/i.test(p)) inA++;
+        else if (/^<\/a\b/i.test(p)) inA = Math.max(0, inA - 1);
+        else if (/^<code\b/i.test(p)) inCode++;
+        else if (/^<\/code\b/i.test(p)) inCode = Math.max(0, inCode - 1);
+      } else if (!inCode) {
+        let seg = p.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+        if (!inA) {
+          seg = seg.replace(/(^|[\s(>])(#(?:f|s|c|l|code|d|eq)\/[A-Za-z0-9_.:/\-]+)/g, (m, pre, u) => pre + '<a class="ai-link" href="' + esc(u) + '">' + esc(u) + "</a>");
+        }
+        parts[i] = seg;
+      }
+    }
+    return parts.join("");
   }
   function renderMd(text) {
     text = String(text || "").trim();
@@ -809,7 +830,13 @@
     }
     if ((el = node.closest(".aband[data-al]"))) { const al = el.getAttribute("data-al"), ly = D && D.layers && D.layers[al]; return { kind: "layer", label: ly ? ly.title : al, layerId: al, hash: "#l/" + al, tid: "layer:" + al, el }; }
     if ((el = node.closest(".ft-file"))) { const fh = el.getAttribute("href") || "", fp = fh.replace(/^#f\//, ""); return { kind: "file", label: fp, path: fp, hash: fh, tid: "file:" + fp, el }; }
-    if ((el = node.closest(".tile[data-node]"))) { const th = el.getAttribute("href") || "", mc = /^#c\/(.+)$/.exec(th), mf = /^#f\/(.+)$/.exec(th); return { kind: mc ? "concept" : "file", label: el.textContent.trim().slice(0, 60), conceptId: mc && mc[1], path: mf && mf[1], hash: th, tid: api.tid ? api.tid(th) : th, el }; }
+    if ((el = node.closest(".tile[data-node]"))) {
+      const th = el.getAttribute("href") || "", mc = /^#c\/(.+)$/.exec(th), mf = /^#f\/(.+)$/.exec(th), md = /^#d\/(.*)$/.exec(th);
+      const dec = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+      const tnEl = el.querySelector && el.querySelector(".tn");
+      const rawLbl = (tnEl ? tnEl.textContent : el.textContent) || "";
+      return { kind: mc ? "concept" : (md ? "folder" : "file"), label: rawLbl.trim().slice(0, 60), conceptId: mc && dec(mc[1]), path: mf && dec(mf[1]), hash: th, tid: api.tid ? api.tid(th) : th, el };
+    }
     if ((el = node.closest("#view .lede"))) {
       const r = getRoute(), h = api.getHash ? api.getHash() : "#", t = api.tid ? api.tid(h) : "top";
       if (r.k === "file" || r.k === "code" || r.k === "raw") return { kind: "file", label: r.path, path: r.path, hash: "#f/" + r.path, tid: "file:" + r.path, el, noteEl: el };
@@ -818,23 +845,43 @@
       if (r.k === "symbol") { const s = D && D.symbols && D.symbols[r.id]; return { kind: "symbol", label: s ? s.q : "Symbol " + r.id, symId: r.id, hash: "#s/" + r.id, tid: t, el, noteEl: el }; }
       return { kind: "note", label: (D && D.project && D.project.title) || "Summary", hash: h, tid: t, el, noteEl: el };
     }
+    if ((el = node.closest(".cfg-node[data-a]"))) {
+      const f = api.getCodeState && api.getCodeState() && api.getCodeState().f;
+      const a = +el.getAttribute("data-a") || 0, b = +(el.getAttribute("data-note-b") || el.getAttribute("data-b")) || a;
+      if (f && a) {
+        const t = b > a ? ("region:" + f.path + ":" + a + "-" + b) : ("file:" + f.path + ":" + a);
+        const lbl = f.path.split("/").pop() + " L" + a + (b > a ? "-" + b : "");
+        return { kind: "line", label: lbl, path: f.path, line: a, startLine: a, endLine: b, hash: "#code/" + f.path + ":" + a, tid: t, el };
+      }
+    }
     if ((el = node.closest("g.node[id], g.node"))) {
-      const gh = linkHref(el), mc = /^#c\/(.+)$/.exec(gh), mf = /^#f\/(.+)$/.exec(gh), ml = /^#l\/(.+)$/.exec(gh);
-      const lbl = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 50) || el.getAttribute("id") || "Node";
-      return { kind: mc ? "concept" : (ml ? "layer" : "node"), label: lbl, conceptId: mc && mc[1], path: mf && mf[1], layerId: ml && ml[1], hash: gh || "#", tid: api.tid ? api.tid(gh) : lbl, el };
+      if (el.classList && (el.classList.contains("esc") || el.classList.contains("more"))) return null;
+      const gh = linkHref(el), mc = /^#c\/(.+)$/.exec(gh), mf = /^#f\/(.+)$/.exec(gh), ml = /^#l\/(.+)$/.exec(gh), md = /^#d\/(.*)$/.exec(gh);
+      const dec = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+      const cid = mc ? dec(mc[1]) : null, fpath = mf ? dec(mf[1]) : null, lid = ml ? dec(ml[1]) : null, dirp = md ? dec(md[1]) : null;
+      const d = api.getData && api.getData();
+      const nice = (cid && d && d.concepts && d.concepts[cid] && d.concepts[cid].title)
+        || (lid && d && d.layers && d.layers[lid] && d.layers[lid].title)
+        || (fpath && fpath.split("/").pop())
+        || (dirp != null ? (dirp ? dirp + "/" : ((d && d.project && d.project.title) || "Root")) : null);
+      const lbl = nice || (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 50) || el.getAttribute("id") || "Node";
+      return { kind: cid ? "concept" : (lid ? "layer" : (dirp != null ? "folder" : "node")), label: lbl, conceptId: cid, path: fpath, layerId: lid, hash: gh || "#", tid: api.tid ? api.tid(gh) : lbl, el };
     }
     return null;
   }
   function showContextMenu(x, y, tgt) {
-    closeMenu(); ST.lastTarget = tgt;
+    closeMenu();
+    if (typeof api.closeReviewPopover === "function") api.closeReviewPopover();
+    ST.lastTarget = tgt;
     const hasRev = !!(tgt && tgt.tid && typeof api.openReviewPopover === "function");
     const isRev = hasRev && typeof api.getReviews === "function" && (api.getReviews(tgt.tid) || []).some((r) => r.status === "reviewed");
-    const revHtml = hasRev ? ('<button type="button" data-act="rev-toggle">' + (isRev ? "Unmark reviewed" : "Mark reviewed") + '</button><button type="button" data-act="rev-note">Add / edit review note...</button>') : "";
+    const revHtml = hasRev ? ('<button type="button" data-act="rev-note">Add / edit review note...</button><button type="button" data-act="rev-toggle">' + (isRev ? "Unmark reviewed" : "Mark reviewed") + "</button>") : "";
     const m = mk("div", "ai-menu", '<div class="ai-menu-head">' + esc(tgt.label) + '</div>' + revHtml + '<button type="button" data-act="explain">Explain here</button><button type="button" data-act="trace">Trace connections</button><button type="button" data-act="plain">Rewrite in plain English</button><button type="button" data-act="ask">Ask assistant...</button><div class="ai-menu-foot">Shift+Right-click for browser menu</div>');
     m.setAttribute("role", "menu");
     const pos = clampPos(x, y, 220, hasRev ? 245 : 185); m.style.left = pos.x + "px"; m.style.top = pos.y + "px";
     m.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-act]"); if (!b) return;
+      e.stopPropagation();
       const act = b.getAttribute("data-act"); closeMenu();
       const la = (tgt && tgt.path && (tgt.startLine || tgt.line) && typeof api.makeLineAnchor === "function")
         ? api.makeLineAnchor(tgt.path, tgt.startLine || tgt.line, tgt.endLine || tgt.line) : null;
@@ -856,6 +903,7 @@
     p.addEventListener("mousedown", (e) => e.preventDefault());
     p.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-sp]"); if (!b) return;
+      e.stopPropagation();
       const act = b.getAttribute("data-sp"); closeSelPill();
       const anchor = { x: Math.max(12, mx - 40), y: my + 12 };
       if (act === "note" && typeof api.openReviewPopover === "function") {
@@ -876,7 +924,7 @@
     bind(container, "[data-ctxbtn]", "click", () => { ST.ctxExpanded = !ST.ctxExpanded; mountCtxBar(container, opts); });
     if (!ST.ctxExpanded) return;
     const list = container.querySelector("[data-ctxlist]");
-    list.innerHTML = pack.items.map((it) => '<div class="ai-ctxitem"><input type="checkbox" data-cid="' + esc(it.id) + '"' + (it.excluded ? "" : " checked") + '><label title="' + esc(it.label) + '">' + esc(it.label) + '</label><span class="ai-ctok">' + it.tokens + "t</span></div>").join("") + '<div class="ai-ctxpin"><input type="text" placeholder="Pin target (e.g. file:src/a.py)" data-pininp="1"><button type="button" class="ai-actbtn" data-pinadd="1">Pin</button></div>';
+    list.innerHTML = pack.items.map((it) => '<div class="ai-ctxitem"><input type="checkbox" data-cid="' + esc(it.id) + '"' + (it.excluded ? "" : " checked") + '><label title="' + esc(it.label) + '">' + esc(it.label) + '</label><span class="ai-ctok">' + it.tokens + "t</span></div>").join("") + '<div class="ai-ctxpin"><input type="text" placeholder="Pin target (e.g. file:src/a.py)" aria-label="Pin context target" data-pininp="1"><button type="button" class="ai-actbtn" data-pinadd="1">Pin</button></div>';
     list.querySelectorAll("input[data-cid]").forEach((cb) => cb.addEventListener("change", () => { ST.excluded[cb.getAttribute("data-cid")] = !cb.checked; ST.serverCtx = null; mountCtxBar(container, opts); }));
     bind(list, "[data-pinadd]", "click", () => { const v = list.querySelector("[data-pininp]").value.trim(); if (v && !ST.extraPins.includes(v)) { ST.extraPins.push(v); ST.serverCtx = null; mountCtxBar(container, opts); } });
   }
@@ -901,17 +949,18 @@
     (actions || []).forEach((a) => {
       if (a.type === "highlight") {
         const links = (a.targets || []).map((t) => {
-          const h = String(t || "").startsWith("#") ? t : ("#f/" + t);
-          return '<li><a class="ai-link" href="' + esc(h) + '">' + esc(t) + "</a></li>";
+          const s = String(t || "").trim();
+          const h = s.charAt(0) === "#" ? s : ("#f/" + s);
+          return '<li><a class="ai-link" href="' + esc(safeHashHref(h)) + '">' + esc(t) + "</a></li>";
         }).join("");
         parts.push("<p><b>" + esc(a.caption || "Highlighted connections") + "</b></p>" + (links ? "<ul>" + links + "</ul>" : ""));
       } else if (a.type === "tour" && Array.isArray(a.steps) && a.steps.length) {
-        const items = a.steps.map((s, i) => '<li><a class="ai-link" href="' + esc(s.target || "#") + '"><b>' + esc(s.title || ("Step " + (i + 1))) + "</b></a>" + (s.caption ? ": " + esc(s.caption) : "") + "</li>").join("");
+        const items = a.steps.map((s, i) => '<li><a class="ai-link" href="' + esc(safeHashHref(s.target)) + '"><b>' + esc(s.title || ("Step " + (i + 1))) + "</b></a>" + (s.caption ? ": " + esc(s.caption) : "") + "</li>").join("");
         parts.push("<p><b>" + esc(a.title || "Guided tour") + "</b></p><ol>" + items + "</ol>");
       } else if (a.type === "annotate" && !hasText) {
         parts.push("<p><b>" + esc(a.title || "Explanation") + "</b></p>" + renderMd(a.text || ""));
       } else if (a.type === "navigate" && (a.hash || a.target)) {
-        const h = a.hash || a.target;
+        const h = safeHashHref(a.hash || a.target);
         parts.push('<p>Navigated to <a class="ai-link" href="' + esc(h) + '">' + esc(h) + "</a>.</p>");
       }
     });
@@ -1139,7 +1188,8 @@
 
   // ------------------------------------------------------------------ global listeners & bootstrap
   function handleContextMenu(e) {
-    if (e.shiftKey || !e.target || !e.target.closest || !e.target.closest("#view, #outline")) return;
+    if (e.defaultPrevented || e.shiftKey || !e.target || !e.target.closest || !e.target.closest("#view, #outline")) return;
+    if (e.target.closest(".rv-pin, .cfg-note-pin")) return;
     const tgt = detectTarget(e.target); if (!tgt) return;
     e.preventDefault(); showContextMenu(e.clientX, e.clientY, tgt);
   }
@@ -1176,6 +1226,7 @@
   checkOpenRouterCallback();
   injectTopButton();
   refreshConnected();
+  window.__LANTERN_ASSIST_CTX__ = true;
   window.__LANTERN_ASSIST_CAN_EXPORT_DB__ = () => !!(getHarnessToken() && ST.cfg.harnessKind === "lantern");
   window.__LANTERN_ASSIST_EXPORT_DB__ = async (reviews, includeReviews) => {
     const tok = getHarnessToken();

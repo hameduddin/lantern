@@ -3274,7 +3274,7 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     for f in B.files:
         e = C.files.get(f["path"]) or {}
         rec = {"path": f["path"], "concept": C.file_concept.get(f["path"]), "layer": C.file_layer.get(f["path"]),
-               "lang": f["language"] or "",
+               "lang": f["language"] or "", "hash": f["sha256"] or "",
                "text": f["text"], "occ": occ.get(f["id"], []), "modified": f["modified"],
                "math": list(dict.fromkeys(anchor_by_file.get(f["path"], [])))}
         if f["path"] in C.regions:
@@ -3289,7 +3289,8 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     for p, text in extra.items():
         e = C.files.get(p) or {}
         rec = {"path": p, "concept": C.file_concept.get(p), "layer": C.file_layer.get(p),
-               "lang": os.path.splitext(p)[1][1:], "text": text,
+               "lang": os.path.splitext(p)[1][1:], "hash": sha256_text(text) if text is not None else "",
+               "text": text,
                "occ": [], "math": anchor_by_file.get(p, []), "unindexed": 1, "plain": e.get("plain", "")}
         if p in C.regions:
             rec["regions"] = regions_of(p, text)
