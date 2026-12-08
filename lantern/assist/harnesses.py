@@ -152,11 +152,12 @@ class ACPHarness(BaseHarness):
         cwd: str | None = None,
         permission_timeout: float = 120.0,
         cancel_grace: float = 3.0,
+        label: str | None = None,
     ):
         if not cmd:
             raise ValueError("ACPHarness requires a non-empty command list")
         self.cmd = list(cmd)
-        self.label = f"ACP ({os.path.basename(self.cmd[0])})"
+        self.label = label or f"ACP ({os.path.basename(self.cmd[0])})"
         self.cwd = os.path.abspath(cwd) if cwd else os.getcwd()
         self.permission_timeout = float(permission_timeout)
         self.cancel_grace = float(cancel_grace)
@@ -189,8 +190,13 @@ class ACPHarness(BaseHarness):
             self._initialized = False
             self._sessions.clear()
             self._stderr_tail.clear()
+            cmd = list(self.cmd)
+            if cmd and os.sep not in cmd[0]:
+                resolved_bin = _find_cli_binary(cmd[0])
+                if resolved_bin:
+                    cmd[0] = resolved_bin
             proc = subprocess.Popen(
-                self.cmd,
+                cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -612,7 +618,7 @@ class ClaudeStreamHarness(BaseHarness):
         on_event: EventCallback,
         cancel_event: threading.Event | None = None,
     ) -> str:
-        resolved = shutil.which(self.binary) or self.binary
+        resolved = _find_cli_binary(self.binary) or self.binary
         cmd = [
             resolved,
             "-p",
@@ -954,19 +960,38 @@ def _http_probe(url: str, timeout: float = 0.15) -> bool:
         return False
 
 
+def _find_cli_binary(binary: str) -> str | None:
+    if not binary:
+        return None
+    found = shutil.which(binary)
+    if found:
+        return found
+    home = os.path.expanduser("~")
+    for d in (
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".gemini", "antigravity-cli", "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ):
+        cand = os.path.join(d, binary)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def probe_local_harnesses() -> list[dict[str, Any]]:
     """Fast non-blocking probe of local CLI harnesses and loopback AI servers."""
     found: list[dict[str, Any]] = []
 
     cli_specs = [
         ("claude", "claude", "Claude CLI"),
+        ("agy", "acp", "Antigravity CLI"),
         ("codex", "acp", "Codex CLI"),
         ("gemini", "acp", "Gemini CLI"),
         ("opencode", "opencode", "OpenCode CLI"),
-        ("agy", "acp", "Antigravity CLI"),
     ]
     for binary, kind, label in cli_specs:
-        path = shutil.which(binary)
+        path = _find_cli_binary(binary)
         if path:
             found.append({
                 "id": binary,
@@ -1110,7 +1135,13 @@ def select_harness(
 
     kind = (harness_kind or "auto").lower().strip()
     if kind == "claude":
-        return ClaudeStreamHarness(binary="claude", model=model, cwd=cwd)
+        return ClaudeStreamHarness(binary=_find_cli_binary("claude") or "claude", model=model, cwd=cwd)
+    if kind in ("agy", "agy-cli"):
+        return ACPHarness(cmd=[_find_cli_binary("agy") or "agy", "acp"], cwd=cwd, label=label or "Antigravity CLI")
+    if kind in ("codex", "codex-cli"):
+        return ACPHarness(cmd=[_find_cli_binary("codex") or "codex", "--acp"], cwd=cwd, label=label or "Codex CLI")
+    if kind in ("gemini", "gemini-cli"):
+        return ACPHarness(cmd=[_find_cli_binary("gemini") or "gemini", "--experimental-acp"], cwd=cwd, label=label or "Gemini CLI")
     if kind == "opencode":
         return OpenCodeHarness(base_url=opencode_url, model=model)
     if kind == "openai-compat":
@@ -1130,10 +1161,14 @@ def select_harness(
             return OpenCodeHarness(base_url=by_id["opencode-serve"]["url"], model=model)
         if "claude" in by_id:
             return ClaudeStreamHarness(binary=by_id["claude"]["path"], model=model, cwd=cwd)
+        if "agy" in by_id:
+            return ACPHarness(cmd=[by_id["agy"]["path"], "acp"], cwd=cwd, label="Antigravity CLI")
+        if "codex" in by_id:
+            return ACPHarness(cmd=[by_id["codex"]["path"], "--acp"], cwd=cwd, label="Codex CLI")
         if "opencode" in by_id:
-            return ACPHarness(cmd=[by_id["opencode"]["path"], "acp"], cwd=cwd)
+            return ACPHarness(cmd=[by_id["opencode"]["path"], "acp"], cwd=cwd, label="OpenCode CLI")
         if "gemini" in by_id:
-            return ACPHarness(cmd=[by_id["gemini"]["path"], "--experimental-acp"], cwd=cwd)
+            return ACPHarness(cmd=[by_id["gemini"]["path"], "--experimental-acp"], cwd=cwd, label="Gemini CLI")
         if "ollama" in by_id and by_id["ollama"].get("healthy"):
             return OpenAICompatStreamHarness(base_url=by_id["ollama"]["url"] + "/v1", model=model, label="Ollama")
         if "lmstudio" in by_id and by_id["lmstudio"].get("healthy"):
@@ -1142,3 +1177,29 @@ def select_harness(
         return ClaudeStreamHarness(binary="claude", model=model, cwd=cwd)
 
     raise ValueError(f"Unsupported harness_kind: {harness_kind!r}")
+
+
+def select_harness_by_id(agent_id: str, *, cwd: str | None = None, model: str | None = None) -> BaseHarness:
+    """Instantiate a specific detected local agent by its probe id."""
+    aid = (agent_id or "").strip().lower()
+    probed = {p["id"]: p for p in probe_local_harnesses() if p.get("available")}
+    if aid not in probed:
+        raise ValueError(f"Local agent {agent_id!r} is not currently available")
+    info = probed[aid]
+    if aid == "claude":
+        return ClaudeStreamHarness(binary=info["path"], model=model, cwd=cwd)
+    if aid == "agy":
+        return ACPHarness(cmd=[info["path"], "acp"], cwd=cwd, label="Antigravity CLI")
+    if aid == "codex":
+        return ACPHarness(cmd=[info["path"], "--acp"], cwd=cwd, label="Codex CLI")
+    if aid == "gemini":
+        return ACPHarness(cmd=[info["path"], "--experimental-acp"], cwd=cwd, label="Gemini CLI")
+    if aid == "opencode":
+        return ACPHarness(cmd=[info["path"], "acp"], cwd=cwd, label="OpenCode CLI")
+    if aid == "opencode-serve":
+        return OpenCodeHarness(base_url=info.get("url") or "http://127.0.0.1:4096", model=model)
+    if aid == "ollama":
+        return OpenAICompatStreamHarness(base_url=(info.get("url") or "http://127.0.0.1:11434") + "/v1", model=model, label="Ollama")
+    if aid == "lmstudio":
+        return OpenAICompatStreamHarness(base_url=(info.get("url") or "http://127.0.0.1:1234") + "/v1", model=model, label="LM Studio")
+    raise ValueError(f"Unsupported local agent id: {agent_id!r}")

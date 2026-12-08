@@ -351,20 +351,22 @@ class _AssistHandler(BaseHTTPRequestHandler):
             host_only = host_hdr.split(":", 1)[0]
         return host_only.lower() in self._state.allowed_hosts()
 
-    def _cors_origin(self) -> str | None:
+    def _cors_origin(self, *, allow_null: bool = False) -> str | None:
         origin = self.headers.get("Origin")
         if not origin:
             return None
+        if allow_null and origin == "null":
+            return "null"
         port = self.server.server_port
         if origin in self._state.allowed_origins(port):
             return origin
         return None
 
-    def _check_cors_strict(self) -> bool:
+    def _check_cors_strict(self, *, allow_null: bool = False) -> bool:
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        return self._cors_origin() is not None
+        return self._cors_origin(allow_null=allow_null) is not None
 
     def _check_bearer(self) -> bool:
         auth = self.headers.get("Authorization") or ""
@@ -373,16 +375,16 @@ class _AssistHandler(BaseHTTPRequestHandler):
         provided = auth[7:].strip()
         return bool(provided) and secrets.compare_digest(provided, self._state.token)
 
-    def _write_cors_headers(self) -> None:
-        origin = self._cors_origin()
+    def _write_cors_headers(self, *, allow_null: bool = False) -> None:
+        origin = self._cors_origin(allow_null=allow_null)
         if origin is not None:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
 
-    def _send_json(self, status: int, payload: Any) -> None:
+    def _send_json(self, status: int, payload: Any, *, allow_null_origin: bool = False) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
-        self._write_cors_headers()
+        self._write_cors_headers(allow_null=allow_null_origin)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
@@ -418,11 +420,13 @@ class _AssistHandler(BaseHTTPRequestHandler):
     # HTTP verbs
 
     def do_OPTIONS(self) -> None:
-        if not self._check_host() or not self._check_cors_strict():
+        route = urlparse(self.path).path
+        allow_null = route == "/api/health"
+        if not self._check_host() or not self._check_cors_strict(allow_null=allow_null):
             self._send_json(403, {"error": "forbidden origin"})
             return
         self.send_response(204)
-        self._write_cors_headers()
+        self._write_cors_headers(allow_null=allow_null)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
         self.send_header("Access-Control-Max-Age", "600")
@@ -437,24 +441,26 @@ class _AssistHandler(BaseHTTPRequestHandler):
         route = parsed.path
 
         if route == "/api/health":
-            if not self._check_cors_strict():
+            if not self._check_cors_strict(allow_null=True):
                 self._send_json(403, {"error": "forbidden origin"})
                 return
             st = self._state
             from lantern.assist.harnesses import probe_local_harnesses
             probed = [{"id": p["id"], "kind": p["kind"], "label": p["label"], "healthy": p.get("healthy", True)}
                       for p in probe_local_harnesses() if p.get("available")]
+            serve_url = f"http://{st.host}:{self.server.server_port}/" if st.serve_path else ""
             self._send_json(200, {
                 "ok": True,
                 "harness": st.harness.label,
                 "harness_kind": st.harness.kind,
                 "model": getattr(st.harness, "model", None) or "",
                 "detected_agents": probed,
+                "serve_url": serve_url,
                 "project": st.ctx.project_title,
                 "requires_pair": True,
                 "can_save_notes": bool(st.knowledge_dir),
                 "can_export_db": bool(st.ctx.db_path and os.path.isfile(st.ctx.db_path)),
-            })
+            }, allow_null_origin=True)
             return
 
         if route == "/api/reviews":
@@ -539,8 +545,35 @@ class _AssistHandler(BaseHTTPRequestHandler):
             self._handle_post_reviews(body)
         elif route == "/api/export-db":
             self._handle_export_db(body)
+        elif route == "/api/switch-agent":
+            self._handle_switch_agent(body)
         else:
             self._send_json(404, {"error": "not found"})
+
+    def _handle_switch_agent(self, body: dict[str, Any]) -> None:
+        agent_id = str(body.get("agent") or "").strip().lower()
+        if not agent_id:
+            self._send_json(400, {"ok": False, "error": "agent id is required"})
+            return
+        from lantern.assist.harnesses import select_harness_by_id
+        try:
+            new_h = select_harness_by_id(agent_id, cwd=self._state.ctx.repo)
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+        with self._state.lock:
+            old_h = self._state.harness
+            self._state.harness = new_h
+            self._state.hashes_by_session.clear()
+        with contextlib.suppress(OSError, RuntimeError):
+            old_h.close()
+        self._send_json(200, {
+            "ok": True,
+            "agent": agent_id,
+            "harness": new_h.label,
+            "harness_kind": new_h.kind,
+            "model": getattr(new_h, "model", None) or "",
+        })
 
     # ------------------------------------------------------------------
     # Endpoint handlers

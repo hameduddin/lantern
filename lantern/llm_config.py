@@ -59,7 +59,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
     ProviderSpec(
         id="agy", backend_name="agy-cli", label="Antigravity CLI (agy)", category="cli",
         aliases=("agy-cli",), default_high="gemini-4-carbon-medium", default_fast="gemini-4-hydrogen-low",
-        binary="agy", assist_harness="",
+        binary="agy", assist_harness="acp", assist_acp_cmd="agy acp",
     ),
     ProviderSpec(
         id="opencode", backend_name="opencode", label="OpenCode (opencode)", category="cli",
@@ -193,6 +193,25 @@ def _probe_models_url(url: str, timeout: float = 0.6) -> list[str]:
     return out
 
 
+def _find_cli_binary(binary: str) -> str | None:
+    if not binary:
+        return None
+    found = shutil.which(binary)
+    if found:
+        return found
+    home = os.path.expanduser("~")
+    for d in (
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".gemini", "antigravity-cli", "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ):
+        cand = os.path.join(d, binary)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def _probe_ok(url: str, timeout: float = 0.5) -> bool:
     try:
         req = urllib.request.Request(url, method="GET")
@@ -221,7 +240,7 @@ def probe_all_llms(check_network: bool = True) -> list[dict[str, Any]]:
             "models": [],
         }
         if p.category == "cli":
-            found = shutil.which(p.binary) if p.binary else None
+            found = _find_cli_binary(p.binary) if p.binary else None
             if found:
                 entry["available"] = True
                 entry["detail"] = found
