@@ -6189,7 +6189,7 @@
     if (done === total) return '<span class="rv-rollup" title="All ' + total + ' files reviewed">&#10003;</span>';
     return '<span class="rv-rollup partial" title="' + done + " of " + total + ' files reviewed">' + done + "/" + total + "</span>";
   }
-  var RV_NOTE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h10v8l-3 4H3V2z" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M10 10h3l-3 4v-4z" fill="currentColor" fill-opacity=".48"/><path d="M5.5 5.5h5M5.5 8h3.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
+  var RV_NOTE_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h10v8l-3 4H3V2z" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M10 10h3l-3 4v-4z" fill="currentColor" fill-opacity=".48"/><path d="M5.5 5.5h5M5.5 8h3.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
   function revConceptScope(cid) {
     var cids = {}, fpaths = {};
     function walk(id) {

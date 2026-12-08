@@ -983,6 +983,7 @@ table.dsm th.drow { min-width: 250px; }
 .rv-pill.on.st-follow_up { background: #fbf2e2; border-color: #b48a43; color: #6b4c12; font-weight: 600; }
 .rv-note-card { margin-top: 8px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--r-sm); font-size: var(--fs-body); }
 .rv-note-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; font-size: var(--fs-meta); color: var(--text-3); }
+.rv-note-meta svg, .rv-pop-title svg { width: 14px; height: 14px; flex: none; display: inline-block; }
 .rv-note-text { white-space: pre-wrap; margin: 0; line-height: 1.45; }
 .rv-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .rv-tag { font-size: .6875rem; padding: 1px 6px; border-radius: 99px; background: var(--surface-2); border: 1px solid var(--line); color: var(--text-2); }
