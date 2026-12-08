@@ -6395,6 +6395,7 @@
       '<span class="rv-pop-acts">' +
       (st ? '<span class="rv-pill on st-' + esc(st) + '">' + esc(st.replace("_", " ")) + "</span>" : "") +
       '<button type="button" class="rv-btn" data-rvpopedit="1">' + (hasDirect ? "Edit" : "+ Note") + "</button>" +
+      (hasDirect ? '<button type="button" class="rv-btn warn" data-rvpopdel="' + esc(r.id) + '">Clear</button>' : "") +
       (showGo ? '<a class="rv-btn" href="' + esc(href) + '" data-rvpopgo="1">Open &rarr;</a>' : "") +
       '<button type="button" class="rv-pop-close" data-rvpopx="1" aria-label="Close note">&times;</button></span></div>';
     if (hasDirect) {
@@ -6406,9 +6407,12 @@
     if (nested.length) {
       h += '<div class="rv-pop-sub"><h4>Notes inside (' + nested.length + ")</h4>" + nested.slice(0, 12).map(function (x) {
         var nh = revTargetHref(x.target, x);
+        var nlbl = revTargetShortLabel(x.target);
         var nst = x.status ? (' <span class="rv-tag">' + esc(x.status.replace("_", " ")) + "</span>") : "";
-        return '<div class="rv-pop-subitem"><a href="' + esc(nh) + '" data-rvpopgo="1"><b>' + esc(revTargetShortLabel(x.target)) + "</b></a>" + nst +
-          (x.body ? ": " + esc(firstLine(x.body, 140)) : "") + "</div>";
+        return '<div class="rv-pop-subitem"><div class="rv-subhead"><a href="' + esc(nh) + '" data-rvpopgo="1"><b>' + esc(nlbl) + "</b></a>" + nst +
+          '<button type="button" class="rv-btn" style="margin-left:auto" data-rvpopopen="' + esc(x.target) + '" data-rvpoplbl="' + esc(nlbl) + '">Edit</button>' +
+          '<button type="button" class="rv-btn warn" data-rvpopdel="' + esc(x.id) + '">Clear</button></div>' +
+          (x.body ? '<p class="rv-note-text">' + esc(firstLine(x.body, 140)) + "</p>" : "") + "</div>";
       }).join("") + (nested.length > 12 ? '<div class="small muted">+' + (nested.length - 12) + " more in Reviews</div>" : "") + "</div>";
     }
     pop.innerHTML = h;
@@ -6418,6 +6422,18 @@
     pop.addEventListener("click", function (e) {
       if (e.target.closest && e.target.closest("[data-rvpopx]")) { revClosePopover(); return; }
       if (e.target.closest && e.target.closest("[data-rvpopgo]")) { revClosePopover(); return; }
+      var dlB = e.target.closest && e.target.closest("[data-rvpopdel]");
+      if (dlB) {
+        e.preventDefault();
+        e.stopPropagation();
+        revDeleteById(dlB.getAttribute("data-rvpopdel"));
+        revClosePopover();
+        revRefreshAll();
+        var remDirect = revHasContent(revPrimary(target));
+        var remNested = revNestedNotesFor(target);
+        if (remDirect || remNested.length) revOpenNoteView(target, label, anchor, opts);
+        return;
+      }
       if (e.target.closest && e.target.closest("[data-rvpopedit]")) {
         e.preventDefault();
         revOpenPopover(target, label, anchor, opts.lineAnchor || null);
@@ -7224,8 +7240,10 @@
           var nh = revTargetHref(x.target, x);
           var lbl = revTargetShortLabel(x.target);
           var stTag = x.status ? (' <span class="rv-tag">' + esc(x.status.replace("_", " ")) + "</span>") : "";
-          return '<p class="rv-note-text" style="margin-top:4px"><a href="' + esc(nh) + '"><b>' + esc(lbl) + "</b></a>" + stTag +
-            (x.body ? ": " + esc(firstLine(x.body, 140)) : "") + "</p>";
+          return '<div class="rv-subrow"><div class="rv-subhead"><a href="' + esc(nh) + '"><b>' + esc(lbl) + "</b></a>" + stTag +
+            '<button type="button" class="rv-btn" style="margin-left:auto" data-rvpopopen="' + esc(x.target) + '" data-rvpoplbl="' + esc(lbl) + '">Edit</button>' +
+            '<button type="button" class="rv-btn warn" data-rvdel="' + esc(x.id) + '">Clear</button></div>' +
+            (x.body ? '<p class="rv-note-text">' + esc(firstLine(x.body, 140)) + "</p>" : "") + "</div>";
         }).join("") + (sub.length > 15 ? '<p class="small muted" style="margin-top:4px"><a href="#reviews">View all ' + sub.length + " notes &rarr;</a></p>" : "") + "</div>";
     }
     return h + "</div>";

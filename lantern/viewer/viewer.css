@@ -1067,7 +1067,12 @@ table.dsm th.drow { min-width: 250px; }
 .rv-pop-body { margin: 4px 0 8px; white-space: pre-wrap; line-height: 1.48; color: var(--text); max-height: 220px; overflow: auto; }
 .rv-pop-sub { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-2); max-height: 180px; overflow: auto; }
 .rv-pop-sub h4 { margin: 0 0 5px; font-size: var(--fs-meta); color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
-.rv-pop-subitem { margin: 4px 0; font-size: var(--fs-meta); line-height: 1.4; }
+.rv-pop-subitem { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--line-2); font-size: var(--fs-meta); line-height: 1.4; }
+.rv-pop-subitem:first-of-type { margin-top: 2px; padding-top: 0; border-top: none; }
+.rv-subrow { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line-2); }
+.rv-subrow:first-of-type { margin-top: 4px; padding-top: 4px; }
+.rv-subhead { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 3px; font-size: var(--fs-meta); }
+.rv-subhead .rv-btn { padding: 1px 7px; font-size: .6875rem; }
 /* PDF-style sticky-note badge pinned on flowchart boxes, tiles, and CFG steps */
 .rv-pin { position: absolute; top: 3px; right: 3px; z-index: 8; pointer-events: auto; display: inline-flex; align-items: center; gap: 2px;
   height: 20px; padding: 0 4px; border: 1px solid #d97706; border-radius: 4px; background: #fef3c7; color: #92400e;
