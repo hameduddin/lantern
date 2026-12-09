@@ -1697,8 +1697,61 @@ def _parse_swift_file(path: str, text: str) -> dict:
 # Control-Flow Statement Extraction (for viewer.js buildCfgIR)
 # ---------------------------------------------------------------------------
 
+_SWIFT_ASSIGN_OPS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="})
+_SWIFT_MEMBER_BASE_KW = frozenset({"self", "Self", "super"})
+
+
 def _join_hdr(toks: list[Tok], max_len: int = 120) -> str:
-    return " ".join(t.val for t in toks).strip()[:max_len]
+    """Join Swift tokens into a clean CFG header/expression string without spurious spaces."""
+    if not toks:
+        return ""
+    parts: list[str] = [toks[0].val]
+    for idx in range(1, len(toks)):
+        prev = toks[idx - 1]
+        cur = toks[idx]
+        pv, cv = prev.val, cur.val
+        adjacent = prev.end_line == cur.line and prev.end_col == cur.col
+
+        no_space = False
+        if pv in ("..<", "...") or cv in ("..<", "..."):
+            no_space = True
+        elif pv in (".", "(", "["):
+            no_space = True
+        elif cv in (")", "]", ",", ";", ":"):
+            no_space = True
+        elif cv == "." and (
+            prev.kind in ("IDENT", "NUM", "STR")
+            or (prev.kind == "KW" and pv in _SWIFT_MEMBER_BASE_KW)
+            or pv in (")", "]", "?", "!")
+        ):
+            no_space = True
+        elif cv in ("(", "[") and (
+            prev.kind == "IDENT"
+            or (prev.kind == "KW" and pv in ("self", "super", "init", "subscript"))
+            or pv in (")", "]", "?", "!")
+            or (pv == ">" and adjacent)
+        ):
+            no_space = True
+        elif cv in ("?", "!") and adjacent and (
+            prev.kind in ("IDENT", "NUM", "STR")
+            or (prev.kind == "KW" and pv in _SWIFT_MEMBER_BASE_KW)
+            or pv in (")", "]", ">")
+        ):
+            no_space = True
+        elif pv in ("!", "-", "+", "~", "&") and adjacent:
+            prev2 = toks[idx - 2] if idx >= 2 else None
+            is_prefix = (
+                prev2 is None
+                or prev2.kind == "KW"
+                or (prev2.kind == "OP" and prev2.val not in (")", "]", "?", "!"))
+            )
+            if is_prefix:
+                no_space = True
+
+        if not no_space:
+            parts.append(" ")
+        parts.append(cv)
+    return "".join(parts).strip()[:max_len]
 
 
 def _extract_statements(code: list[Tok], body_start: int, body_end: int) -> list[list]:
@@ -1900,7 +1953,7 @@ def _extract_statements(code: list[Tok], body_start: int, body_end: int) -> list
                     end_b = _find_matching(code, else_idx + 1, "{", "}", hi)
                     cond = _join_hdr(code[k + 1:else_idx])
                     hdr = f"guard {cond}".strip()
-                    g_sid = _emit(t.line, code[end_b].end_line, "if", parent, {"head": hdr})
+                    g_sid = _emit(t.line, code[end_b].end_line, "if", parent, {"head": hdr, "guard": True})
                     if g_sid is not None:
                         _walk_block(else_idx + 2, min(end_b, hi), g_sid)
                     k = end_b + 1
@@ -2011,30 +2064,89 @@ def _extract_statements(code: list[Tok], body_start: int, body_end: int) -> list
                     k = _find_matching(code, brace, "{", "}", hi) + 1
                     continue
 
-            # Call statements: `fn(...)`, `obj.method(...)`, `fn<T>(...)`
-            if t.kind == "IDENT":
-                call_p = None
-                if k + 1 < hi and code[k + 1].kind == "OP" and code[k + 1].val == "(":
-                    call_p = k + 1
-                elif k + 1 < hi and code[k + 1].kind == "OP" and code[k + 1].val == "<":
-                    end_a = _find_matching_angle(code, k + 1, hi)
-                    if end_a is not None and end_a + 1 < hi and code[end_a + 1].kind == "OP" and code[end_a + 1].val == "(":
-                        call_p = end_a + 1
-                if call_p is not None:
-                    end_p = _find_matching(code, call_p, "(", ")", hi)
-                    callee = t.val
-                    if (
-                        k >= 2
-                        and code[k - 1].kind == "OP"
-                        and code[k - 1].val == "."
-                        and (code[k - 2].kind == "IDENT" or (code[k - 2].kind == "KW" and code[k - 2].val in ("self", "super")))
-                    ):
-                        callee = code[k - 2].val + "." + callee
-                    _emit(t.line, code[end_p].end_line, "call", parent, {"callee": callee})
-                    k = end_p + 1
-                    continue
+            # Skip stray separators / closers
+            if t.kind == "OP" and t.val in (";", "}"):
+                k += 1
+                continue
 
-            k += 1
+            # defer { ... } -> walk deferred block so its statements appear in CFG
+            if t.kind == "KW" and t.val == "defer" and k + 1 < hi and code[k + 1].kind == "OP" and code[k + 1].val == "{":
+                end_b = _find_matching(code, k + 1, "{", "}", hi)
+                _walk_block(k + 2, min(end_b, hi), parent)
+                k = end_b + 1
+                continue
+
+            # Simple body statements: calls, declarations (`let`/`var`), assignments, or expressions
+            end_j = _scan_expr_end(k, hi, t.line)
+            if end_j <= k:
+                k += 1
+                continue
+            next_k = end_j + 1 if end_j < hi and code[end_j].kind == "OP" and code[end_j].val == ";" else end_j
+            stmt_toks = code[k:end_j]
+            sl = code[k].line
+            el = code[end_j - 1].end_line
+
+            # Scan statement for top-level call expressions (`fn(...)`, `obj.method(...)`, `fn<T>(...)`)
+            emitted_call = False
+            cj = k
+            while cj < end_j and len(stmts) < cap:
+                ct = code[cj]
+                if ct.kind == "OP" and ct.val == "{":
+                    cj = _find_matching(code, cj, "{", "}", end_j) + 1
+                    continue
+                if ct.kind == "IDENT":
+                    call_p = None
+                    if cj + 1 < end_j and code[cj + 1].kind == "OP" and code[cj + 1].val == "(":
+                        call_p = cj + 1
+                    elif cj + 1 < end_j and code[cj + 1].kind == "OP" and code[cj + 1].val == "<":
+                        end_a = _find_matching_angle(code, cj + 1, end_j)
+                        if end_a is not None and end_a + 1 < end_j and code[end_a + 1].kind == "OP" and code[end_a + 1].val == "(":
+                            call_p = end_a + 1
+                    if call_p is not None:
+                        end_p = _find_matching(code, call_p, "(", ")", end_j)
+                        callee = ct.val
+                        if (
+                            cj >= k + 2
+                            and code[cj - 1].kind == "OP"
+                            and code[cj - 1].val == "."
+                            and (
+                                code[cj - 2].kind == "IDENT"
+                                or (code[cj - 2].kind == "KW" and code[cj - 2].val in ("self", "super"))
+                            )
+                        ):
+                            callee = code[cj - 2].val + "." + callee
+                        _emit(ct.line, code[end_p].end_line, "call", parent, {"callee": callee})
+                        emitted_call = True
+                        cj = end_p + 1
+                        continue
+                cj += 1
+
+            if not emitted_call:
+                summary = _join_hdr(stmt_toks, max_len=100)
+                if summary:
+                    if t.kind == "KW" and t.val in ("let", "var"):
+                        _emit(sl, el, "decl", parent, {"head": summary, "text": summary})
+                    else:
+                        assign_idx: int | None = None
+                        aj = k
+                        while aj < end_j:
+                            at = code[aj]
+                            if at.kind == "OP" and at.val in ("(", "[", "{"):
+                                close = {"(": ")", "[": "]", "{": "}"}[at.val]
+                                aj = _find_matching(code, aj, at.val, close, end_j) + 1
+                                continue
+                            if at.kind == "OP" and at.val in _SWIFT_ASSIGN_OPS:
+                                assign_idx = aj
+                                break
+                            aj += 1
+                        if assign_idx is not None and assign_idx > k:
+                            lhs = _join_hdr(code[k:assign_idx], max_len=60)
+                            parts = {"lhs": lhs, "head": summary, "text": summary} if lhs else {"head": summary, "text": summary}
+                            _emit(sl, el, "assign", parent, parts)
+                        else:
+                            _emit(sl, el, "expr", parent, {"head": summary, "text": summary})
+
+            k = next_k
 
     _walk_block(body_start + 1, n, None)
     return stmts

@@ -2398,6 +2398,633 @@ def _parse_yaml(ctx: _FileCtx, text: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Line-Preserving Secret Scalar Redaction (for Display / Rendered HTML Text)
+# ---------------------------------------------------------------------------
+
+_REDACTED_LITERAL = '"<redacted>"'
+_TOML_ASSIGN_RE = re.compile(
+    r'^([ \t]*)((?:(?:"(?:[^"\\]|\\.)*"|\'[^\']*\'|[A-Za-z0-9_-]+)'
+    r'(?:[ \t]*\.[ \t]*(?:"(?:[^"\\]|\\.)*"|\'[^\']*\'|[A-Za-z0-9_-]+))*))'
+    r'([ \t]*=[ \t]*)(.*)$'
+)
+_TOML_KEY_SEG_RE = re.compile(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'|([A-Za-z0-9_-]+)')
+_YAML_MAP_RE = re.compile(
+    r'^([ \t]*(?:-[ \t]+)*)'
+    r'(?:'
+    r'("(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\')([ \t]*:[ \t]*)'
+    r'|([^:#\{\}\[\],\n\s][^:#\{\}\[\],\n]*?)([ \t]*:(?:[ \t]+|$))'
+    r')(.*)$'
+)
+_YAML_META_PREFIX_RE = re.compile(r'^(?:(?:&[A-Za-z0-9_.-]+|![^\s]*)[ \t]+)+')
+
+
+def _is_non_secret_scalar(val_str: str) -> bool:
+    return val_str.strip().lower() in ("", "true", "false", "null", "~")
+
+
+def _split_eol(raw_line: str) -> tuple[str, str]:
+    if raw_line.endswith("\r\n"):
+        return raw_line[:-2], "\r\n"
+    if raw_line.endswith("\n"):
+        return raw_line[:-1], "\n"
+    if raw_line.endswith("\r"):
+        return raw_line[:-1], "\r"
+    return raw_line, ""
+
+
+def _scan_quoted_end(s: str, start: int, allow_doubled_single: bool = False) -> int:
+    """Given s[start] in ('\"', \"'\"), return index right after closing quote (or len(s))."""
+    q = s[start]
+    i = start + 1
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if q == '"' and ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if q == "'" and allow_doubled_single and ch == "'" and i + 1 < n and s[i + 1] == "'":
+            i += 2
+            continue
+        if ch == q:
+            return i + 1
+        i += 1
+    return n
+
+
+def _find_toml_ml_close(s: str, delim: str, start: int = 0) -> tuple[int, int] | None:
+    """Return (close_start, close_end) for closing `\"\"\"` or `'''` on line `s`, else None."""
+    i = start
+    n = len(s)
+    q = delim[0]
+    while i < n:
+        if q == '"' and s[i] == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if s.startswith(delim, i):
+            q_count = 0
+            while i + q_count < n and s[i + q_count] == q:
+                q_count += 1
+            extra = min(2, max(0, q_count - 3))
+            close_start = i + extra
+            return close_start, close_start + 3
+        i += 1
+    return None
+
+
+def _extract_toml_key_parts(raw_key: str) -> list[str]:
+    parts: list[str] = []
+    for m in _TOML_KEY_SEG_RE.finditer(raw_key):
+        if m.group(1) is not None:
+            parts.append(m.group(1))
+        elif m.group(2) is not None:
+            parts.append(m.group(2))
+        elif m.group(3) is not None:
+            parts.append(m.group(3))
+    return parts
+
+
+def _redact_toml_scalar_array(s: str, start: int) -> tuple[str, int]:
+    """Redact scalar string/bare items inside a single-line TOML `[...]` starting at `start`."""
+    n = len(s)
+    out: list[str] = ["["]
+    i = start + 1
+    while i < n:
+        ch = s[i]
+        if ch == "]":
+            out.append("]")
+            return "".join(out), i + 1
+        if ch in (" ", "\t", ","):
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#":
+            out.append(s[i:])
+            return "".join(out), n
+        if ch in ('"', "'"):
+            end = _scan_quoted_end(s, i)
+            out.append(_REDACTED_LITERAL)
+            i = end
+            continue
+        if ch == "{":
+            # Nested inline table: let inline table redactor handle it
+            sub, end = _redact_toml_inline_table(s, i)
+            out.append(sub)
+            i = end
+            continue
+        if ch == "[":
+            sub, end = _redact_toml_scalar_array(s, i)
+            out.append(sub)
+            i = end
+            continue
+        j = i
+        while j < n and s[j] not in (",", "]", "#"):
+            j += 1
+        raw_val = s[i:j]
+        stripped = raw_val.strip()
+        if _is_non_secret_scalar(stripped):
+            out.append(raw_val)
+        else:
+            lead = raw_val[: len(raw_val) - len(raw_val.lstrip(" \t"))]
+            trail = raw_val[len(raw_val.rstrip(" \t")) :]
+            out.append(lead + _REDACTED_LITERAL + trail)
+        i = j
+    return "".join(out), n
+
+
+def _redact_toml_inline_table(s: str, start: int = 0) -> tuple[str, int]:
+    """Redact secret scalar values inside a single-line TOML `{ ... }` starting at `start`."""
+    n = len(s)
+    if start >= n or s[start] != "{":
+        return s[start:], n
+    out: list[str] = ["{"]
+    i = start + 1
+    while i < n:
+        ch = s[i]
+        if ch == "}":
+            out.append("}")
+            return "".join(out), i + 1
+        if ch in (" ", "\t", ","):
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#":
+            out.append(s[i:])
+            return "".join(out), n
+        # Read dotted key inside inline table
+        key_start = i
+        while i < n and s[i] not in ("=", "}", "#"):
+            if s[i] in ('"', "'"):
+                i = _scan_quoted_end(s, i)
+            else:
+                i += 1
+        if i >= n or s[i] != "=":
+            out.append(s[key_start:i])
+            continue
+        raw_key = s[key_start:i]
+        kparts = _extract_toml_key_parts(raw_key)
+        dotted = ".".join(kparts)
+        leaf = kparts[-1] if kparts else ""
+        secret = _is_secret_key(leaf, dotted)
+        out.append(raw_key)
+        out.append("=")
+        i += 1
+        while i < n and s[i] in (" ", "\t"):
+            out.append(s[i])
+            i += 1
+        if i >= n:
+            break
+        vch = s[i]
+        if vch == "{":
+            sub, i = _redact_toml_inline_table(s, i)
+            out.append(sub)
+        elif vch == "[":
+            if secret:
+                sub, i = _redact_toml_scalar_array(s, i)
+                out.append(sub)
+            else:
+                # Copy array while redacting any nested inline tables
+                depth = 0
+                j = i
+                while j < n:
+                    c2 = s[j]
+                    if c2 in ('"', "'"):
+                        end = _scan_quoted_end(s, j)
+                        out.append(s[j:end])
+                        j = end
+                    elif c2 == "{":
+                        sub, j = _redact_toml_inline_table(s, j)
+                        out.append(sub)
+                    else:
+                        if c2 == "[":
+                            depth += 1
+                        elif c2 == "]":
+                            depth -= 1
+                        out.append(c2)
+                        j += 1
+                        if depth == 0:
+                            break
+                i = j
+        elif vch in ('"', "'"):
+            end = _scan_quoted_end(s, i)
+            out.append(_REDACTED_LITERAL if secret else s[i:end])
+            i = end
+        else:
+            j = i
+            while j < n and s[j] not in (",", "}", "#"):
+                j += 1
+            raw_val = s[i:j]
+            if secret and not _is_non_secret_scalar(raw_val):
+                trail = raw_val[len(raw_val.rstrip(" \t")) :]
+                out.append(_REDACTED_LITERAL + trail)
+            else:
+                out.append(raw_val)
+            i = j
+    return "".join(out), n
+
+
+def _redact_toml_text(text: str) -> str:
+    out_lines: list[str] = []
+    in_ml_delim: str | None = None
+    in_ml_secret = False
+
+    for raw_line in text.splitlines(keepends=True):
+        body, eol = _split_eol(raw_line)
+        if in_ml_delim is not None:
+            hit = _find_toml_ml_close(body, in_ml_delim, 0)
+            if in_ml_secret:
+                if hit is not None:
+                    close_start, _ = hit
+                    out_lines.append(body[close_start:] + eol)
+                    in_ml_delim = None
+                    in_ml_secret = False
+                else:
+                    out_lines.append(eol)
+            else:
+                if hit is not None:
+                    in_ml_delim = None
+                out_lines.append(body + eol)
+            continue
+
+        stripped = body.lstrip(" \t")
+        if not stripped or stripped.startswith(("#", "[")):
+            out_lines.append(body + eol)
+            continue
+
+        m = _TOML_ASSIGN_RE.match(body)
+        if not m:
+            out_lines.append(body + eol)
+            continue
+
+        indent, raw_key, eq_part, rhs = m.groups()
+        kparts = _extract_toml_key_parts(raw_key)
+        dotted = ".".join(kparts)
+        leaf = kparts[-1] if kparts else ""
+        secret = _is_secret_key(leaf, dotted)
+
+        if rhs.startswith(('"""', "'''")):
+            delim = rhs[:3]
+            hit = _find_toml_ml_close(rhs, delim, 3)
+            if hit is not None:
+                _, close_end = hit
+                if secret:
+                    rhs = _REDACTED_LITERAL + rhs[close_end:]
+            else:
+                in_ml_delim = delim
+                in_ml_secret = secret
+                if secret:
+                    rhs = f"{delim}<redacted>"
+            out_lines.append(indent + raw_key + eq_part + rhs + eol)
+            continue
+
+        if rhs.startswith("{"):
+            sub, end = _redact_toml_inline_table(rhs, 0)
+            out_lines.append(indent + raw_key + eq_part + sub + rhs[end:] + eol)
+            continue
+
+        if rhs.startswith("["):
+            if secret and "]" in rhs:
+                sub, end = _redact_toml_scalar_array(rhs, 0)
+                out_lines.append(indent + raw_key + eq_part + sub + rhs[end:] + eol)
+            elif "{" in rhs:
+                # Non-secret array containing inline tables on the same line
+                parts_out: list[str] = []
+                idx = 0
+                rn = len(rhs)
+                while idx < rn:
+                    c2 = rhs[idx]
+                    if c2 in ('"', "'"):
+                        end = _scan_quoted_end(rhs, idx)
+                        parts_out.append(rhs[idx:end])
+                        idx = end
+                    elif c2 == "#":
+                        parts_out.append(rhs[idx:])
+                        break
+                    elif c2 == "{":
+                        sub, idx = _redact_toml_inline_table(rhs, idx)
+                        parts_out.append(sub)
+                    else:
+                        parts_out.append(c2)
+                        idx += 1
+                out_lines.append(indent + raw_key + eq_part + "".join(parts_out) + eol)
+            else:
+                out_lines.append(body + eol)
+            continue
+
+        if secret:
+            if rhs.startswith(('"', "'")):
+                end = _scan_quoted_end(rhs, 0)
+                rhs = _REDACTED_LITERAL + rhs[end:]
+            else:
+                cmt_idx = rhs.find("#")
+                val_part = rhs[:cmt_idx] if cmt_idx >= 0 else rhs
+                cmt_part = rhs[cmt_idx:] if cmt_idx >= 0 else ""
+                if not _is_non_secret_scalar(val_part):
+                    trail = val_part[len(val_part.rstrip(" \t")) :]
+                    rhs = _REDACTED_LITERAL + trail + cmt_part
+        out_lines.append(indent + raw_key + eq_part + rhs + eol)
+
+    return "".join(out_lines)
+
+
+def _redact_json_text(text: str) -> str:
+    out_lines: list[str] = []
+    in_block_cmt = False
+
+    for raw_line in text.splitlines(keepends=True):
+        body, eol = _split_eol(raw_line)
+        n = len(body)
+        i = 0
+        out: list[str] = []
+        while i < n:
+            if in_block_cmt:
+                end_c = body.find("*/", i)
+                if end_c < 0:
+                    out.append(body[i:])
+                    i = n
+                else:
+                    out.append(body[i : end_c + 2])
+                    i = end_c + 2
+                    in_block_cmt = False
+                continue
+
+            ch = body[i]
+            if ch == "/" and i + 1 < n and body[i + 1] == "/":
+                out.append(body[i:])
+                break
+            if ch == "/" and i + 1 < n and body[i + 1] == "*":
+                end_c = body.find("*/", i + 2)
+                if end_c < 0:
+                    out.append(body[i:])
+                    in_block_cmt = True
+                    break
+                out.append(body[i : end_c + 2])
+                i = end_c + 2
+                continue
+
+            if ch == '"':
+                str_end = _scan_quoted_end(body, i)
+                j = str_end
+                while j < n and body[j] in (" ", "\t"):
+                    j += 1
+                if j < n and body[j] == ":":
+                    # Object member key — preserve exact key & colon columns
+                    kname = body[i + 1 : str_end - 1] if str_end >= i + 2 else ""
+                    secret = _is_secret_key(kname)
+                    out.append(body[i : j + 1])
+                    k = j + 1
+                    while k < n and body[k] in (" ", "\t"):
+                        out.append(body[k])
+                        k += 1
+                    if k >= n:
+                        i = k
+                        continue
+                    vch = body[k]
+                    if vch == '"':
+                        v_end = _scan_quoted_end(body, k)
+                        out.append(_REDACTED_LITERAL if secret else body[k:v_end])
+                        i = v_end
+                        continue
+                    if vch in ("{", "["):
+                        i = k
+                        continue
+                    if vch == "/":
+                        i = k
+                        continue
+                    # Bare JSON scalar (number, true, false, null)
+                    v_end = k
+                    while v_end < n and body[v_end] not in (",", "}", "]", " ", "\t", "/"):
+                        v_end += 1
+                    raw_val = body[k:v_end]
+                    if secret and not _is_non_secret_scalar(raw_val):
+                        out.append(_REDACTED_LITERAL)
+                    else:
+                        out.append(raw_val)
+                    i = v_end
+                    continue
+                out.append(body[i:str_end])
+                i = str_end
+                continue
+
+            out.append(ch)
+            i += 1
+
+        out_lines.append("".join(out) + eol)
+
+    return "".join(out_lines)
+
+
+def _redact_yaml_flow(s: str) -> str:
+    """Redact secret scalar values inside a single-line YAML flow mapping/sequence."""
+    n = len(s)
+    i = 0
+    out: list[str] = []
+    # Track container stack: '{' or '['
+    stack: list[str] = []
+    expect_key = False
+
+    while i < n:
+        ch = s[i]
+        if ch in (" ", "\t"):
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or s[i - 1] in (" ", "\t")):
+            out.append(s[i:])
+            break
+        if ch == "{":
+            out.append(ch)
+            stack.append("{")
+            expect_key = True
+            i += 1
+            continue
+        if ch == "[":
+            out.append(ch)
+            stack.append("[")
+            expect_key = False
+            i += 1
+            continue
+        if ch in ("}", "]"):
+            out.append(ch)
+            if stack:
+                stack.pop()
+            expect_key = bool(stack and stack[-1] == "{")
+            i += 1
+            continue
+        if ch == ",":
+            out.append(ch)
+            expect_key = bool(stack and stack[-1] == "{")
+            i += 1
+            continue
+
+        if stack and stack[-1] == "{" and expect_key:
+            key_start = i
+            if ch in ('"', "'"):
+                k_end = _scan_quoted_end(s, i, allow_doubled_single=True)
+                raw_k = s[key_start:k_end]
+                kname = raw_k[1:-1] if len(raw_k) >= 2 else raw_k
+                j = k_end
+            else:
+                j = i
+                while j < n and s[j] not in (":", ",", "}", "{", "[", "]"):
+                    j += 1
+                raw_k = s[key_start:j]
+                kname = raw_k.strip()
+            k_ws_end = j
+            while k_ws_end < n and s[k_ws_end] in (" ", "\t"):
+                k_ws_end += 1
+            if k_ws_end < n and s[k_ws_end] == ":":
+                secret = _is_secret_key(kname)
+                out.append(s[key_start : k_ws_end + 1])
+                v = k_ws_end + 1
+                while v < n and s[v] in (" ", "\t"):
+                    out.append(s[v])
+                    v += 1
+                expect_key = False
+                if v >= n:
+                    i = v
+                    continue
+                vch = s[v]
+                if vch in ("{", "["):
+                    i = v
+                    continue
+                if vch in ('"', "'"):
+                    v_end = _scan_quoted_end(s, v, allow_doubled_single=True)
+                    out.append(_REDACTED_LITERAL if secret else s[v:v_end])
+                    i = v_end
+                    continue
+                v_end = v
+                while v_end < n and s[v_end] not in (",", "}", "]"):
+                    if s[v_end] == "#" and v_end > v and s[v_end - 1] in (" ", "\t"):
+                        break
+                    v_end += 1
+                raw_val = s[v:v_end]
+                val_s = raw_val.strip()
+                if secret and not _is_non_secret_scalar(val_s) and not val_s.startswith("*"):
+                    trail = raw_val[len(raw_val.rstrip(" \t")) :]
+                    out.append(_REDACTED_LITERAL + trail)
+                else:
+                    out.append(raw_val)
+                i = v_end
+                continue
+            out.append(s[key_start:k_ws_end])
+            i = k_ws_end
+            continue
+
+        if ch in ('"', "'"):
+            end = _scan_quoted_end(s, i, allow_doubled_single=True)
+            out.append(s[i:end])
+            i = end
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _redact_yaml_text(text: str) -> str:
+    out_lines: list[str] = []
+    block_indent: int | None = None
+    block_secret = False
+
+    for raw_line in text.splitlines(keepends=True):
+        body, eol = _split_eol(raw_line)
+        if block_indent is not None:
+            if not body.strip():
+                out_lines.append(body + eol)
+                continue
+            cur_indent = len(body) - len(body.lstrip(" "))
+            if cur_indent > block_indent:
+                if block_secret:
+                    out_lines.append((" " * cur_indent) + "<redacted>" + eol)
+                else:
+                    out_lines.append(body + eol)
+                continue
+            block_indent = None
+            block_secret = False
+
+        stripped = body.lstrip(" \t")
+        if not stripped or stripped.startswith("#") or stripped in ("---", "..."):
+            out_lines.append(body + eol)
+            continue
+
+        m = _YAML_MAP_RE.match(body)
+        if not m:
+            if "{" in body:
+                out_lines.append(_redact_yaml_flow(body) + eol)
+            else:
+                out_lines.append(body + eol)
+            continue
+
+        prefix = m.group(1)
+        if m.group(2) is not None:
+            raw_key = m.group(2)
+            colon_part = m.group(3)
+            kname = raw_key[1:-1] if len(raw_key) >= 2 else raw_key
+        else:
+            raw_key = m.group(4)
+            colon_part = m.group(5)
+            kname = raw_key.strip()
+        rhs = m.group(6)
+
+        if not rhs or rhs.startswith("#"):
+            out_lines.append(body + eol)
+            continue
+
+        secret = _is_secret_key(kname)
+        meta_m = _YAML_META_PREFIX_RE.match(rhs)
+        meta_prefix = meta_m.group(0) if meta_m else ""
+        val_rest = rhs[len(meta_prefix) :]
+
+        val_no_cmt = re.split(r"[ \t]+#", val_rest, maxsplit=1)[0].strip()
+        if _YAML_BLOCK_SCALAR_RE.match(val_no_cmt):
+            block_indent = len(body) - len(body.lstrip(" "))
+            block_secret = secret
+            out_lines.append(body + eol)
+            continue
+
+        if val_rest.startswith(("{", "[")):
+            redacted_flow = _redact_yaml_flow(val_rest)
+            out_lines.append(prefix + raw_key + colon_part + meta_prefix + redacted_flow + eol)
+            continue
+
+        if secret:
+            if val_rest.startswith(('"', "'")):
+                q_end = _scan_quoted_end(val_rest, 0, allow_doubled_single=True)
+                val_rest = _REDACTED_LITERAL + val_rest[q_end:]
+            else:
+                cmt_m = re.search(r"([ \t]+#.*)$", val_rest)
+                val_part = val_rest[: cmt_m.start()] if cmt_m else val_rest
+                cmt_part = cmt_m.group(1) if cmt_m else ""
+                val_s = val_part.strip()
+                if val_s and not _is_non_secret_scalar(val_s) and not val_s.startswith("*"):
+                    trail = val_part[len(val_part.rstrip(" \t")) :]
+                    val_rest = _REDACTED_LITERAL + trail + cmt_part
+        out_lines.append(prefix + raw_key + colon_part + meta_prefix + val_rest + eol)
+
+    return "".join(out_lines)
+
+
+def redact_config_text(text: str, lang: str) -> str:
+    """Line-preserving secret scalar redaction for TOML, JSON/JSONC, and YAML display text.
+
+    Replaces scalar values of secret-looking keys (matching `_SECRET_KEY_RE`, sparing
+    `author`/`authors` via `_NON_SECRET_AUTH_RE`) with `"<redacted>"`, while keeping exact
+    line count and key start/end columns intact.
+    """
+    if not text:
+        return text
+    fmt = (lang or "").lower()
+    if fmt == "toml":
+        return _redact_toml_text(text)
+    if fmt in ("json", "jsonc"):
+        return _redact_json_text(text)
+    if fmt in ("yaml", "yml"):
+        return _redact_yaml_text(text)
+    return text
+
+
+# ---------------------------------------------------------------------------
 # Entry Point
 # ---------------------------------------------------------------------------
 

@@ -40,7 +40,7 @@ from lantern.prepare.util import is_test_path, settings
 VERSION = "1"
 GEN = "lantern fill-regions"
 BT = chr(96)  # a backtick: generated text writes code names as code
-CLOSER = re.compile(r"^\s*[})\]]+[\s;,)]*(//.*)?$")
+CLOSER = re.compile(r"^\s*[})\]]+[\s;,)]*((?://|#).*)?$")
 DASH = {0x2014: "-", 0x2013: "-"}
 
 
@@ -651,6 +651,13 @@ def type_words(sym):
     return {"class_template": "class template"}.get(sym["kind"], sym["kind"])
 
 
+def _article(word):
+    w = (word or "").strip().lower()
+    if w.startswith("union"):
+        return "A"
+    return "An" if w[:1] in "aeiou" else "A"
+
+
 def _rust_balanced_group(s, pos, open_ch, close_ch):
     """Read a balanced delimited group starting at s[pos]; returns (inner, end_pos) or (None, pos)."""
     if pos >= len(s) or s[pos] != open_ch:
@@ -727,11 +734,12 @@ def _rust_function_note(sig, kind):
             _, end = _rust_balanced_group(s, 0, "<", ">")
             if end > 0:
                 s = s[end:].lstrip()
+    art = _article(kind)
     if not s.startswith("("):
-        return f"A {kind}."
+        return f"{art} {kind}."
     params_raw, end = _rust_balanced_group(s, 0, "(", ")")
     if params_raw is None:
-        return f"A {kind}."
+        return f"{art} {kind}."
     plist = _split_top_commas(params_raw)
     if plist and _RUST_SELF_RE.match(plist[0]):
         plist = plist[1:]
@@ -743,8 +751,8 @@ def _rust_function_note(sig, kind):
         ret = rest[2:].strip()
         ret = re.split(r"\bwhere\b|\{|;", ret, maxsplit=1)[0].strip()
     if not ret or ret == "()":
-        return f"A {kind} that {takes} and returns nothing."
-    return f"A {kind} that {takes} and returns a value."
+        return f"{art} {kind} that {takes} and returns nothing."
+    return f"{art} {kind} that {takes} and returns a value."
 
 
 def _strip_java_annotations(s):
@@ -794,13 +802,14 @@ def _java_function_note(sig, kind, sym_kind):
             paren_at = i
             break
         i += 1
+    art = _article(kind)
     if paren_at < 0:
         if sym_kind == "constructor":
             return "A constructor."
-        return f"A {kind}."
+        return f"{art} {kind}."
     params_raw, _ = _rust_balanced_group(cleaned, paren_at, "(", ")")
     if params_raw is None:
-        return f"A {kind}."
+        return f"{art} {kind}."
     plist = _split_top_commas(params_raw)
     pn = len(plist)
     takes = "takes no parameters" if pn == 0 else ("takes one parameter" if pn == 1 else f"takes {pn} parameters")
@@ -808,8 +817,8 @@ def _java_function_note(sig, kind, sym_kind):
     prefix = cleaned[:paren_at].strip()
     before_name = re.sub(r"[A-Za-z_$][A-Za-z0-9_$]*\s*$", "", prefix).strip()
     if sym_kind == "constructor" or re.search(r"\bvoid\b", before_name):
-        return f"A {kind} that {takes} and returns nothing."
-    return f"A {kind} that {takes} and returns a value."
+        return f"{art} {kind} that {takes} and returns nothing."
+    return f"{art} {kind} that {takes} and returns a value."
 
 
 def _swift_function_note(sig, kind, sym_kind):
@@ -829,22 +838,23 @@ def _swift_function_note(sig, kind, sym_kind):
             paren_at = i
             break
         i += 1
+    art = _article(kind)
     if paren_at < 0:
-        return f"A {kind}."
+        return f"{art} {kind}."
     params_raw, end = _rust_balanced_group(cleaned, paren_at, "(", ")")
     if params_raw is None:
-        return f"A {kind}."
+        return f"{art} {kind}."
     plist = _split_top_commas(params_raw)
     pn = len(plist)
     takes = "takes no parameters" if pn == 0 else ("takes one parameter" if pn == 1 else f"takes {pn} parameters")
     if sym_kind == "constructor":
-        return f"A {kind} that {takes} and returns nothing."
+        return f"{art} {kind} that {takes} and returns nothing."
     rest = cleaned[end:].strip()
     m_ret = re.search(r"->\s*([^\{;]+)", rest)
     ret = re.split(r"\bwhere\b", m_ret.group(1), maxsplit=1)[0].strip() if m_ret else ""
     if not ret or ret in ("Void", "()"):
-        return f"A {kind} that {takes} and returns nothing."
-    return f"A {kind} that {takes} and returns a value."
+        return f"{art} {kind} that {takes} and returns nothing."
+    return f"{art} {kind} that {takes} and returns a value."
 
 
 def _ts_function_note(sig, kind, sym_kind):
@@ -862,24 +872,25 @@ def _ts_function_note(sig, kind, sym_kind):
             paren_at = i
             break
         i += 1
+    art = _article(kind)
     if paren_at < 0:
-        return f"A {kind}."
+        return f"{art} {kind}."
     params_raw, end = _rust_balanced_group(cleaned, paren_at, "(", ")")
     if params_raw is None:
-        return f"A {kind}."
+        return f"{art} {kind}."
     plist = _split_top_commas(params_raw)
     pn = len(plist)
     takes = "takes no parameters" if pn == 0 else ("takes one parameter" if pn == 1 else f"takes {pn} parameters")
     if sym_kind == "constructor":
-        return f"A {kind} that {takes} and returns nothing."
+        return f"{art} {kind} that {takes} and returns nothing."
     rest = cleaned[end:].strip()
     m_ret = re.match(r"^:\s*([^\{;=]+)", rest)
     if m_ret:
         ret = m_ret.group(1).strip()
         if ret in ("void", "Promise<void>"):
-            return f"A {kind} that {takes} and returns nothing."
-        return f"A {kind} that {takes} and returns a value."
-    return f"A {kind} that {takes}."
+            return f"{art} {kind} that {takes} and returns nothing."
+        return f"{art} {kind} that {takes} and returns a value."
+    return f"{art} {kind} that {takes}."
 
 
 def standard_function_note(sym, lang="cpp"):
@@ -893,23 +904,24 @@ def standard_function_note(sym, lang="cpp"):
         return _swift_function_note(sig, kind, sym["kind"])
     if lang in ("typescript", "javascript"):
         return _ts_function_note(sig, kind, sym["kind"])
+    art = _article(kind)
     if lang == "go":
         m = re.match(r"^func\s*(?:\([^)]*\)\s*)?\w+(?:\[[^\]]*\])?\s*\(([^)]*)\)\s*(.*)$", sig)
         if not m:
-            return f"A {kind}."
+            return f"{art} {kind}."
         params, ret = m.groups()
         plist = [p.strip() for p in re.split(r",(?![^(\[]*[)\]])", params) if p.strip()] if params.strip() else []
         n = len(plist)
         takes = "takes no parameters" if n == 0 else ("takes one parameter" if n == 1 else f"takes {n} parameters")
         if ret.strip():
-            return f"A {kind} that {takes} and returns a value."
-        return f"A {kind} that {takes} and returns nothing."
+            return f"{art} {kind} that {takes} and returns a value."
+        return f"{art} {kind} that {takes} and returns nothing."
     if lang == "java":
         return _java_function_note(sig, kind, sym["kind"])
     if lang == "python":
         m = re.match(r"^(?:async\s+)?(?:def\s+\w+)?\s*\((.*)\)\s*(?:->\s*(.+))?$", sig)
         if not m:
-            return f"A {kind}."
+            return f"{art} {kind}."
         params, ret = m.groups()
         plist = [p.strip() for p in re.split(r",(?![^(\[]*[)\]])", params) if p.strip()] if params.strip() else []
         if sym["kind"] == "method" and plist and plist[0] in ("self", "cls"):
@@ -917,17 +929,17 @@ def standard_function_note(sym, lang="cpp"):
         n = len(plist)
         takes = "takes no parameters" if n == 0 else ("takes one parameter" if n == 1 else f"takes {n} parameters")
         if ret and ret.strip() != "None":
-            return f"A {kind} that {takes} and returns a value."
-        return f"A {kind} that {takes}."
+            return f"{art} {kind} that {takes} and returns a value."
+        return f"{art} {kind} that {takes}."
     m = re.match(r"^(.*?)\s*\((.*)\)\s*(const|noexcept|const noexcept)?$", sig)
     if not m:
-        return f"A {kind}."
+        return f"{art} {kind}."
     ret, params, _ = m.groups()
     n = len([p for p in re.split(r",(?![^<(]*[>)])", params) if p.strip()]) if params.strip() else 0
     takes = "takes no parameters" if n == 0 else ("takes one parameter" if n == 1 else f"takes {n} parameters")
     if sym["kind"] in ("constructor", "destructor") or ret in ("void", ""):
-        return f"A {kind} that {takes} and returns nothing."
-    return f"A {kind} that {takes} and returns a value."
+        return f"{art} {kind} that {takes} and returns nothing."
+    return f"{art} {kind} that {takes} and returns a value."
 
 
 C_HEADERS = {"math.h", "stdio.h", "stdlib.h", "string.h", "stdint.h", "stddef.h", "assert.h", "errno.h", "limits.h",
@@ -1273,8 +1285,9 @@ def describe(ctx, r, notes, first_of_type):
         inner = [s for s in syms_in(ctx, sym["a"], sym["b"]) if s["id"] != sym["id"] and s["parent"] == sym["id"]]
         if r["a"] <= sym["a"] <= r["b"]:
             note = notes.get(sym["q"])
-            plain = note or (f"A {words} with " + count_words([s["kind"] for s in inner]) + "."
-                             if inner else f"A {words} with no members of its own.")
+            art = _article(words)
+            plain = note or (f"{art} {words} with " + count_words([s["kind"] for s in inner]) + "."
+                             if inner else f"{art} {words} with no members of its own.")
             return "class", f"{words} {sym['name']}", plain
         got = decl_like(ctx, a, b, notes)
         if got:
@@ -1414,10 +1427,11 @@ def structure(ctx, regs, runs):
             else:
                 pending.append(it)
             continue
-        closer = t == "nsclose" or (t in ("type", "decl") and all(
+        closer = t == "nsclose" or (t in ("type", "decl", "cfg_top") and all(
             CLOSER.match(lines[i - 1]) for i in range(it["a"], it["b"] + 1) if lines[i - 1].strip()))
         if closer and out:
             out[-1]["b"] = max(out[-1]["b"], it["b"])
+            pending = []
             continue
         if pending:
             it["a"] = min(it["a"], pending[0]["a"])

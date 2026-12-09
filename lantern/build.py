@@ -3272,12 +3272,20 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
     for p in C.regions:
         if p not in B.file_by_path and p not in extra:
             warn(f"regions are given for {p}, which is not on the page")
+    from lantern.backends.config_backend import redact_config_text
+
     files_out = []
     for f in B.files:
         e = C.files.get(f["path"]) or {}
+        lang = f["language"] or ""
+        display_text = (
+            redact_config_text(f["text"], lang)
+            if lang in ("toml", "json", "jsonc", "yaml") and f["text"]
+            else f["text"]
+        )
         rec = {"path": f["path"], "concept": C.file_concept.get(f["path"]), "layer": C.file_layer.get(f["path"]),
-               "lang": f["language"] or "", "hash": f["sha256"] or "",
-               "text": f["text"], "occ": occ.get(f["id"], []), "modified": f["modified"],
+               "lang": lang, "hash": f["sha256"] or "",
+               "text": display_text, "occ": occ.get(f["id"], []), "modified": f["modified"],
                "math": list(dict.fromkeys(anchor_by_file.get(f["path"], [])))}
         if f["path"] in C.regions:
             rec["regions"] = regions_of(f["path"], f["text"])
@@ -3290,9 +3298,15 @@ def page_data(db_path, cache_dir=None, dot=None, texbin="/Library/TeX/texbin", r
         files_out.append(rec)
     for p, text in extra.items():
         e = C.files.get(p) or {}
+        elang = os.path.splitext(p)[1][1:]
+        display_text = (
+            redact_config_text(text, elang)
+            if text is not None and elang.lower() in ("toml", "json", "jsonc", "yaml", "yml")
+            else text
+        )
         rec = {"path": p, "concept": C.file_concept.get(p), "layer": C.file_layer.get(p),
-               "lang": os.path.splitext(p)[1][1:], "hash": sha256_text(text) if text is not None else "",
-               "text": text,
+               "lang": elang, "hash": sha256_text(text) if text is not None else "",
+               "text": display_text,
                "occ": [], "math": anchor_by_file.get(p, []), "unindexed": 1, "plain": e.get("plain", "")}
         if p in C.regions:
             rec["regions"] = regions_of(p, text)

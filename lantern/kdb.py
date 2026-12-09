@@ -481,17 +481,92 @@ _DOC_ROOT_PREFIXES = (
 _DOC_EXTS = {".md", ".markdown", ".rst", ".txt", ".adoc"}
 
 
+_MD_BADGE_RE = re.compile(
+    r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)"
+    r"|\[!\[[^\]]*\]\[[^\]]*\]\]\[[^\]]*\]"
+    r"|\[!\[[^\]]*\]\([^)]*\)\]\[[^\]]*\]"
+    r"|\[!\[[^\]]*\]\[[^\]]*\]\]\([^)]*\)"
+    r"|!\[[^\]]*\]\([^)]*\)"
+    r"|!\[[^\]]*\]\[[^\]]*\]"
+)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])")
+_MD_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_MD_RULE_RE = re.compile(r"^[-=*_~#\s]+$")
+_MD_LINK_REF_RE = re.compile(r"^\[[^\]]+\]:")
+_MD_SETEXT_H1_RE = re.compile(r"^={3,}[ \t]*$")
+_MD_ATX_H1_RE = re.compile(r"^#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+
+
+def _clean_doc_heading(raw):
+    """Strip inline badges/images and HTML tags from a candidate H1 heading; return '' if not genuine prose."""
+    s = raw.strip()
+    if not s or _MD_RULE_RE.match(s) or _MD_LINK_REF_RE.match(s):
+        return ""
+    cleaned = _MD_BADGE_RE.sub("", s)
+    cleaned = _MD_HTML_TAG_RE.sub("", cleaned).strip()
+    if not cleaned or _MD_RULE_RE.match(cleaned):
+        return ""
+    # Reject badge/link-only lines (e.g. `[CHANGELOG](CHANGELOG.md)` or `[Docs](...) | [FAQ](...)`)
+    without_links = _MD_LINK_RE.sub("", cleaned)
+    if not any(ch.isalnum() for ch in without_links):
+        return ""
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or not any(ch.isalnum() for ch in cleaned):
+        return ""
+    return cleaned[:140]
+
+
 def _doc_title(rel_path, text):
-    lines = text.splitlines()[:25]
+    all_lines = text.splitlines()
+    start = 0
+    # Skip leading YAML frontmatter (`---` ... `---` / `...`)
+    if all_lines and all_lines[0].strip() == "---":
+        for j in range(1, min(len(all_lines), 60)):
+            if all_lines[j].strip() in ("---", "..."):
+                start = j + 1
+                break
+    lines = all_lines[start:start + 40]
+    in_fence = None
+    in_html_cmt = False
     for i, line in enumerate(lines):
         s = line.strip()
-        if s.startswith("#"):
-            t = s.lstrip("#").strip()
-            if t:
-                return t[:140]
-        if s and i + 1 < len(lines) and set(lines[i + 1].strip()) in ({"="}, {"-"}) and len(lines[i + 1].strip()) >= 3:
-            return s[:140]
-    return os.path.basename(rel_path)
+        if in_html_cmt:
+            if "-->" in s:
+                in_html_cmt = False
+            continue
+        if s.startswith("<!--"):
+            if "-->" not in s[4:]:
+                in_html_cmt = True
+            continue
+        if in_fence:
+            if s.startswith(in_fence):
+                in_fence = None
+            continue
+        if s.startswith(("```", "~~~")):
+            in_fence = s[:3]
+            continue
+        if not s:
+            continue
+        # ATX H1 only: `# Title` (never `##` / `###`)
+        m_atx = _MD_ATX_H1_RE.match(s)
+        if m_atx:
+            title = _clean_doc_heading(m_atx.group(1))
+            if title:
+                return title
+            continue
+        # Setext H1 only: `Title\n===` where `Title` is genuine prose (never `---` H2 / horizontal rule)
+        if (
+            i + 1 < len(lines)
+            and _MD_SETEXT_H1_RE.match(lines[i + 1].strip())
+            and not s.startswith(("#", ">", "|", "<", "![", "[!["))
+            and not re.match(r"^(?:[-*+]\s|\d+\.\s)", s)
+        ):
+            title = _clean_doc_heading(s)
+            if title:
+                return title
+    stem = os.path.splitext(os.path.basename(rel_path))[0]
+    return stem or os.path.basename(rel_path)
 
 
 def _doc_kind(rel_path):

@@ -175,8 +175,9 @@
     if (tidStr.startsWith("concept:")) { const c = D.concepts && D.concepts[tidStr.slice(8)]; return c ? "Concept " + c.title + (c.plain ? ": " + firstSentences(c.plain, 2) : "") : tidStr; }
     if (tidStr.startsWith("layer:")) { const l = D.layers && D.layers[tidStr.slice(6)]; return l ? "Layer " + l.title + (l.plain ? ": " + firstSentences(l.plain, 2) : "") : tidStr; }
     if (tidStr.startsWith("symbol:")) {
-      const [q, fp] = tidStr.slice(7).split("@");
-      const s = Object.values(D.symbols || {}).find((x) => x.q === q && (!fp || (D.files[x.f] && D.files[x.f].path === fp)));
+      const rawS = tidStr.slice(7);
+      const [q, fp] = rawS.split("@");
+      const s = (D.symbols && D.symbols[rawS]) || Object.values(D.symbols || {}).find((x) => x.q === q && (!fp || (D.files[x.f] && D.files[x.f].path === fp)));
       if (s) return "Symbol " + s.q + " (#s/" + s.id + " in " + ((D.files[s.f] || {}).path || "") + ":" + s.l + ")" + (s.p ? ": " + firstSentences(s.p, 2) : "");
     }
     return tidStr;
@@ -325,9 +326,13 @@
     const focus = buildFocusSection(opts); if (focus.text) sections.push(focus);
     const att = buildAttentionTrail();
     if (att.trail || att.signals.length) sections.push({ id: "tier2:trail", label: "Recent attention trail", tier: 2, text: [att.trail ? "Recent trail: " + att.trail : "", att.signals.length ? "Signals: " + att.signals.join("; ") : ""].filter(Boolean).join("\n") });
+    const pinnedSet = new Set([api.getPinned && api.getPinned(), ...ST.extraPins].filter(Boolean));
     const bgIds = [];
-    [api.getPinned && api.getPinned(), ...ST.extraPins, ...att.ranked.slice(0, 3)].forEach((id) => { if (id && id !== focus.id && !bgIds.includes(id)) bgIds.push(id); });
-    bgIds.slice(0, 4).forEach((id) => { const d = describeTarget(id); if (d && d !== id) sections.push({ id, label: "Related: " + id, tier: 2, text: d }); });
+    [...pinnedSet, ...att.ranked.slice(0, 3)].forEach((id) => { if (id && id !== focus.id && !bgIds.includes(id)) bgIds.push(id); });
+    bgIds.slice(0, Math.max(4, pinnedSet.size)).forEach((id) => {
+      const d = describeTarget(id);
+      if (d && d !== id) sections.push({ id, label: (pinnedSet.has(id) ? "Pinned: " : "Related: ") + id, tier: 2, text: d });
+    });
     if (typeof api.getReviews === "function") {
       const curTid = api.tid ? api.tid(api.getHash ? api.getHash() : "#") : focus.id;
       const rvs = (api.getReviews(curTid) || []).filter((r) => r && (r.body || r.status === "question" || r.status === "suspect" || r.status === "follow_up"));
@@ -902,6 +907,15 @@
     }
     if ((el = node.closest(".aband[data-al]"))) { const al = el.getAttribute("data-al"), ly = D && D.layers && D.layers[al]; return { kind: "layer", label: ly ? ly.title : al, layerId: al, hash: "#l/" + al, tid: "layer:" + al, el }; }
     if ((el = node.closest(".ft-file"))) { const fh = el.getAttribute("href") || "", fp = fh.replace(/^#f\//, ""); return { kind: "file", label: fp, path: fp, hash: fh, tid: "file:" + fp, el }; }
+    if ((el = node.closest(".ft-dname, .ft-dir[data-rvt], a[href^='#d/']"))) {
+      const dec = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+      const aEl = (el.tagName === "A" || el.tagName === "a") ? el : (el.querySelector && el.querySelector("a[href^='#d/']"));
+      const dh = (aEl && aEl.getAttribute("href")) || "";
+      const rvt = el.getAttribute("data-rvt") || "";
+      const dirp = dh.startsWith("#d/") ? dec(dh.slice(3)).replace(/\/$/, "") : (rvt.startsWith("folder:") ? rvt.slice(7).replace(/\/$/, "") : "");
+      const lbl = dirp ? (dirp + "/") : ((D && D.project && D.project.title) || "Root");
+      return { kind: "folder", label: lbl, hash: "#d/" + dirp, tid: "folder:" + dirp, el };
+    }
     if ((el = node.closest(".tile[data-node]"))) {
       const th = el.getAttribute("href") || "", mc = /^#c\/(.+)$/.exec(th), mf = /^#f\/(.+)$/.exec(th), md = /^#d\/(.*)$/.exec(th);
       const dec = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
@@ -939,6 +953,29 @@
       const lbl = nice || (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 50) || el.getAttribute("id") || "Node";
       return { kind: cid ? "concept" : (lid ? "layer" : (dirp != null ? "folder" : "node")), label: lbl, conceptId: cid, path: fpath, layerId: lid, hash: gh || "#", tid: api.tid ? api.tid(gh) : lbl, el };
     }
+    if ((el = node.closest("[data-rvt]"))) {
+      const rvt = el.getAttribute("data-rvt") || "";
+      if (rvt.startsWith("file:")) {
+        const fp = rvt.slice(5).split(":")[0];
+        return { kind: "file", label: fp, path: fp, hash: "#f/" + fp, tid: rvt, el };
+      }
+      if (rvt.startsWith("folder:")) {
+        const dp = rvt.slice(7).replace(/\/$/, "");
+        return { kind: "folder", label: dp ? (dp + "/") : ((D && D.project && D.project.title) || "Root"), hash: "#d/" + dp, tid: "folder:" + dp, el };
+      }
+      if (rvt.startsWith("concept:")) {
+        const cid = rvt.slice(8), c = D && D.concepts && D.concepts[cid];
+        return { kind: "concept", label: c ? c.title : cid, conceptId: cid, hash: "#c/" + cid, tid: rvt, el };
+      }
+      if (rvt.startsWith("layer:")) {
+        const lid = rvt.slice(6), l = D && D.layers && D.layers[lid];
+        return { kind: "layer", label: l ? l.title : lid, layerId: lid, hash: "#l/" + lid, tid: rvt, el };
+      }
+      if (rvt.startsWith("doc:")) {
+        const docp = rvt.slice(4);
+        return { kind: "doc", label: docp, hash: "#doc/" + docp, tid: rvt, el };
+      }
+    }
     return null;
   }
   function showContextMenu(x, y, tgt) {
@@ -953,6 +990,7 @@
     const pos = clampPos(x, y, 220, hasRev ? 245 : 185); m.style.left = pos.x + "px"; m.style.top = pos.y + "px";
     m.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-act]"); if (!b) return;
+      e.preventDefault();
       e.stopPropagation();
       const act = b.getAttribute("data-act"); closeMenu();
       const la = (tgt && tgt.path && (tgt.startLine || tgt.line) && typeof api.makeLineAnchor === "function")
@@ -961,9 +999,17 @@
       if (act === "rev-note" && typeof api.openReviewPopover === "function") return api.openReviewPopover(tgt.tid, tgt.label, pos, la);
       if (act === "ask") return showAskPopover(pos, tgt, null);
       const prompts = { explain: "Explain this clearly in context and emit an annotate action if viewing code.", trace: "Trace what uses this and what it depends on; emit a highlight or tour action.", plain: "Rewrite the explanation for this item in clear, direct plain English and emit a replace_note action." };
-      runQuery({ prompt: prompts[act], intent: act, target: tgt, anchor: pos, inline: true });
+      runQuery({ prompt: prompts[act], intent: act, target: tgt, anchor: pos, inline: false });
     });
     document.body.appendChild(m); ui.menu = m;
+    const vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
+    const mw = m.offsetWidth || 220, mh = m.offsetHeight || (hasRev ? 245 : 185);
+    const left = Math.max(8, Math.min(x, vw - mw - 8));
+    let top = y;
+    if (top + mh > vh - 8) top = y - mh;
+    top = Math.max(8, Math.min(top, vh - mh - 8));
+    m.style.left = left + "px"; m.style.top = top + "px";
+    pos.x = left; pos.y = top;
   }
   function showSelPill(rect, sel, mousePt) {
     closeSelPill(); ST.lastSelection = sel;
@@ -975,6 +1021,7 @@
     p.addEventListener("mousedown", (e) => e.preventDefault());
     p.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-sp]"); if (!b) return;
+      e.preventDefault();
       e.stopPropagation();
       const act = b.getAttribute("data-sp"); closeSelPill();
       const anchor = { x: Math.max(12, mx - 40), y: my + 12 };
@@ -984,9 +1031,46 @@
         return api.openReviewPopover(tid, sel.path + ":" + sel.startLine + "-" + sel.endLine, anchor, la);
       }
       if (act === "ask") showAskPopover(anchor, null, sel);
-      else runQuery({ prompt: "Explain these selected lines clearly and concisely; also emit an annotate action on lines " + sel.startLine + "-" + sel.endLine + ".", intent: "explain", selection: sel, anchor, inline: true });
+      else runQuery({ prompt: "Explain these selected lines clearly and concisely; also emit an annotate action on lines " + sel.startLine + "-" + sel.endLine + ".", intent: "explain", selection: sel, anchor, inline: false });
     });
     document.body.appendChild(p); ui.selPill = p;
+  }
+  function resolvePinTarget(raw) {
+    const v = String(raw || "").trim();
+    if (!v) return null;
+    const D = api.getData && api.getData(), fm = (api.getFilesMap && api.getFilesMap()) || {};
+    if (!D) return null;
+    const cleanHash = v.replace(/^#/, "");
+    if (v.startsWith("file:") || cleanHash.startsWith("f/") || cleanHash.startsWith("code/")) {
+      const p = v.startsWith("file:") ? v.slice(5).split(":")[0] : cleanHash.replace(/^(?:f|code)\//, "").split(":")[0];
+      return fm[p] ? ("file:" + p) : null;
+    }
+    if (v.startsWith("concept:") || cleanHash.startsWith("c/")) {
+      const id = v.startsWith("concept:") ? v.slice(8) : cleanHash.slice(2);
+      return (D.concepts && D.concepts[id]) ? ("concept:" + id) : null;
+    }
+    if (v.startsWith("layer:") || cleanHash.startsWith("l/")) {
+      const id = v.startsWith("layer:") ? v.slice(6) : cleanHash.slice(2);
+      return (D.layers && D.layers[id]) ? ("layer:" + id) : null;
+    }
+    if (v.startsWith("symbol:") || cleanHash.startsWith("s/")) {
+      const rawS = v.startsWith("symbol:") ? v.slice(7) : cleanHash.slice(2);
+      if (D.symbols && D.symbols[rawS]) {
+        const s = D.symbols[rawS], f = D.files && D.files[s.f];
+        return "symbol:" + s.q + (f ? "@" + f.path : "");
+      }
+      const [q, fp] = rawS.split("@");
+      const s = Object.values(D.symbols || {}).find((x) => x.q === q && (!fp || (D.files[x.f] && D.files[x.f].path === fp)));
+      if (s) {
+        const f = D.files && D.files[s.f];
+        return "symbol:" + s.q + (f ? "@" + f.path : "");
+      }
+      return null;
+    }
+    if (fm[v]) return "file:" + v;
+    if (D.concepts && D.concepts[v]) return "concept:" + v;
+    if (D.layers && D.layers[v]) return "layer:" + v;
+    return null;
   }
   function mountCtxBar(container, opts) {
     if (!container) return;
@@ -996,9 +1080,32 @@
     bind(container, "[data-ctxbtn]", "click", () => { ST.ctxExpanded = !ST.ctxExpanded; mountCtxBar(container, opts); });
     if (!ST.ctxExpanded) return;
     const list = container.querySelector("[data-ctxlist]");
-    list.innerHTML = pack.items.map((it) => '<div class="ai-ctxitem"><input type="checkbox" data-cid="' + esc(it.id) + '"' + (it.excluded ? "" : " checked") + '><label title="' + esc(it.label) + '">' + esc(it.label) + '</label><span class="ai-ctok">' + it.tokens + "t</span></div>").join("") + '<div class="ai-ctxpin"><input type="text" placeholder="Pin target (e.g. file:src/a.py)" aria-label="Pin context target" data-pininp="1"><button type="button" class="ai-actbtn" data-pinadd="1">Pin</button></div>';
+    list.innerHTML = pack.items.map((it) => '<div class="ai-ctxitem"><input type="checkbox" data-cid="' + esc(it.id) + '"' + (it.excluded ? "" : " checked") + '><label title="' + esc(it.label) + '">' + esc(it.label) + '</label><span class="ai-ctok">' + it.tokens + "t</span></div>").join("") + '<div class="ai-ctxpin"><input type="text" placeholder="Pin target (e.g. file:src/a.py)" aria-label="Pin context target" data-pininp="1"><button type="button" class="ai-actbtn" data-pinadd="1">Pin</button></div><p class="ai-hint warn" data-pinerr="1" hidden></p>';
     list.querySelectorAll("input[data-cid]").forEach((cb) => cb.addEventListener("change", () => { ST.excluded[cb.getAttribute("data-cid")] = !cb.checked; ST.serverCtx = null; mountCtxBar(container, opts); }));
-    bind(list, "[data-pinadd]", "click", () => { const v = list.querySelector("[data-pininp]").value.trim(); if (v && !ST.extraPins.includes(v)) { ST.extraPins.push(v); ST.serverCtx = null; mountCtxBar(container, opts); } });
+    function handlePinAdd() {
+      const inp = list.querySelector("[data-pininp]");
+      const err = list.querySelector("[data-pinerr]");
+      const raw = inp ? inp.value.trim() : "";
+      if (!raw) {
+        if (err) { err.textContent = "Enter a target to pin (e.g. file:path, concept:id, layer:id, or symbol:id)."; err.hidden = false; }
+        return;
+      }
+      const resolved = resolvePinTarget(raw);
+      if (!resolved) {
+        if (err) { err.textContent = 'Target "' + raw + '" was not found in files, concepts, layers, or symbols.'; err.hidden = false; }
+        return;
+      }
+      if (ST.extraPins.includes(resolved)) {
+        if (err) { err.textContent = 'Target "' + resolved + '" is already pinned.'; err.hidden = false; }
+        return;
+      }
+      if (err) err.hidden = true;
+      ST.extraPins.push(resolved);
+      ST.serverCtx = null;
+      mountCtxBar(container, opts);
+    }
+    bind(list, "[data-pinadd]", "click", handlePinAdd);
+    bind(list, "[data-pininp]", "keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); handlePinAdd(); } });
   }
   function makeDraggable(pop) {
     const head = pop && pop.querySelector(".ai-pop-head");
@@ -1048,8 +1155,19 @@
     mountCtxBar(pop.querySelector("[data-pctx]"), { target: tgt, selection: sel });
     makeDraggable(pop);
     bind(pop, "[data-px]", "click", closePopover);
-    bind(pop, "form", "submit", (e) => { e.preventDefault(); const q = pop.querySelector("input").value.trim(); if (q) runQuery({ prompt: q, intent: "ask", target: tgt, selection: sel, anchor: pos, inline: true }); });
-    document.body.appendChild(pop); ui.pop = pop; const inp = pop.querySelector("input"); if (inp) inp.focus();
+    bind(pop, "form", "submit", (e) => {
+      e.preventDefault();
+      const qInp = pop.querySelector(".ai-pop-form input");
+      const q = qInp ? qInp.value.trim() : "";
+      if (q) {
+        closePopover();
+        runQuery({ prompt: q, intent: "ask", target: tgt, selection: sel, anchor: pos, inline: false });
+      }
+    });
+    document.body.appendChild(pop); ui.pop = pop;
+    const clamped = clampPos(pos.x, pos.y, pop.offsetWidth || 440, pop.offsetHeight || 180);
+    pop.style.left = clamped.x + "px"; pop.style.top = clamped.y + "px";
+    const inp = pop.querySelector(".ai-pop-form input"); if (inp) inp.focus();
   }
   function showPopover(anchor, title, bodyHtml, showCont) {
     closePopover();
@@ -1119,7 +1237,7 @@
     ST.history.push({ role: "user", content: opts.prompt }, asstMsg);
     ST.busy = true; ST.abortCtrl = typeof AbortController === "function" ? new AbortController() : null; updateStatusDot();
     const pop = opts.inline ? showPopover(opts.anchor, opts.selection ? opts.selection.path : (opts.target ? opts.target.label : "Assistant"), '<span class="muted">Thinking...</span>', true) : null;
-    if (!opts.inline) openDrawer(true);
+    if (!opts.inline || !pop) openDrawer(true);
     if (ui.drawer) { ui.drawer.querySelector("[data-stop]").hidden = false; ui.drawer.querySelector("[data-send]").disabled = true; renderFeed(); }
     let actions = [], hadErr = false;
     try {
@@ -1250,11 +1368,11 @@
           if (!code) { msg.textContent = "Enter the pairing code shown by lantern assist."; return; }
           try {
             const r = await fetch(url + "/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) }), j = await r.json();
-            if (r.ok && j.token) { setHarnessToken(j.token); ST.cfg.harnessUrl = url; ST.cfg.harnessKind = "lantern"; ST.cfg.harnessLabel = activeName; ST.cfg.transport = "local-harness"; ST.cfg.enabled = true; ST.enabled = true; ST.agentLabel = activeName; saveCfg(); refreshConnected(); closeConnectModal(); }
+            if (r.ok && j.token) { setHarnessToken(j.token); ST.cfg.harnessUrl = url; ST.cfg.harnessKind = "lantern"; ST.cfg.harnessLabel = activeName; ST.cfg.transport = "local-harness"; ST.cfg.enabled = true; ST.enabled = true; ST.agentLabel = activeName; saveCfg(); refreshConnected(); closeConnectModal(); if (ST.connected) openDrawer(true); }
             else { msg.className = "ai-hint warn"; msg.textContent = j.error || "Pairing failed (HTTP " + r.status + ")"; }
           } catch (e) { msg.className = "ai-hint warn"; msg.textContent = "Could not reach " + url; }
         });
-        bind(body, "[data-huse]", "click", () => { ST.cfg.harnessUrl = body.querySelector("[data-hurl]").value.trim().replace(/\/$/, ""); ST.cfg.harnessLabel = activeName; ST.cfg.transport = "local-harness"; ST.cfg.enabled = true; ST.enabled = true; ST.agentLabel = activeName; saveCfg(); refreshConnected(); closeConnectModal(); });
+        bind(body, "[data-huse]", "click", () => { ST.cfg.harnessUrl = body.querySelector("[data-hurl]").value.trim().replace(/\/$/, ""); ST.cfg.harnessLabel = activeName; ST.cfg.transport = "local-harness"; ST.cfg.enabled = true; ST.enabled = true; ST.agentLabel = activeName; saveCfg(); refreshConnected(); closeConnectModal(); if (ST.connected) openDrawer(true); });
         bind(body, "[data-hdisc]", "click", () => { ST.enabled = false; ST.cfg.enabled = false; ST.agentLabel = ""; setHarnessToken(""); saveCfg(); refreshConnected(); openDrawer(false); dirty = false; drawTabs(); drawBody(); });
       } else if (tab === "local-llm") {
         const models = (pr.endpoints || []).flatMap((e) => (e.models || []).map((m) => ({ url: e.url, model: m, label: e.name + ": " + m })));
@@ -1265,7 +1383,7 @@
           field("Model", '<input type="text" data-lmmod="1" value="' + esc(ST.cfg.localLlmModel || (models[0] ? models[0].model : "llama3.2")) + '">') +
           '<div class="ai-row"><button type="button" class="ai-actbtn prim" data-lmsave="1">Connect Local LLM</button>' + (ST.connected && ST.cfg.transport === "local-llm" ? '<button type="button" class="ai-actbtn warn" data-lmdisc="1">Disconnect</button>' : "") + "</div>";
         bind(body, "[data-lmdd]", "change", (e) => { const [u, m] = e.target.value.split("|"); body.querySelector("[data-lmurl]").value = u; body.querySelector("[data-lmmod]").value = m; });
-        bind(body, "[data-lmsave]", "click", () => { ST.cfg.localLlmUrl = body.querySelector("[data-lmurl]").value.trim(); ST.cfg.localLlmModel = body.querySelector("[data-lmmod]").value.trim(); ST.cfg.transport = "local-llm"; ST.cfg.enabled = true; ST.enabled = true; ST.agentLabel = "Local LLM (" + ST.cfg.localLlmModel + ")"; saveCfg(); refreshConnected(); closeConnectModal(); });
+        bind(body, "[data-lmsave]", "click", () => { ST.cfg.localLlmUrl = body.querySelector("[data-lmurl]").value.trim(); ST.cfg.localLlmModel = body.querySelector("[data-lmmod]").value.trim(); ST.cfg.transport = "local-llm"; ST.cfg.enabled = true; ST.enabled = true; ST.agentLabel = "Local LLM (" + ST.cfg.localLlmModel + ")"; saveCfg(); refreshConnected(); closeConnectModal(); if (ST.connected) openDrawer(true); });
         bind(body, "[data-lmdisc]", "click", () => { ST.enabled = false; ST.cfg.enabled = false; ST.agentLabel = ""; saveCfg(); refreshConnected(); openDrawer(false); dirty = false; drawTabs(); drawBody(); });
       } else if (tab === "openrouter") {
         const hasOr = !!getApiKey("openrouter"), scope = getApiKeyScope("openrouter");
@@ -1287,7 +1405,7 @@
           setApiKey("openrouter", finalKey, ST.cfg.tabOnly);
           ST.cfg.transport = "openrouter"; ST.cfg.enabled = true; ST.enabled = true; ST.oauthError = "";
           ST.agentLabel = "OpenRouter (" + ST.cfg.openrouterModel + ")";
-          saveCfg(); refreshConnected(); closeConnectModal();
+          saveCfg(); refreshConnected(); closeConnectModal(); if (ST.connected) openDrawer(true);
         });
         bind(body, "[data-orclr]", "click", () => { ST.enabled = false; ST.cfg.enabled = false; ST.agentLabel = ""; setApiKey("openrouter", "", false); saveCfg(); refreshConnected(); openDrawer(false); probes.openrouter = { detected: false, label: "Not connected" }; dirty = false; drawTabs(); drawBody(); });
       } else {
@@ -1313,7 +1431,7 @@
           ST.cfg.transport = p === "openrouter" ? "openrouter" : "api-key";
           ST.cfg.enabled = true; ST.enabled = true;
           ST.agentLabel = (p === "openrouter" ? "OpenRouter" : p) + " (" + ST.cfg.apiModel + ")";
-          saveCfg(); refreshConnected(); closeConnectModal();
+          saveCfg(); refreshConnected(); closeConnectModal(); if (ST.connected) openDrawer(true);
         });
         bind(body, "[data-apiclr]", "click", () => { ST.enabled = false; ST.cfg.enabled = false; ST.agentLabel = ""; setApiKey(pv, "", false); saveCfg(); refreshConnected(); openDrawer(false); probes["api-key"] = { detected: false, label: "Not set" }; if (pv === "openrouter") probes.openrouter = { detected: false, label: "Not connected" }; dirty = false; drawTabs(); drawBody(); });
       }

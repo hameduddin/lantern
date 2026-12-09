@@ -211,6 +211,7 @@
     if (h === "tours") return { t: "tours" };
     if ((m = /^tour\/(.+)$/.exec(h))) return { t: "tours", startId: m[1] };
     if ((m = /^l\/(.+)$/.exec(h)) && D.layers[m[1]] && HAS_LAYERS) return { t: "layer", id: m[1] };
+    if ((m = /^f\/(.+?):(\d+)$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +m[2] };
     if ((m = /^f\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "file", path: m[1] };
     if ((m = /^code\/(.+?)(?::(\d+))?$/.exec(h)) && FILES[m[1]]) return { t: "code", path: m[1], line: +(m[2] || 0) };
     if ((m = /^raw\/(.+)$/.exec(h)) && FILES[m[1]]) return { t: "raw", path: m[1] };
@@ -406,10 +407,10 @@
         var sum = meta.summary || meta.title || "";
         var search = (ch.path + " " + sum).toLowerCase();
         out += '<div class="ft-branch' + (open ? " open" : "") + '" data-ftpath="' + esc(ch.path) + '" data-ftdepth="' + depth + '" data-ftsearch="' + esc(search) + '">' +
-          '<div class="ft-dir" style="padding-left:' + (depth * 18 + 6) + 'px">' +
+          '<div class="ft-dir" data-rvt="folder:' + esc(ch.path) + '" style="padding-left:' + (depth * 18 + 6) + 'px">' +
           '<button type="button" class="ft-tog" data-ftdir="' + esc(ch.path) + '" aria-expanded="' + (open ? "true" : "false") + '" aria-label="Toggle folder">' + (open ? "&#9662;" : "&#9656;") + "</button>" +
           '<span class="ft-ico" aria-hidden="true">&#128193;</span>' +
-          '<a class="ft-dname" href="#d/' + esc(ch.path) + '">' + esc(ch.name) + "/</a>" +
+          '<a class="ft-dname" href="#d/' + esc(ch.path) + '" data-rvt="folder:' + esc(ch.path) + '">' + esc(ch.name) + "/</a>" +
           (sum ? '<span class="ft-sum muted">' + esc(firstLine(sum, 96)) + "</span>" : "") +
           '<span class="ft-cnt muted">' + plural(ch.total, "file") + "</span></div>" +
           '<div class="ft-kids"' + (open ? "" : " hidden") + ">" + nodeHtml(ch, depth + 1) + "</div></div>";
@@ -419,7 +420,7 @@
         var lc = lineCount(f);
         var stg = f.concept && D.concepts[f.concept] ? D.concepts[f.concept].title : "";
         var search = (f.path + " " + desc + " " + stg).toLowerCase();
-        out += '<a class="ft-file" href="#f/' + esc(f.path) + '" data-ftsearch="' + esc(search) + '" style="padding-left:' + (depth * 18 + 26) + 'px">' +
+        out += '<a class="ft-file" href="#f/' + esc(f.path) + '" data-rvt="file:' + esc(f.path) + '" data-ftsearch="' + esc(search) + '" style="padding-left:' + (depth * 18 + 26) + 'px">' +
           '<span class="ft-fname">' + esc(base(f.path)) + staleTag(f) + "</span>" +
           (desc ? '<span class="ft-fdesc muted">' + esc(desc) + "</span>" : "") +
           '<span class="ft-fmeta muted">' + (stg ? '<span class="ft-pill">' + esc(stg) + "</span>" : "") + (lc ? '<span class="ft-ln">' + lc + " L</span>" : "") + "</span></a>";
@@ -1154,7 +1155,7 @@
         (mb < 0.1 ? "under 0.1" : mb.toFixed(1)) + " MB</span><span class=\"xpd\">" + esc(t[1].replace("{c}", c)) + "</span></button>";
     });
     if (!hasFiles && D.files && D.files.length) {
-      rows.push('<button type="button" role="menuitem" data-xp="codebase"><b>Export codebase (indexed files)</b><span class="xpsz">ZIP</span><span class="xpd">Bundle all ' + D.files.length + ' indexed source files into a downloadable zip archive.</span></button>');
+      rows.push('<button type="button" role="menuitem" data-xp="codebase"><b>Export codebase (indexed files)</b><span class="xpsz">ZIP</span><span class="xpd">Bundle all ' + plural(D.files.length, "indexed source file") + ' into a downloadable zip archive.</span></button>');
     }
     if (typeof window !== "undefined" && typeof window.__LANTERN_ASSIST_CAN_EXPORT_DB__ === "function" && window.__LANTERN_ASSIST_CAN_EXPORT_DB__()) {
       rows.push('<button type="button" role="menuitem" data-xp="db-live"><b>Export knowledge database (with my review notes)</b><span class="xpsz">SQLite ZIP</span><span class="xpd">Download a sanitized .lantern.sqlite database with your current review notes merged in.</span></button>');
@@ -1333,10 +1334,12 @@
     }
     draw("");
     document.body.appendChild(m);
-    var mw = 290, vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
+    var mw = m.offsetWidth || 290, mh = m.offsetHeight || 240;
+    var vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
     var left = Math.max(8, Math.min(vw - mw - 8, (rect ? rect.left : vw / 2 - mw / 2)));
     var top = rect ? rect.bottom + 6 : vh / 3;
-    if (top + 260 > vh && rect && rect.top > 240) top = Math.max(8, rect.top - Math.min(320, m.offsetHeight || 240) - 6);
+    if (top + mh > vh - 8 && rect && rect.top - mh - 6 >= 8) top = rect.top - mh - 6;
+    top = Math.max(8, Math.min(top, vh - mh - 8));
     m.style.left = left + "px";
     m.style.top = top + "px";
     var inp = m.querySelector && m.querySelector(".ladq");
@@ -1594,7 +1597,7 @@
         b.setAttribute("aria-label", "Close the details");
         b.innerHTML = "&times;";
       } else {
-        b.removeAttribute("aria-label");
+        b.setAttribute("aria-label", (SET.panel ? "Hide" : "Show") + " explanation pane");
         b.setAttribute("aria-pressed", SET.panel ? "false" : "true");
         b.setAttribute("aria-expanded", SET.panel ? "true" : "false");
         b.setAttribute("title", (SET.panel ? "Hide" : "Show") + " the explanation pane ( ] )");
@@ -1610,6 +1613,8 @@
     SET.panel = !SET.panel;
     savePrefs();
     applyPanel();
+    applyVopts();
+    if ($("vopt") && !$("vopt").hidden) $("vopt").innerHTML = voptHtml();
     logEv("toggle", "panel", { on: SET.panel });
     if (DG) setupDiagram(DG.view); else if (CODE) { placeNotes(); syncMargin(); }
   }
@@ -2002,9 +2007,10 @@
   }
   function commitInfo() {
     var p = D.project;
-    return '<h3>This snapshot</h3><p class="small">Commit <code>' + esc((p.commit || "").slice(0, 12)) + "</code>" +
-      (p.branch ? " on " + esc(p.branch) : "") + (p.dirty ? " (some files differed from the commit)" : "") +
-      ", indexed " + when(p.indexed_at) + ".</p>";
+    var c = (p.commit || "").slice(0, 12);
+    return '<h3>This snapshot</h3><p class="small">' +
+      (c ? 'Commit <code>' + esc(c) + "</code>" + (p.branch ? " on " + esc(p.branch) : "") + (p.dirty ? " (some files differed from the commit)" : "") + ", indexed " : "Indexed ") +
+      when(p.indexed_at) + ".</p>";
   }
   // a local link to the working copy only when the indexed checkout is a lasting place (never a
   // temporary or scratch folder). The page carries the checkout's path only when built with
@@ -2085,7 +2091,7 @@
       var o = D.layers[other.slice(6)];
       return '<li><a href="#l/' + esc(other.slice(6)) + '">' + esc(o.title) + "</a> " +
         (x.brk ? '<span class="brk">layer break</span> ' : "") + '<span class="muted small">' +
-        esc(x.libs ? x.libs.join(", ") + " (" + x.files + " files)" : depText(x)) + "</span></li>";
+        esc(x.libs ? x.libs.join(", ") + " (" + plural(x.files, "file") + ")" : depText(x)) + "</span></li>";
     }
     var uses = links.filter(function (x) { return x.from === "layer:" + id; });
     var usedBy = links.filter(function (x) { return x.to === "layer:" + id; });
@@ -2117,7 +2123,7 @@
     var noRoot = !D.project.root ? '<span class="muted">A link to the working copy needs a page built with <code>--keep-root</code>.</span> ' : "";
     if (!wc && !f.modified && !noRoot) return "";
     return '<h3>The file itself</h3><p class="small">' + (wc ? '<a href="' + esc(wc) + '" target="_blank">Open the working copy</a> ' : noRoot) +
-      (f.modified ? '<span class="stale">the indexed text differed from the commit</span>' : "") + "</p>";
+      (f.modified ? '<span class="stale">The indexed text differed from the commit.</span>' : "") + "</p>";
   }
   function symbolPanel(s) {
     var f = D.files[s.f];
@@ -2476,7 +2482,8 @@
         : '<div class="nolay">Graphviz was not available when this page was built, so this level is shown as a list. ' +
           "Install it (<code>brew install graphviz</code>) and build again to get the diagram.</div>";
       h += fileBar(nodes.length, "item", fv) + '<div class="fgrid fg-' + fv + '"><div class="tiles">' + nodes.map(function (n) {
-        return '<a class="tile" href="' + esc(n.href) + '" data-node="' + esc(n.id) + '" data-fsearch="' + esc((n.label + " " + (n.sub || "") + " " + (n.tip || "")).toLowerCase()) + '"><span class="tn">' + esc(n.label) + "</span>" +
+        var rvt = n.href ? tid(n.href) : "";
+        return '<a class="tile" href="' + esc(n.href) + '" data-node="' + esc(n.id) + '"' + (rvt && !isMetaTarget(rvt) ? ' data-rvt="' + esc(rvt) + '"' : "") + ' data-fsearch="' + esc((n.label + " " + (n.sub || "") + " " + (n.tip || "")).toLowerCase()) + '"><span class="tn">' + esc(n.label) + "</span>" +
           (n.tip ? '<span class="td">' + esc(n.tip) + "</span>" : "") +
           (n.sub ? '<span class="tm">' + esc(n.sub) + "</span>" : "") + "</a>";
       }).join("") + "</div></div>";
@@ -2578,7 +2585,8 @@
           (brk[x.p].length > 1 ? " and " + (brk[x.p].length - 1) + " more" : "") + "</span>" : "";
         var search = ((x.p || x.n.label) + " " + desc).toLowerCase();
         var pin = revPinHtml(x.n.href, x.n.label);
-        return '<a class="tile' + (b ? " hasbrk" : "") + (pin ? " has-pin" : "") + '" href="' + esc(x.n.href) + '" data-node="' + esc(x.n.id) + '" data-fsearch="' + esc(search) + '"><span class="tn">' + esc(x.n.label) + staleTag(f) + "</span>" +
+        var rvt = x.p ? ("file:" + x.p) : (x.n.href ? tid(x.n.href) : "");
+        return '<a class="tile' + (b ? " hasbrk" : "") + (pin ? " has-pin" : "") + '" href="' + esc(x.n.href) + '" data-node="' + esc(x.n.id) + '"' + (rvt && !isMetaTarget(rvt) ? ' data-rvt="' + esc(rvt) + '"' : "") + ' data-fsearch="' + esc(search) + '"><span class="tn">' + esc(x.n.label) + staleTag(f) + "</span>" +
           (desc ? '<span class="td">' + esc(desc) + "</span>" : "") +
           (meta.length || b ? '<span class="tm"><span class="tml">' + esc(meta.join(", ")) + (meta.length && b ? " &middot; " : "") + b + '</span><span class="tmc">' + esc(cmeta) + (b ? ' <span class="brk">!</span>' : "") + "</span></span>" : "") + pin + "</a>";
       }).join("") + "</div></div>";
@@ -2924,11 +2932,14 @@
       if (list.length <= ARCH_BUDGET) return list;
       var keep = list.slice(0, ARCH_BUDGET - 1), rest = list.slice(ARCH_BUDGET - 1), t = [0, 0, 0];
       rest.forEach(function (r) { t[0] += r.x[0]; t[1] += r.x[1]; t[2] += r.x[2]; });
-      keep.push({ id: "", x: t, label: plural(rest.length, "more"), rest: rest });
+      keep.push({ id: "", x: t, label: rest.length + " more", rest: rest });
       return keep;
     }
+    var insTotal = ins.length, outsTotal = outs.length;
     ins = cap(ins); outs = cap(outs);
-    ARCH.fdata = { u: u, ins: ins, outs: outs };
+    var inMore = ins.length && ins[ins.length - 1].rest ? ins[ins.length - 1].rest : null;
+    var outMore = outs.length && outs[outs.length - 1].rest ? outs[outs.length - 1].rest : null;
+    ARCH.fdata = { u: u, ins: ins, outs: outs, inRest: inMore, outRest: outMore };
     var pick = '<label class="small">Focus on <select data-afocus="1">' + D.layer_order.filter(function (l) { return D.layers[l].members.length; }).map(function (l) {
       return '<option value="l:' + esc(l) + '"' + (u.id === "l:" + l ? " selected" : "") + ">" + esc(D.layers[l].title) + "</option>" +
         (D.layers[l]._units || []).map(function (x) { var un = archUnits()[x]; return '<option value="' + esc(x) + '"' + (u.id === x ? " selected" : "") + ">&nbsp;&nbsp;&nbsp;" + esc(un.label) + "</option>"; }).join("");
@@ -2953,9 +2964,9 @@
     }
     var meHu = !archSide(u.layer) ? layerHue(u.layer) : -1;
     return '<div class="afbar">' + pick + '<span class="muted small">Each arrow carries its number of links; red ones break the layering.</span></div>' +
-      '<div class="afocus" id="afocus"><div class="afcol in"><div class="afh">Used by (' + ins.length + ")</div>" + (ins.map(box("in")).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
+      '<div class="afocus" id="afocus"><div class="afcol in"><div class="afh">Used by (' + insTotal + ")</div>" + (ins.map(box("in")).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
       '<div class="afcol mid"><div class="afb me' + (meHu >= 0 ? " hu-afb" : "") + '"' + (meHu >= 0 ? ' style="' + huVars(meHu) + '"' : "") + '><span class="acn">' + esc(u.label) + '</span><span class="acs">' + esc(/^l:/.test(u.id) ? (mainOrd.indexOf(u.layer) >= 0 ? "L" + (mainOrd.indexOf(u.layer) + 1) + " · " : "") + plural(u.files.length, "file") : layerTag(u.layer)) + "</span></div></div>" +
-      '<div class="afcol out"><div class="afh">Uses (' + outs.length + ")</div>" + (outs.map(box("out")).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
+      '<div class="afcol out"><div class="afh">Uses (' + outsTotal + ")</div>" + (outs.map(box("out")).join("") || '<p class="muted small">Nothing.</p>') + "</div>" +
       '<svg class="afsvg" aria-hidden="true"></svg></div>';
   }
   function archFocusDraw() {
@@ -3097,6 +3108,18 @@
     if (lang === "plain") return imLinks(esc(text));
     while (i < n) {
       if (state.raw) {
+        if (lang === "py" && (state.raw === '"""' || state.raw === "'''")) {
+          var q3 = state.raw, pk = i, pclosed = false;
+          while (pk < n) {
+            if (text[pk] === "\\" && pk + 1 < n) { pk += 2; continue; }
+            if (text.slice(pk, pk + 3) === q3) { pk += 3; pclosed = true; break; }
+            pk += 1;
+          }
+          out += span("s", esc(text.slice(i, pk)));
+          if (pclosed) state.raw = null;
+          i = pk;
+          continue;
+        }
         if ((lang === "java" || lang === "toml") && state.raw === '"""') {
           var jk = i, closed = false;
           while (jk < n) {
@@ -3172,9 +3195,11 @@
             out += occLink(jo0, text.slice(i, jend));
           } else if (jo1 && D.symbols[jo1[3]] && jend > i + 2) {
             var jiend = Math.min(jq, Math.max(i + 2, jo1[2] - 1));
-            out += span(jcls, '"') + occLink(jo1, text.slice(i + 1, jiend)) + (jiend < jq ? span(jcls, esc(text.slice(jiend, jq))) : "") + (jq < n ? span(jcls, '"') : "");
+            out += span("s", '"') + occLink(jo1, text.slice(i + 1, jiend)) + (jiend < jq ? span(jcls, esc(text.slice(jiend, jq))) : "") + (jq < n ? span("s", '"') : "");
+          } else if (jkey) {
+            out += span("s", '"') + (jq > i + 1 ? span("k", esc(text.slice(i + 1, jq))) : "") + (jq < n ? span("s", '"') : "");
           } else {
-            out += span(jcls, esc(text.slice(i, jend)));
+            out += span("s", esc(text.slice(i, jend)));
           }
           i = jend;
           continue;
@@ -3498,6 +3523,21 @@
           }
         }
       }
+      if (lang === "py") {
+        var py3 = /^(?:[rRbBuUfF]{0,2})("""|''')/.exec(rest);
+        if (py3) {
+          var pq3 = py3[1], pk2 = i + py3[0].length, pclosed2 = false;
+          while (pk2 < n) {
+            if (text[pk2] === "\\" && pk2 + 1 < n) { pk2 += 2; continue; }
+            if (text.slice(pk2, pk2 + 3) === pq3) { pk2 += 3; pclosed2 = true; break; }
+            pk2 += 1;
+          }
+          out += span("s", esc(text.slice(i, pk2)));
+          if (!pclosed2) state.raw = pq3;
+          i = pk2;
+          continue;
+        }
+      }
       if (ch === '"' || (lang !== "rs" && lang !== "swift" && ch === "'") || (lang === "js" && ch === "`")) {
         var k = i + 1;
         while (k < n && text[k] !== ch) k += text[k] === "\\" ? 2 : 1;
@@ -3524,7 +3564,10 @@
         i += w.length;
         continue;
       }
-      var num = (lang === "rs" ? /^(?:0[xXoObB][0-9A-Fa-f_]+|[0-9][0-9_]*(?:\.(?!\.)[0-9_]+)?(?:[eE][+-]?[0-9_]+)?)(?:[A-Za-z][A-Za-z0-9_]*)?/ : /^[0-9][0-9A-Za-z_.']*/).exec(rest);
+      var num = (lang === "rs"
+        ? /^(?:0[xXoObB][0-9A-Fa-f_]+|[0-9][0-9_]*(?:\.(?!\.)[0-9_]+)?(?:[eE][+-]?[0-9_]+)?)(?:[A-Za-z][A-Za-z0-9_]*)?/
+        : /^(?:0[xXoObB][0-9A-Fa-f_']+|[0-9][0-9_']*(?:\.(?!\.)[0-9_']+)?(?:[eE][+-]?[0-9_']+)?(?:[A-Za-z_][A-Za-z0-9_]*)?)/
+      ).exec(rest);
       if (num) { out += span("nm", esc(num[0])); i += num[0].length; continue; }
       out += esc(ch);
       i += 1;
@@ -3753,7 +3796,9 @@
             if (raw[ch[c]][2] === "else") elseIds = kids[ch[c]] || [];
             else thenIds.push(ch[c]);
           }
-          var cond = cfgClip((p.head || "if").replace(/^if\s*/i, "").replace(/^\((.*)\)$/, "$1"), 28);
+          var rawHead = String(p.head || "if").trim();
+          var isSwiftGuard = /^guard(?:\s|$)/i.test(rawHead) || !!p.guard;
+          var cond = cfgClip(rawHead.replace(/^if\s*/i, "").replace(/^\((.*)\)$/, "$1"), 28);
           var flatThen = flattenBlocks(thenIds);
           // Guard-if compression: short no-else branch (no nested control flow) ending in return/throw/break/continue
           if (!elseIds.length && flatThen.length >= 1 && flatThen.length <= 2 &&
@@ -3762,13 +3807,15 @@
             var last = raw[flatThen[flatThen.length - 1]], lp = last[4] || {};
             budget.used += 2;
             nodes.push({
-              t: "guard", cond: cond || "check", a: s[0], b: s[1],
+              t: "guard", cond: cond || "check", a: s[0], b: s[1], inv: isSwiftGuard,
               exitLabel: cfgClip(last[2] + (lp.expr ? " " + lp.expr : ""), 22), exitA: last[0], exitB: last[1]
             });
           } else {
             budget.used++;
             nodes.push({
               t: "branch", cond: cond || "condition", a: s[0], b: s[1],
+              yesLbl: isSwiftGuard ? "no" : undefined,
+              noLbl: isSwiftGuard ? "yes" : undefined,
               yes: convertList(thenIds, depth + 1),
               no: elseIds.length ? convertList(elseIds, depth + 1) : []
             });
@@ -3959,8 +4006,9 @@
       if (n.t === "guard") {
         drawDiamond(cx, y, DW, DH, n.cond, n.a, n.b, "cfg-dec");
         var gx = cx + DW / 2 + HG, gy = y + (DH - PH) / 2;
-        arrow("M" + (cx + DW / 2).toFixed(1) + " " + (y + DH / 2).toFixed(1) + " L" + gx.toFixed(1) + " " + (y + DH / 2).toFixed(1), "cfg-yes");
-        lbl(cx + DW / 2 + 12, y + DH / 2 - 5, "yes");
+        arrow("M" + (cx + DW / 2).toFixed(1) + " " + (y + DH / 2).toFixed(1) + " L" + gx.toFixed(1) + " " + (y + DH / 2).toFixed(1), n.inv ? "cfg-no" : "cfg-yes");
+        lbl(cx + DW / 2 + 12, y + DH / 2 - 5, n.inv ? "no" : "yes");
+        if (n.inv) lbl(cx + 12, y + DH + 14, "yes");
         drawBox(gx, gy, PW, PH, "cfg-exit", n.exitLabel, "", n.exitA, n.exitB);
         return { x: cx, y: y + DH, term: false };
       }
@@ -4058,7 +4106,7 @@
           h += '<label class="flowopt small"><input type="checkbox" data-cfgchk="1"' + (state.showChecks ? " checked" : "") + "> Show checks/logs</label>";
         }
         if (ir.folded || state.expandAll) {
-          h += '<button type="button" class="flowexp" data-cfgexp="1">' + (state.expandAll ? "Compact view" : "Expand all") + "</button>";
+          h += '<button type="button" class="flowexp" data-cfgexp="1">' + (state.expandAll ? "Collapse folds" : "Expand all") + "</button>";
         }
       }
       h += "</div>";
@@ -4090,9 +4138,13 @@
         nd.onclick = function (ev) {
           if (ev && ev.target && ev.target.closest && ev.target.closest(".cfg-note-pin")) return;
           if (nd.getAttribute("data-cfgfold") === "1" && !state.expandAll) { state.expandAll = true; draw(); syncMargin(); return; }
+          var wasActive = nd.classList.contains("cfg-active");
+          Array.prototype.forEach.call(slot.querySelectorAll(".cfg-node.cfg-active"), function (el) { el.classList.remove("cfg-active"); });
+          if (!wasActive) nd.classList.add("cfg-active");
           var a = +nd.getAttribute("data-a") || 0, b = +nd.getAttribute("data-b") || a;
           if (!a) return;
           Array.prototype.forEach.call(document.querySelectorAll("tr.cfg-hl"), function (tr) { tr.classList.remove("cfg-hl"); });
+          if (wasActive) return;
           var first = null;
           for (var ln = a; ln <= Math.max(a, b); ln++) {
             var tr = document.getElementById("L" + ln);
@@ -4117,8 +4169,9 @@
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     var h;
     var wc = workingCopy(f);
-    var bar = '<div class="codebar"><button type="button" class="focusbtn" data-focus="1" title="Hide the outline and the right pane (F); Esc or F leaves">Focus</button><span class="muted">Commit ' + esc((D.project.commit || "").slice(0, 12)) +
-      (f.unindexed ? ", the file at build time (not indexed)" : ", as indexed") + "</span>" +
+    var cHash = (D.project.commit || "").slice(0, 12);
+    var bar = '<div class="codebar"><button type="button" class="focusbtn" data-focus="1" title="Hide the outline and the right pane (F); Esc or F leaves">Focus</button><span class="muted">' +
+      (cHash ? 'Commit ' + esc(cHash) + (f.unindexed ? ", the file at build time (not indexed)" : ", as indexed") : (f.unindexed ? "File at build time (not indexed)" : "As indexed")) + "</span>" +
       (f.text == null ? "" : '<a href="' + esc(raw ? "#f/" + f.path : "#raw/" + f.path) + '">' + (raw ? "Show the annotated code" : "Show the raw file") + "</a>") +
       (wc ? '<a href="' + esc(wc) + '" target="_blank">Open the working copy</a>' : "") + "</div>";
     if (sym) {
@@ -4175,7 +4228,7 @@
       var fd = folds[fi] && ln >= folds[fi].a ? folds[fi] : null;
       if (pfirst[ln]) rows.push(pnoteRow(pfirst[ln], function (x, y) { return (y.b - y.a) - (x.b - x.a); }));
       if (fd && ln === fd.a) rows.push('<tr class="foldrow" data-fold="' + fi + '"><td class="n"></td><td><button type="button" class="fold" data-fold="' + fi +
-        '" title="Show these lines">' + esc(plural(fd.b - fd.a + 1, "line") + ": " + fd.label) + "</button></td></tr>");
+        '" aria-expanded="false" title="Show these lines">&#9656; ' + esc(plural(fd.b - fd.a + 1, "line") + ": " + fd.label) + "</button></td></tr>");
       if (fd) cls = (cls ? cls + " " : "") + "fh";
       rows.push('<tr id="L' + ln + '" data-n="' + ln + '"' + (cls ? ' class="' + cls + '"' : "") + '><td class="n"><a href="#code/' + esc(f.path) + ":" + ln +
         '" tabindex="-1">' + ln + "</a></td><td>" + lineHtml(lines[k], lang, occByLine[ln], state, f) + "</td></tr>");
@@ -4248,15 +4301,24 @@
   }
   function foldOpen(i) {
     var fd = CODE && CODE.folds && CODE.folds[i];
-    if (!fd || fd.open) return;
-    fd.open = true;
+    if (!fd) return;
+    fd.open = !fd.open;
     var v = $("view");
     var fr = v.querySelector('tr.foldrow[data-fold="' + i + '"]');
-    if (fr) fr.classList.add("open");
-    for (var n = fd.a; n <= fd.b; n++) { var r = document.getElementById("L" + n); if (r) r.classList.remove("fh"); }
+    if (fr) {
+      fr.classList.toggle("open", fd.open);
+      var btn = fr.querySelector("button.fold");
+      if (btn) {
+        var spanTxt = plural(fd.b - fd.a + 1, "line") + ": " + fd.label;
+        btn.textContent = fd.open ? ("\u25BE Hide " + spanTxt) : ("\u25B8 " + spanTxt);
+        btn.title = fd.open ? "Hide these lines" : "Show these lines";
+        btn.setAttribute("aria-expanded", fd.open ? "true" : "false");
+      }
+    }
+    for (var n = fd.a; n <= fd.b; n++) { var r = document.getElementById("L" + n); if (r) r.classList.toggle("fh", !fd.open); }
     placeNotes();
     syncMargin();
-    logEv("fold", CODE.f.path + ":" + fd.a);
+    logEv("fold", CODE.f.path + ":" + fd.a, { open: fd.open });
   }
   // the margin follows the code's scroll; it folds away while no note is in view, so the code gets
   // the width
@@ -4309,12 +4371,17 @@
     var v = $("view"), t = v.querySelector ? v.querySelector("table.code") : null;
     var r = t && t.querySelector("tr:not(.fh):not(.foldrow):not(.pnote)");
     if (!r || !r.offsetHeight) return null;
-    var top = t.offsetTop, h = r.offsetHeight, folds = (CODE && CODE.folds || []).filter(function (fd) { return !fd.open; });
+    var top = t.offsetTop, h = r.offsetHeight, allFolds = (CODE && CODE.folds) || [];
     return { top: top, h: h, y: function (n) {
       var k = n - 1;
-      for (var i = 0; i < folds.length; i++) {
-        if (n > folds[i].b) k -= folds[i].b - folds[i].a;
-        else if (n >= folds[i].a) k -= n - folds[i].a;
+      for (var i = 0; i < allFolds.length; i++) {
+        var fd = allFolds[i];
+        if (fd.open) {
+          if (n >= fd.a) k += 1;
+        } else {
+          if (n > fd.b) k -= fd.b - fd.a;
+          else if (n >= fd.a) k -= n - fd.a;
+        }
       }
       return top + k * h;
     } };
@@ -4430,11 +4497,11 @@
     ALL_SYMS_INDEX = [];
     Object.keys(D.concepts).forEach(function (id) {
       var c = D.concepts[id];
-      INDEX.push({ cat: "concept", sk: "", t: c.title, sub: conceptLevel(id).toLowerCase(), h: "#c/" + id, p: c.plain || "", w: 0 });
+      INDEX.push({ cat: "concept", sk: "", id: id, t: c.title, sub: conceptLevel(id).toLowerCase(), h: "#c/" + id, p: c.plain || "", w: 0 });
     });
     D.layer_order.forEach(function (id) {
       var l = D.layers[id];
-      INDEX.push({ cat: "layer", sk: "", t: l.title, sub: "layer", h: "#l/" + id, p: l.plain || "", w: 0 });
+      INDEX.push({ cat: "layer", sk: "", id: id, t: l.title, sub: "layer", h: "#l/" + id, p: l.plain || "", w: 0 });
     });
     D.files.forEach(function (f) {
       INDEX.push({ cat: "file", sk: "", t: f.path, sub: "file", h: "#f/" + f.path, p: f.plain || "", w: 1 });
@@ -4458,6 +4525,7 @@
     INDEX.forEach(function (x) {
       if (x.lt == null) x.lt = String(x.t || "").toLowerCase();
       if (x.lp == null) x.lp = String(x.p || "").toLowerCase();
+      if (x.lid == null && x.id != null) x.lid = String(x.id).toLowerCase();
     });
   }
   var selHit = 0;
@@ -4495,9 +4563,10 @@
     if (pq.filter === "review") {
       var rhits = [];
       revAll(false).forEach(function (r) {
-        var hay = (String(r.target || "") + " " + String(r.status || "") + " " + (r.tags || []).join(" ") + " " + String(r.body || "")).toLowerCase();
+        var stRaw = String(r.status || "");
+        var hay = (String(r.target || "") + " " + revTargetShortLabel(r.target) + " " + stRaw + " " + stRaw.replace(/_/g, " ") + " " + stRaw.replace(/_/g, "-") + " " + (r.tags || []).join(" ") + " " + String(r.body || "")).toLowerCase();
         for (var i = 0; i < toks.length; i++) if (hay.indexOf(toks[i]) < 0) return;
-        rhits.push({ t: r.target, sub: "review" + (r.status ? " " + r.status.replace("_", " ") : ""), h: revTargetHref(r.target, r), p: r.body || "" });
+        rhits.push({ t: r.target, sub: "review" + (stRaw ? " " + stRaw.replace(/_/g, " ") : ""), h: revTargetHref(r.target, r), p: r.body || "" });
       });
       return rhits.slice(0, 40);
     }
@@ -4544,9 +4613,9 @@
       var score = 0;
       for (var i = 0; i < toks.length; i++) {
         var t = toks[i];
-        var inT = x.lt.indexOf(t), inP = x.lp.indexOf(t);
-        if (inT < 0 && inP < 0) return;
-        score += inT === 0 ? 0 : inT > 0 ? (x.lt.indexOf("::" + t) >= 0 || x.lt.indexOf("/" + t) >= 0 || x.lt.indexOf("." + t) >= 0 ? 1 : 2) : 5;
+        var inT = x.lt.indexOf(t), inId = x.lid ? x.lid.indexOf(t) : -1, inP = x.lp.indexOf(t);
+        if (inT < 0 && inId < 0 && inP < 0) return;
+        score += (inT === 0 || inId === 0) ? 0 : (inT > 0 || inId > 0) ? (x.lt.indexOf("::" + t) >= 0 || x.lt.indexOf("/" + t) >= 0 || x.lt.indexOf("." + t) >= 0 ? 1 : 2) : 5;
       }
       res.push([score * 3 + x.w, x.t.length, x]);
     });
@@ -4580,7 +4649,7 @@
       if (loadedN < D.files.length) {
         note = "searched " + loadedN + "/" + D.files.length + " loaded files" + (failedN ? " (" + failedN + " unavailable)" : "");
         if (loadableN > 0) {
-          extraBtn = ' <button type="button" class="rv-btn" style="margin-left:6px" data-codeall="1">Load &amp; search all ' + D.files.length + " files</button>";
+          extraBtn = ' <button type="button" class="rv-btn" style="margin-left:6px" data-codeall="1">Load &amp; search all ' + plural(D.files.length, "file") + "</button>";
         }
       }
     }
@@ -6341,6 +6410,15 @@
     var a = t.closest("[data-lk], a[data-eq], a[href]");
     if (!a || !a.closest(LK_SCOPE) || a.closest(".lkbar, .codebar, .cvtools, .dtools, svg, .acts")) return null;
     if (a.getAttribute("target") === "_blank") return null;
+    if (a.closest("td.n") && CODE && CODE.f) {
+      var gh = a.getAttribute("href") || "";
+      var gm = /^#code\/(.+?):(\d+)$/.exec(gh);
+      if (gm) {
+        var gp = gm[1];
+        try { gp = decodeURIComponent(gp); } catch (e) { /* keep */ }
+        if (gp === CODE.f.path || gm[1] === CODE.f.path) return null;
+      }
+    }
     var k = a.getAttribute("data-lk");
     if (!k && a.hasAttribute("data-eq")) k = "eq:" + a.getAttribute("data-eq");
     if (!k) { var h = a.getAttribute("href"); if (!h || h === "#") return null; k = hrefKey(h); }
@@ -6453,7 +6531,7 @@
     ["follow_up", "Follow-up"]
   ];
   var REV_KEY = "reviews:" + (D.project.title || "project");
-  var REV = { byId: {}, oFilter: "all", qFilter: "all", qSort: "recent", editingTarget: null, popEl: null };
+  var REV = { byId: {}, oFilter: "all", qFilter: "all", qSort: "recent", qSearch: "", editingTarget: null, popEl: null };
   function revUuid() {
     if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
     return "rv-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
@@ -6600,8 +6678,8 @@
       if (r && r.status === "reviewed") done++;
     });
     if (!total || !done) return "";
-    if (done === total) return '<span class="rv-rollup" title="All ' + total + ' files reviewed">&#10003;</span>';
-    return '<span class="rv-rollup partial" title="' + done + " of " + total + ' files reviewed">' + done + "/" + total + "</span>";
+    if (done === total) return '<span class="rv-rollup" title="All ' + plural(total, "file") + ' reviewed">&#10003;</span>';
+    return '<span class="rv-rollup partial" title="' + done + " of " + plural(total, "file") + ' reviewed">' + done + "/" + total + "</span>";
   }
   var RV_NOTE_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h10v8l-3 4H3V2z" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M10 10h3l-3 4v-4z" fill="currentColor" fill-opacity=".48"/><path d="M5.5 5.5h5M5.5 8h3.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
   function revConceptScope(cid) {
@@ -6867,7 +6945,7 @@
     var prog = o.querySelector(".rv-oprogress");
     if (prog) {
       var c = revStatusCounts();
-      prog.innerHTML = c.filesReviewed + " / " + D.files.length + " files reviewed" +
+      prog.innerHTML = c.filesReviewed + " / " + plural(D.files.length, "file") + " reviewed" +
         ((c.question + c.suspect + c.follow_up) ? " &middot; " + (c.question + c.suspect + c.follow_up) + " flagged" : "");
     }
     if (REV.oFilter && REV.oFilter !== "all") applyOutlineRevFilter();
@@ -7343,11 +7421,11 @@
     var st = TRACE_STATE;
     var dlId = "tr-opts-" + st.scope;
     var optsHtml = "";
+    var qCounts = Object.create(null), qfCounts = Object.create(null);
     if (st.scope === "file") {
       optsHtml = D.files.slice(0, 600).map(function (f) { return '<option value="' + esc(f.path) + '"></option>'; }).join("");
     } else {
       var allIds = Object.keys(D.symbols);
-      var qCounts = Object.create(null), qfCounts = Object.create(null);
       allIds.forEach(function (id) {
         var s0 = D.symbols[id], sf0 = D.files[s0.f];
         var q0 = s0.q, qf0 = q0 + "@" + (sf0 ? sf0.path : "");
@@ -7364,6 +7442,18 @@
         return '<option value="' + esc(val) + '"></option>';
       }).join("");
     }
+    function traceDisplayVal(val) {
+      var rawV = String(val || "").trim();
+      if (st.scope !== "symbol" || !rawV) return rawV;
+      if (/^\d+$/.test(rawV) && D.symbols[rawV]) {
+        var sym = D.symbols[rawV], sf = D.files[sym.f];
+        var qf = sym.q + "@" + (sf ? sf.path : "");
+        if (qCounts[sym.q] === 1) return sym.q;
+        if (qfCounts[qf] === 1 && sf) return qf;
+        return "#s/" + rawV;
+      }
+      return rawV;
+    }
     var h = '<div class="df-page"><div class="df-head"><h1>Trace Explorer</h1>' +
       '<span class="df-revs">Offline call &amp; dependency graph</span></div>';
     h += '<div class="df-tabs">' +
@@ -7375,10 +7465,10 @@
       '<option value="file"' + (st.scope === "file" ? " selected" : "") + '>Files</option>' +
       '<option value="symbol"' + (st.scope === "symbol" ? " selected" : "") + '>Symbols</option></select></div>' +
       '<div class="tr-field"><label for="tr-src">' + (st.mode === "impact" ? "Target" : "From (A)") + '</label>' +
-      '<input id="tr-src" name="src" list="' + dlId + '" value="' + esc(st.src) + '" placeholder="' + (st.scope === "file" ? "path/to/file.py" : "qualified_name or #s/id") + '"></div>';
+      '<input id="tr-src" name="src" list="' + dlId + '" value="' + esc(traceDisplayVal(st.src)) + '" placeholder="' + (st.scope === "file" ? "path/to/file.py" : "qualified_name or #s/id") + '"></div>';
     if (st.mode === "path") {
       h += '<div class="tr-field"><label for="tr-dst">To (B)</label>' +
-        '<input id="tr-dst" name="dst" list="' + dlId + '" value="' + esc(st.dst) + '" placeholder="' + (st.scope === "file" ? "path/to/target.py" : "qualified_name or #s/id") + '"></div>';
+        '<input id="tr-dst" name="dst" list="' + dlId + '" value="' + esc(traceDisplayVal(st.dst)) + '" placeholder="' + (st.scope === "file" ? "path/to/target.py" : "qualified_name or #s/id") + '"></div>';
     } else {
       h += '<div class="tr-field sm"><label for="tr-dir">Direction</label><select id="tr-dir" name="dir">' +
         '<option value="callers"' + (st.dir === "callers" ? " selected" : "") + '>Upstream (who uses)</option>' +
@@ -7878,7 +7968,7 @@
       pills.map(function (x) {
         return '<button type="button" data-rvofilt="' + x[0] + '"' + (REV.oFilter === x[0] ? ' class="on"' : "") + ">" + x[1] + "</button>";
       }).join("") +
-      '<div class="rv-oprogress">' + c.filesReviewed + " / " + totalFiles + " files reviewed" +
+      '<div class="rv-oprogress">' + c.filesReviewed + " / " + plural(totalFiles, "file") + " reviewed" +
       ((c.question + c.suspect + c.follow_up) ? " &middot; " + (c.question + c.suspect + c.follow_up) + " flagged" : "") + "</div></div>";
   }
   function applyOutlineRevFilter() {
@@ -8031,7 +8121,7 @@
         return '<div class="st-card"><div class="st-num">' + k[1] + '</div><div class="st-lbl">' + k[0] + "</div></div>";
       }).join("") + "</div>" +
       '<div class="st-prog"><div class="st-prog-head"><strong>Review progress</strong><span>' +
-      rc.filesReviewed + " / " + fmtNum(s.files) + " files reviewed (" + revPct + "%)" +
+      rc.filesReviewed + " / " + fmtNum(s.files) + (s.files === 1 ? " file" : " files") + " reviewed (" + revPct + "%)" +
       ((rc.question + rc.suspect + rc.follow_up) ? " &middot; " + (rc.question + rc.suspect + rc.follow_up) + " open flags" : "") +
       ' &middot; <a href="#reviews">Open review queue</a></span></div>' +
       '<div class="st-bar"><div class="st-bar-fill" style="width:' + revPct + '%"></div></div></div>' +
@@ -8270,13 +8360,18 @@
     setPanel("#doc/" + doc.path, "<h2>" + esc(doc.title || doc.path) + '</h2><p class="small"><code>' + esc(doc.path) + "</code> &middot; " +
       esc(doc.kind || "text") + " &middot; " + Math.max(1, Math.round((doc.size || 0) / 1024)) + " KB</p>");
   }
-  function renderReviews() {
-    var c = revStatusCounts();
+  function renderReviewsListHtml() {
     var statusRank = { suspect: 0, question: 1, follow_up: 2, reviewed: 3 };
+    var qToks = String(REV.qSearch || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
     var list = revAll(false).filter(function (r) {
-      if (REV.qFilter === "all") return true;
-      if (REV.qFilter === "stale") return revIsStale(r);
-      return r.status === REV.qFilter;
+      if (REV.qFilter === "stale") { if (!revIsStale(r)) return false; }
+      else if (REV.qFilter !== "all" && r.status !== REV.qFilter) return false;
+      if (qToks.length) {
+        var stRaw = String(r.status || "");
+        var hay = (String(r.target || "") + " " + revTargetShortLabel(r.target) + " " + stRaw + " " + stRaw.replace(/_/g, " ") + " " + stRaw.replace(/_/g, "-") + " " + (r.tags || []).join(" ") + " " + String(r.body || "")).toLowerCase();
+        for (var i = 0; i < qToks.length; i++) if (hay.indexOf(qToks[i]) < 0) return false;
+      }
+      return true;
     });
     if (REV.qSort === "status") {
       list.sort(function (a, b) {
@@ -8287,10 +8382,30 @@
     } else if (REV.qSort === "location") {
       list.sort(function (a, b) { return String(a.target).localeCompare(String(b.target)); });
     }
+    if (!list.length) {
+      return '<p class="muted">' + (qToks.length ? "No review notes match your filter." : "No matching review notes yet. Open any file, symbol, concept, layer, or equation and use the Review bar (or right-click any line, or press <kbd>r</kbd> / <kbd>q</kbd>).") + "</p>";
+    }
+    return '<div class="rv-qlist">' + list.map(function (r) {
+      var href = revTargetHref(r.target, r);
+      var st = revIsStale(r);
+      var mv = r.reanchored_to && r.reanchored_to.from_line ? ('<a class="rv-moved" href="' + esc(href) + '">Moved L' + r.reanchored_to.from_line + " &rarr; L" + r.reanchored_to.start_line + "</a>") : "";
+      return '<div class="rv-qitem"><div class="rv-qhead"><a href="' + esc(href) + '">' + esc(r.target) + "</a>" +
+        REV_STATUSES.map(function (s) {
+          return '<button type="button" class="rv-pill st-' + s[0] + (r.status === s[0] ? " on" : "") + '" data-rvst="' + s[0] + '" data-rvt="' + esc(r.target) + '">' + s[1] + "</button>";
+        }).join("") +
+        mv + (st ? '<span class="rv-stale">Changed since review</span>' : "") +
+        '<span class="muted small" style="margin-left:auto">' + esc(String(r.updated_at || "").slice(0, 10)) + '</span>' +
+        '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Remove</button></div>' +
+        (r.body ? '<p class="rv-qbody">' + esc(r.body) + "</p>" : "") +
+        (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div>";
+    }).join("") + "</div>";
+  }
+  function renderReviews() {
+    var c = revStatusCounts();
     var pct = D.files.length ? Math.round((c.filesReviewed / D.files.length) * 100) : 0;
     var h = '<div class="rv-page"><h1>Review notes &amp; flags</h1>' +
       '<p class="muted small">Stored locally in this browser. Never mixed into generated knowledge; export to JSON or merge into a knowledge database when ready.</p>' +
-      '<div class="st-prog"><div class="st-prog-head"><strong>' + c.filesReviewed + " of " + D.files.length + " files reviewed (" + pct + "%)</strong>" +
+      '<div class="st-prog"><div class="st-prog-head"><strong>' + c.filesReviewed + " of " + plural(D.files.length, "file") + " reviewed (" + pct + "%)</strong>" +
       '<span>' + c.question + " questions &middot; " + c.suspect + " suspect &middot; " + c.follow_up + " follow-up" +
       (c.stale ? " &middot; " + c.stale + " changed" : "") + "</span></div>" +
       '<div class="st-bar"><div class="st-bar-fill" style="width:' + pct + '%"></div></div></div>' +
@@ -8298,28 +8413,11 @@
       [["all", "All (" + c.total + ")"], ["question", "Question (" + c.question + ")"], ["suspect", "Suspect (" + c.suspect + ")"],
        ["follow_up", "Follow-up (" + c.follow_up + ")"], ["reviewed", "Reviewed (" + c.reviewed + ")"], ["stale", "Changed (" + c.stale + ")"]].map(function (x) {
         return '<button type="button" class="rv-pill' + (REV.qFilter === x[0] ? " on st-" + (x[0] === "all" ? "question" : x[0]) : "") + '" data-rvqfilt="' + x[0] + '">' + x[1] + "</button>";
-      }).join("") + '</div><div class="rv-sort"><span>Sort:</span>' +
+      }).join("") + '</div><input type="search" class="rv-qsearch" data-rvqsearch="1" placeholder="Filter notes by text, path, or tag..." aria-label="Filter review notes" value="' + esc(REV.qSearch || "") + '"><div class="rv-sort"><span>Sort:</span>' +
       [["recent", "Recent"], ["status", "Status"], ["location", "Location"]].map(function (x) {
         return '<button type="button" class="rv-pill' + (REV.qSort === x[0] ? " on st-question" : "") + '" data-rvqsort="' + x[0] + '">' + x[1] + "</button>";
       }).join("") + '</div><div class="rv-edrow"><button type="button" class="rv-btn" data-xp="reviews-export">Export JSON</button><button type="button" class="rv-btn" data-xp="reviews-import">Import JSON</button></div></div>';
-    if (!list.length) {
-      h += '<p class="muted">No matching review notes yet. Open any file, symbol, concept, layer, or equation and use the Review bar (or right-click any line, or press <kbd>r</kbd> / <kbd>q</kbd>).</p>';
-    } else {
-      h += '<div class="rv-qlist">' + list.map(function (r) {
-        var href = revTargetHref(r.target, r);
-        var st = revIsStale(r);
-        var mv = r.reanchored_to && r.reanchored_to.from_line ? ('<a class="rv-moved" href="' + esc(href) + '">Moved L' + r.reanchored_to.from_line + " &rarr; L" + r.reanchored_to.start_line + "</a>") : "";
-        return '<div class="rv-qitem"><div class="rv-qhead"><a href="' + esc(href) + '">' + esc(r.target) + "</a>" +
-          REV_STATUSES.map(function (s) {
-            return '<button type="button" class="rv-pill st-' + s[0] + (r.status === s[0] ? " on" : "") + '" data-rvst="' + s[0] + '" data-rvt="' + esc(r.target) + '">' + s[1] + "</button>";
-          }).join("") +
-          mv + (st ? '<span class="rv-stale">Changed since review</span>' : "") +
-          '<span class="muted small" style="margin-left:auto">' + esc(String(r.updated_at || "").slice(0, 10)) + '</span>' +
-          '<button type="button" class="rv-btn warn" data-rvdel="' + esc(r.id) + '">Remove</button></div>' +
-          (r.body ? '<p class="rv-qbody">' + esc(r.body) + "</p>" : "") +
-          (r.tags && r.tags.length ? '<div class="rv-tags">' + r.tags.map(function (tg) { return '<span class="rv-tag">' + esc(tg) + "</span>"; }).join("") + "</div>" : "") + "</div>";
-      }).join("") + "</div>";
-    }
+    h += '<div id="rv-qlist-wrap">' + renderReviewsListHtml() + "</div>";
     $("view").innerHTML = h + "</div>";
     setPanel("#reviews", "<h2>Review workflow</h2><p>Mark items as <b>Reviewed</b>, <b>Question</b>, <b>Suspect</b>, or <b>Follow-up</b> and attach your own notes as you read across sittings.</p>" +
       "<p class=\"small\">Keys: <kbd>r</kbd> toggles Reviewed on the current item; <kbd>q</kbd> opens the note box flagged as Question. Right-click any code line or diagram item to annotate it directly.</p>");
@@ -8651,6 +8749,16 @@
           e.stopPropagation();
           var tn = tile.querySelector(".tn");
           revOpenPopover(tt, (tn && tn.textContent) || revTargetShortLabel(tt), { x: e.clientX + 6, y: e.clientY + 6 }, null);
+          return;
+        }
+      }
+      var rvtEl = t.closest("[data-rvt]");
+      if (rvtEl) {
+        var rt0 = rvtEl.getAttribute("data-rvt");
+        if (rt0 && !isMetaTarget(rt0)) {
+          e.preventDefault();
+          e.stopPropagation();
+          revOpenPopover(rt0, revTargetShortLabel(rt0), { x: e.clientX + 6, y: e.clientY + 6 }, null);
         }
       }
     });
@@ -8822,13 +8930,28 @@
     xpInit();
     xpToggle(false);
     moreModesToggle(false);
-    $("help-btn").addEventListener("click", function () {
+    function openHelp() {
       logEv("help", "open");
-      if (isCanvas()) { lkOpen("help", false); return; }
       revRenderSideChip("");
-      $("panel").innerHTML = helpPanel(); $("panel").scrollTop = 0;
-      if (!SET.panel) togglePanel();
-    });
+      $("panel").innerHTML = helpPanel();
+      $("panel").scrollTop = 0;
+      if (isCanvas()) {
+        SHEET = true;
+        applySheet();
+        eqFit($("panel"));
+        cvSheetMoved();
+        return;
+      }
+      if (!SET.panel) {
+        SET.panel = true;
+        savePrefs();
+        applyPanel();
+        applyVopts();
+        if ($("vopt") && !$("vopt").hidden) $("vopt").innerHTML = voptHtml();
+        if (DG) setupDiagram(DG.view); else if (CODE) { placeNotes(); syncMargin(); }
+      }
+    }
+    $("help-btn").addEventListener("click", openHelp);
     $("q").addEventListener("input", showHits);
     $("q").addEventListener("keydown", function (e) {
       var links = $("hits").querySelectorAll("a");
@@ -8862,7 +8985,14 @@
     });
     document.addEventListener("input", function (e) {
       var t = e.target;
-      if (!t || !t.hasAttribute || !t.hasAttribute("data-ffilter")) return;
+      if (!t || !t.hasAttribute) return;
+      if (t.hasAttribute("data-rvqsearch")) {
+        REV.qSearch = String(t.value || "");
+        var wrap = $("rv-qlist-wrap");
+        if (wrap) wrap.innerHTML = renderReviewsListHtml();
+        return;
+      }
+      if (!t.hasAttribute("data-ffilter")) return;
       var q = String(t.value || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
       var bar = t.closest && t.closest(".fbar");
       var grid = bar && bar.nextElementSibling && bar.nextElementSibling.classList && bar.nextElementSibling.classList.contains("fgrid") ? bar.nextElementSibling : null;
@@ -8890,6 +9020,12 @@
     document.addEventListener("click", function (e) {
       var t = e.target;
       if (!t.closest) return;
+      if (isNarrow() && NARROW_OPEN) {
+        if (t.closest("#outline a[href]") || !t.closest("#outline, #outline-btn")) {
+          NARROW_OPEN = false;
+          applyOutline();
+        }
+      }
       if (!$("hits").contains(t) && t !== $("q")) { cancelRemoteSearch(); $("hits").hidden = true; }
       if (!t.closest("#crmenu,[data-crumbs]")) closeCrumbMenu();
       if (!t.closest("#ladmenu,[data-ladder]")) closeLadderMenu();
@@ -9027,13 +9163,14 @@
       }
       if (t.closest("[data-trswap]")) {
         e.preventDefault();
-        var tmpSrc = TRACE_STATE.src;
-        TRACE_STATE.src = TRACE_STATE.dst;
-        TRACE_STATE.dst = tmpSrc;
+        var srcIn = $("tr-src"), dstIn = $("tr-dst");
+        var curSrc = srcIn ? String(srcIn.value || "").trim() : TRACE_STATE.src;
+        var curDst = dstIn ? String(dstIn.value || "").trim() : TRACE_STATE.dst;
+        TRACE_STATE.src = curDst;
+        TRACE_STATE.dst = curSrc;
         var scS = TRACE_STATE.scope === "symbol" ? "s" : "f";
         var saS = traceResolve(TRACE_STATE.scope, TRACE_STATE.src), sbS = traceResolve(TRACE_STATE.scope, TRACE_STATE.dst);
         if (saS && sbS) { go("#trace/path/" + scS + "/" + encodeURIComponent(saS) + "|" + encodeURIComponent(sbS)); return; }
-        if (location.hash !== "#trace") { go("#trace"); return; }
         renderTrace();
         return;
       }
@@ -9088,11 +9225,16 @@
       }
       if (a.hasAttribute("data-afmore") && ARCH.fdata) {
         e.preventDefault();
+        e.stopPropagation();
         var side0 = a.getAttribute("data-afmore");
-        var list0 = side0 === "in" ? ARCH.fdata.ins : ARCH.fdata.outs;
-        var last0 = list0[list0.length - 1];
-        if (last0 && last0.rest) {
-          openMoreMenu(side0 === "in" ? "More callers" : "More dependencies", last0.rest.map(function (r) {
+        var rest0 = side0 === "in" ? ARCH.fdata.inRest : ARCH.fdata.outRest;
+        if (!rest0) {
+          var list0 = side0 === "in" ? ARCH.fdata.ins : ARCH.fdata.outs;
+          var hit0 = (list0 || []).filter(function (x) { return x && x.rest; })[0];
+          rest0 = hit0 && hit0.rest;
+        }
+        if (rest0 && rest0.length) {
+          openMoreMenu(side0 === "in" ? "More callers" : "More dependencies", rest0.map(function (r) {
             var un = archUnit(r.id);
             return { label: un ? un.label : r.id, sub: depWords(r.x) + (r.up ? " (layer break)" : ""), href: "#L/focus/" + encodeURIComponent(r.id) };
           }), a.getBoundingClientRect());
@@ -9226,6 +9368,7 @@
         else if (cv && SHEET) { toggleSheet(false); logEv("escape", "details"); }
         else up();
       }
+      else if (k === "?") { e.preventDefault(); openHelp(); }
       else if (k === "f" || k === "F") { e.preventDefault(); setFocus(!FOCUS); }
       else if (k === "v" || k === "V") { e.preventDefault(); setLayout(cv ? "panes" : "canvas"); }
       else if (k === "l" || k === "L") { e.preventDefault(); lkToggle(); }
