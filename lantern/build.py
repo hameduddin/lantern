@@ -2528,7 +2528,7 @@ class Builder:
         def _fact_matches(val, prefixes):
             for x in prefixes:
                 base = x.rstrip("/")
-                if base and (val == base or val.startswith((base + "::", base + "/"))):
+                if base and (val == base or val.startswith((base + "::", base + "/", base + "."))):
                     return True
             return False
 
@@ -2775,8 +2775,10 @@ class Builder:
             item = f"s{s['id']}"
             nid[item] = f"n_{item}"
             plain = (self.sym_content(s) or {}).get("plain", "")
-            parts = s["qualified_name"].split("::")
-            label = "::".join(parts[-2:]) if s["kind"] in ("method", "constructor", "destructor") else parts[-1]
+            q = s["qualified_name"]
+            sep = "::" if "::" in q else ("." if "." in q else "::")
+            parts = q.split(sep)
+            label = sep.join(parts[-2:]) if s["kind"] in ("method", "constructor", "destructor") else parts[-1]
             label = self.case_label.get(s["id"]) or catch2_name(s["name"], (f["text"] or "").split("\n"),
                                                                s["start_line"]) or label
             nodes.append({"id": nid[item], "label": label, "wrap": 34,

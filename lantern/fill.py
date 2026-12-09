@@ -347,6 +347,59 @@ class FileCtx:
             self.tests = _find_rust_tests(lines, self.kind, self.syms, self.rs_outer_attrs)
         else:
             self.tests = []
+        self.go_imports = set()
+        if lang == "go":
+            i_ln = 0
+            n_ln = len(lines)
+            while i_ln < n_ln:
+                if self.kind[i_ln] == "code" and re.match(r"^import\s*\(", lines[i_ln].strip()):
+                    j_ln = i_ln
+                    while j_ln < n_ln:
+                        self.go_imports.add(j_ln + 1)
+                        if ")" in lines[j_ln].split("//", 1)[0]:
+                            break
+                        j_ln += 1
+                    i_ln = j_ln + 1
+                else:
+                    i_ln += 1
+        self.ts_imports = set()
+        if lang in ("typescript", "javascript"):
+            i_ln = 0
+            n_ln = len(lines)
+            while i_ln < n_ln:
+                s_ln = lines[i_ln].strip()
+                if self.kind[i_ln] == "code" and re.match(r"^import\b", s_ln):
+                    j_ln = i_ln
+                    if "{" in s_ln and "}" not in s_ln:
+                        while j_ln < n_ln:
+                            self.ts_imports.add(j_ln + 1)
+                            if "}" in lines[j_ln].split("//", 1)[0]:
+                                break
+                            j_ln += 1
+                    else:
+                        self.ts_imports.add(i_ln + 1)
+                    i_ln = j_ln + 1
+                else:
+                    i_ln += 1
+        self.cfg_sections = []
+        if lang in ("toml", "json", "yaml"):
+            parent_ids = {s["parent"] for s in self.syms if s["parent"] is not None}
+            n_ln = len(lines)
+            root_wrappers = {
+                s["id"] for s in self.syms
+                if s["parent"] is None and s["id"] in parent_ids
+                and (s["kind"] == "module" or (s["a"] == 1 and s["b"] >= n_ln))
+            }
+            for s in self.syms:
+                if s["id"] in root_wrappers:
+                    continue
+                is_top = s["parent"] is None or s["parent"] in root_wrappers
+                is_section = s["kind"] in ("namespace", "struct", "class", "module")
+                if is_top and (s["b"] > s["a"] or is_section):
+                    self.cfg_sections.append(s)
+                elif is_section and s["b"] >= s["a"]:
+                    if not any(prev["a"] <= s["a"] and s["b"] <= prev["b"] for prev in self.cfg_sections):
+                        self.cfg_sections.append(s)
         self.py_imports = set()
         self.py_mod_doc = set()
         self.py_decorators = set()
@@ -421,6 +474,13 @@ def unit_of(ctx, i, notes_by_q):
     ln = ctx.lines[i - 1]
     s = ln.strip()
     k = ctx.kind[i - 1]
+    if ctx.lang in ("toml", "json", "yaml"):
+        if k == "comment":
+            return (("cmt",), "cmt", None)
+        for sec in ctx.cfg_sections:
+            if sec["a"] <= i <= sec["b"]:
+                return (("cfg", sec["id"]), "cfg", sec)
+        return (("cfg_top",), "cfg_top", None)
     t0 = ctx.test_at(i)
     if t0:
         return (("test", t0["a"]), "test", t0)
@@ -443,6 +503,15 @@ def unit_of(ctx, i, notes_by_q):
             return (("inc",), "inc", None)
         if i in ctx.rs_mod_opens or i in ctx.rs_impl_headers:
             return (("nsline", i), "nsopen", None)
+    if ctx.lang == "go":
+        if i in ctx.go_imports or re.match(r"^(?:package|import)\b", s):
+            return (("inc",), "inc", None)
+    if ctx.lang == "swift":
+        if re.match(r"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|private|fileprivate|package)\s+)?import\b", s):
+            return (("inc",), "inc", None)
+    if ctx.lang in ("typescript", "javascript"):
+        if i in ctx.ts_imports or re.match(r"^import\b", s):
+            return (("inc",), "inc", None)
     if ctx.lang == "java":
         if re.match(r"^(?:package|import)\b", s):
             return (("inc",), "inc", None)
@@ -516,6 +585,8 @@ def runs_for(ctx, unc, cov):
             cur = {"key": key, "typ": typ, "sym": sym, "a": i, "b": i}
             runs.append(cur)
         last = i
+    if ctx.lang in ("toml", "json", "yaml"):
+        return runs
     # unresolved blocks: end a run of plain code after a closing brace at column 0
     split = []
     for r in runs:
@@ -542,9 +613,12 @@ def runs_for(ctx, unc, cov):
                                  for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
                     if is_hdr:
                         r["a"] = merged.pop()["a"]
-            elif r["typ"] in ("func", "type") and r["a"] == merged[-1]["b"] + 1:
+            elif r["typ"] in ("func", "type", "test") and r["a"] == merged[-1]["b"] + 1:
                 if ctx.lang == "python":
                     is_hdr = all(j in ctx.py_decorators or ctx.lines[j - 1].strip().startswith("@")
+                                 for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
+                elif ctx.lang in ("swift", "java"):
+                    is_hdr = all(ctx.lines[j - 1].strip().startswith("@")
                                  for j in range(merged[-1]["a"], merged[-1]["b"] + 1) if ctx.lines[j - 1].strip())
                 else:
                     is_hdr = all(ctx.lines[j - 1].strip().startswith(("template", "[[")) or ctx.lines[j - 1].strip().startswith(("class ", "typename ", ">"))
@@ -738,6 +812,76 @@ def _java_function_note(sig, kind, sym_kind):
     return f"A {kind} that {takes} and returns a value."
 
 
+def _swift_function_note(sig, kind, sym_kind):
+    """Summarize a Swift func/init/deinit signature in plain English."""
+    cleaned = _strip_java_annotations(sig)
+    if sym_kind == "destructor" or re.match(r"^(?:\w+\s+)*deinit\b", cleaned):
+        return "A destructor that takes no parameters and returns nothing."
+    i, n = 0, len(cleaned)
+    paren_at = -1
+    while i < n:
+        c = cleaned[i]
+        if c == "<":
+            _, end = _rust_balanced_group(cleaned, i, "<", ">")
+            i = end if end > i else i + 1
+            continue
+        if c == "(":
+            paren_at = i
+            break
+        i += 1
+    if paren_at < 0:
+        return f"A {kind}."
+    params_raw, end = _rust_balanced_group(cleaned, paren_at, "(", ")")
+    if params_raw is None:
+        return f"A {kind}."
+    plist = _split_top_commas(params_raw)
+    pn = len(plist)
+    takes = "takes no parameters" if pn == 0 else ("takes one parameter" if pn == 1 else f"takes {pn} parameters")
+    if sym_kind == "constructor":
+        return f"A {kind} that {takes} and returns nothing."
+    rest = cleaned[end:].strip()
+    m_ret = re.search(r"->\s*([^\{;]+)", rest)
+    ret = re.split(r"\bwhere\b", m_ret.group(1), maxsplit=1)[0].strip() if m_ret else ""
+    if not ret or ret in ("Void", "()"):
+        return f"A {kind} that {takes} and returns nothing."
+    return f"A {kind} that {takes} and returns a value."
+
+
+def _ts_function_note(sig, kind, sym_kind):
+    """Summarize a TypeScript or JavaScript function/method signature in plain English."""
+    cleaned = _strip_java_annotations(sig)
+    i, n = 0, len(cleaned)
+    paren_at = -1
+    while i < n:
+        c = cleaned[i]
+        if c == "<":
+            _, end = _rust_balanced_group(cleaned, i, "<", ">")
+            i = end if end > i else i + 1
+            continue
+        if c == "(":
+            paren_at = i
+            break
+        i += 1
+    if paren_at < 0:
+        return f"A {kind}."
+    params_raw, end = _rust_balanced_group(cleaned, paren_at, "(", ")")
+    if params_raw is None:
+        return f"A {kind}."
+    plist = _split_top_commas(params_raw)
+    pn = len(plist)
+    takes = "takes no parameters" if pn == 0 else ("takes one parameter" if pn == 1 else f"takes {pn} parameters")
+    if sym_kind == "constructor":
+        return f"A {kind} that {takes} and returns nothing."
+    rest = cleaned[end:].strip()
+    m_ret = re.match(r"^:\s*([^\{;=]+)", rest)
+    if m_ret:
+        ret = m_ret.group(1).strip()
+        if ret in ("void", "Promise<void>"):
+            return f"A {kind} that {takes} and returns nothing."
+        return f"A {kind} that {takes} and returns a value."
+    return f"A {kind} that {takes}."
+
+
 def standard_function_note(sym, lang="cpp"):
     """A note for a function without a written one: what the signature says in words, not its text."""
     sig = (sym["sig"] or "").strip()
@@ -745,6 +889,10 @@ def standard_function_note(sym, lang="cpp"):
             "function_template": "function template"}.get(sym["kind"], "function")
     if lang == "rust":
         return _rust_function_note(sig, kind)
+    if lang == "swift":
+        return _swift_function_note(sig, kind, sym["kind"])
+    if lang in ("typescript", "javascript"):
+        return _ts_function_note(sig, kind, sym["kind"])
     if lang == "go":
         m = re.match(r"^func\s*(?:\([^)]*\)\s*)?\w+(?:\[[^\]]*\])?\s*\(([^)]*)\)\s*(.*)$", sig)
         if not m:
@@ -849,6 +997,52 @@ def preamble_note(ctx, a, b):
             shown = _join(uniq[:4]) + (f" and {len(uniq) - 4} more" if len(uniq) > 4 else "")
             parts.append(f"imports {shown}")
         return ("This section " + " and ".join(parts) + ".") if parts else "Package and import declarations."
+    if ctx.lang == "swift":
+        imps = []
+        for i in range(a, b + 1):
+            if ctx.kind[i - 1] != "code":
+                continue
+            s = ctx.lines[i - 1].strip()
+            m = re.match(
+                r"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|private|fileprivate|package)\s+)?"
+                r"import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([A-Za-z_][\w.]*)",
+                s,
+            )
+            if m:
+                mod = m.group(1).split(".")[0]
+                if mod not in imps:
+                    imps.append(mod)
+        if imps:
+            shown = imps[:5]
+            more = len(imps) - len(shown)
+            return "Imports " + _join(shown) + (f" and {more} more" if more else "") + "."
+        return "Module imports."
+    if ctx.lang in ("typescript", "javascript"):
+        mods = []
+        rel_n = 0
+        for i in range(a, b + 1):
+            if ctx.kind[i - 1] != "code":
+                continue
+            s = ctx.lines[i - 1].strip()
+            m = re.search(r"""(?:from|import)\s+['"]([^'"]+)['"]""", s)
+            if m:
+                src = m.group(1)
+                if src.startswith("."):
+                    rel_n += 1
+                else:
+                    pkg = "/".join(src.split("/")[:2]) if src.startswith("@") else src.split("/")[0]
+                    if pkg not in mods:
+                        mods.append(pkg)
+        bits = []
+        if mods:
+            shown = mods[:5]
+            more = len(mods) - len(shown)
+            bits.append(_join(shown) + (f" and {more} other module{'s' if more != 1 else ''}" if more else ""))
+        if rel_n:
+            bits.append("local modules")
+        if bits:
+            return "Imports from " + _join(bits) + "."
+        return "Module imports."
     if ctx.lang == "rust":
         crates, mods, std_crates = [], [], set()
         local_n = n_attrs = 0
@@ -1032,6 +1226,21 @@ def describe(ctx, r, notes, first_of_type):
     a, b = r["a"], r["b"]
     lines = ctx.lines
     first = next((lines[i - 1].strip() for i in range(a, b + 1) if lines[i - 1].strip()), "")
+    if typ == "cfg":
+        title = sym["q"] or sym["name"] or "Configuration section"
+        inner = [s for s in syms_in(ctx, sym["a"], sym["b"]) if s["id"] != sym["id"]]
+        if inner:
+            n_inner = len(inner)
+            plain = f"Configuration section defining {n_inner} entr{'y' if n_inner == 1 else 'ies'}."
+        else:
+            plain = "Configuration section."
+        return "section", title, plain
+    if typ == "cfg_top":
+        names, more = names_in(ctx, a, b)
+        total = len(names) + more
+        if total:
+            return "preamble", "Top-level settings", f"Defines {total} top-level configuration setting{'s' if total != 1 else ''}."
+        return "preamble", "Configuration header", "Top-level configuration structure."
     if typ == "preamble":
         return "preamble", "Preamble", preamble_note(ctx, a, b)
     if typ == "func":
@@ -1046,6 +1255,10 @@ def describe(ctx, r, notes, first_of_type):
         text = "\n".join(lines[a - 1:b])
         nchk = len(re.findall(r"\b(?:REQUIRE|CHECK|EXPECT_|ASSERT_|BOOST_(?:CHECK|REQUIRE))\w*\s*\(", text))
         nchk += len(re.findall(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*[\(\[{]", text))
+        nchk += len(re.findall(r"\bXCTAssert\w*\s*\(|#(?:expect|require)\s*\(", text))
+        nchk += len(re.findall(r"\b[A-Za-z_]\w*\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(", text))
+        nchk += len(re.findall(r"\bassert(?:Equals|NotEquals|True|False|Null|NotNull|Throws|Same|NotSame|ArrayEquals|That)\s*\(", text))
+        nchk += len(re.findall(r"\bexpect\s*\(", text))
         nsec = len(re.findall(r"\bSECTION\s*\(", text))
         bits = [f"{nchk} check{'s' if nchk != 1 else ''}"] if nchk else []
         if nsec:
@@ -1095,6 +1308,9 @@ def describe(ctx, r, notes, first_of_type):
     if ctx.lang == "rust" and re.match(r"^(?:unsafe\s+)?impl\b", code):
         hdr = clean(code.split("{", 1)[0])[:60]
         return "declaration", hdr or "Implementation block", "A trait or inherent implementation block."
+    if ctx.lang == "swift" and re.match(r"^(?:(?:public|internal|private|fileprivate|package)\s+)?extension\b", code):
+        hdr = clean(code.split("{", 1)[0])[:60]
+        return "declaration", hdr or "Extension", "Adds methods or protocol conformances to an existing type."
     ms = re.match(r"^(?:template\s*<.*>\s*)?(struct|class|enum class|enum|union)\s+(\w+)\b[^;(]*(\{|$)", code)
     if ms:
         return "class", f"{ms.group(1)} {ms.group(2)}", (
@@ -1155,7 +1371,9 @@ def _normalize(ctx, runs):
 
 
 def _pre_ok(ctx, it):
-    if ctx.lang == "rust":
+    if ctx.lang in ("toml", "json", "yaml"):
+        return False
+    if ctx.lang in ("rust", "swift", "go", "java", "typescript", "javascript"):
         return it["typ"] in ("cmt", "inc")
     body = [ctx.lines[i - 1] for i in range(it["a"], it["b"] + 1) if ctx.lines[i - 1].strip() and ctx.kind[i - 1] != "comment"]
     if it["typ"] == "decl":
@@ -1276,7 +1494,9 @@ def run(knowledge, index, repo, write=True, date=None, log=print, config=None):
     con = sqlite3.connect(index)
     cid = con.execute("SELECT id FROM commits ORDER BY id DESC LIMIT 1").fetchone()[0]
     paths = [(r[0], r[1] or "cpp") for r in con.execute(
-        "SELECT path, language FROM files WHERE commit_id=? AND language IN ('cpp', 'c', 'python', 'typescript', 'javascript', 'rust', 'go', 'java') ORDER BY path", (cid,))]
+        "SELECT path, language FROM files WHERE commit_id=? AND language IN "
+        "('cpp', 'c', 'python', 'typescript', 'javascript', 'rust', 'go', 'java', 'swift', 'toml', 'json', 'yaml') "
+        "ORDER BY path", (cid,))]
     cfg = resolve_config(config, repo=repo, knowledge=knowledge)
     s = settings(cfg)
     comments.configure(cfg.comments, cfg.comment_labels)

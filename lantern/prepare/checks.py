@@ -21,6 +21,7 @@ import re
 
 from lantern import comments
 from lantern.citations import case_of_key, lines_outside
+from lantern.config import DATA_LANGUAGES
 from lantern.kinds import PUBLIC_KINDS, TYPE_NOTE_KINDS
 from lantern.prepare.packs import HEADER_EXTS, Context, concept_tree
 from lantern.prepare.util import (FUNCTION_KINDS, IndexView, dumps, folder_of, is_function, symbol_comment,
@@ -630,7 +631,7 @@ class Names:
         """True when a word shaped like code names an indexed symbol: a qualified name, a name, or (with ::)
         the end of exactly one qualified name."""
         return tok in self.by_q or ("." not in tok and tok in self.by_name) or (
-            "::" in tok and len(self.res.tails.get(tok, ())) == 1)
+            ("::" in tok or "." in tok) and len(self.res.tails.get(tok, ())) == 1)
 
     def resolve(self, body):
         """(kind, ok, why) for the text inside [[...]]; a plain name is not accepted."""
@@ -776,6 +777,8 @@ def _claim(ctx, names, calls, added, kind, item, target, body, k):
         return dict(row, status="unchecked", why="Python: calls through objects are not in the index")
     if "rust" in langs:
         return dict(row, status="unchecked", why="Rust: trait, closure and macro calls may not be in the index")
+    if langs & {"typescript", "javascript", "go", "java", "swift"}:
+        return dict(row, status="unchecked", why="dynamic, interface, protocol, or closure calls may not be in the index")
     return dict(row, status="miss", why="no such call in the index or the added edges")
 
 
@@ -818,6 +821,11 @@ def public_symbols(ctx):
             eps = {(e["name"], e["path"]) for e in json.load(f)}
     test_scope_sids = {ft["symbol_id"] for ft in ix.facts("test_scope") if ft["symbol_id"] is not None}
     vis_by_sid = {ft["symbol_id"]: ft["value"] for ft in ix.facts("visibility") if ft["symbol_id"] is not None}
+    vis_langs = {
+        (ctx.inv.get(ix.sym_path(s_id)) or {}).get("language")
+        or (ix.files.get(ix.symbols[s_id]["file_id"]) or {}).get("language")
+        for s_id in vis_by_sid if s_id in ix.symbols
+    }
     out, plain, sets = set(), [], {}
     for sid, s in ix.symbols.items():
         path = ix.sym_path(sid)
@@ -826,6 +834,8 @@ def public_symbols(ctx):
         name, kind = s["qualified_name"] or s["name"], s["kind"]
         parent = ix.symbols.get(s["parent_id"]) if s["parent_id"] else None
         if not name or "(anonymous" in name or "(unnamed" in name or "(lambda" in name:  # unnamed entities
+            continue
+        if lang in DATA_LANGUAGES:
             continue
         if (name, path) in eps:
             out.add((name, path, kind))
@@ -840,6 +850,47 @@ def public_symbols(ctx):
                 out.add((name, path, kind))
         elif lang == "rust":
             if s["is_defined"] and kind in PUBLIC_KINDS and vis_by_sid.get(sid) == "pub":
+                out.add((name, path, kind))
+        elif lang == "swift":
+            if not s["is_defined"] or kind not in PUBLIC_KINDS:
+                continue
+            vis = vis_by_sid.get(sid)
+            if vis is not None:
+                if vis in ("public", "open"):
+                    out.add((name, path, kind))
+            elif "swift" not in vis_langs:
+                short = s["name"] or name.rsplit(".", 1)[-1]
+                if not short.startswith("_") and (parent is None or parent["kind"] in ("namespace", "module")):
+                    out.add((name, path, kind))
+        elif lang == "go":
+            short = s["name"] or name.rsplit(".", 1)[-1]
+            if not s["is_defined"] or not short or short in ("main", "init") or not short[0].isupper():
+                continue
+            if kind in PUBLIC_KINDS or kind == "interface":
+                if parent is None or parent["kind"] in ("namespace", "module") or (parent["name"] and parent["name"][0].isupper()):
+                    out.add((name, path, kind))
+        elif lang == "java":
+            if not s["is_defined"] or (kind not in PUBLIC_KINDS and kind != "interface"):
+                continue
+            vis = vis_by_sid.get(sid)
+            sig = s["signature"] or ""
+            if vis is not None:
+                if vis == "public":
+                    out.add((name, path, kind))
+            elif re.search(r"\bpublic\b", sig):
+                out.add((name, path, kind))
+            elif "java" not in vis_langs and not re.search(r"\b(?:private|protected)\b", sig) and (
+                parent is None or parent["kind"] in ("namespace", "module")
+            ):
+                out.add((name, path, kind))
+        elif lang in ("typescript", "javascript"):
+            if not s["is_defined"] or (kind not in PUBLIC_KINDS and kind != "interface"):
+                continue
+            short = s["name"] or name.rsplit(".", 1)[-1]
+            if short.startswith("_"):
+                continue
+            sig = s["signature"] or ""
+            if re.search(r"\bexport\b", sig) or parent is None or parent["kind"] in ("namespace", "module"):
                 out.add((name, path, kind))
         elif kind == "macro":
             if (used_in.get(sid) or set()) - {path}:
@@ -887,7 +938,9 @@ PUBLIC_RULE = ("C and C++: functions, classes, structs, unions, enums and namesp
                "in a header, macros used in another file; Python: module-level functions and classes and methods of "
                "public classes without a leading underscore; Rust: defined pub items outside #[cfg(test)] "
                "(module re-exports are approximated by item-level pub, excluding pub(crate), pub(super) and pub(in)); "
-               "entry points always; test files only their test cases")
+               "Swift: public/open items (or top-level non-_ when visibility is absent); Go: exported uppercase items "
+               "(excluding main/init); Java: public items; TypeScript/JavaScript: exported or top-level non-_ items; "
+               "config files (TOML/JSON/YAML) excluded; entry points always; test files only their test cases")
 OVERLOAD_RULE = ("functions are grouped by qualified name across files: one note (name or name@path, in any of "
                  "the set's files) serves the set; the set is listed under its non-deleted definition; functions "
                  "declared = delete need no note (deleted_left_out lists them)")
@@ -922,10 +975,17 @@ def coverage(package, knowledge, only=None, findings=None):
     fmiss = [{"id": f"file:{p}", "path": p} for p in files if not (notes.get(p) or {}).get("plain", "").strip()]
     pub = [x for x in public_symbols(ctx) if x[1] in fset]
     sid_of = {(s["qualified_name"] or s["name"], ctx.ix.sym_path(i)): i for i, s in ctx.ix.symbols.items()}
+    def _lang_of_path(p):
+        if not p:
+            return None
+        f = ctx.ix.file_by_path.get(p)
+        return (ctx.inv.get(p) or {}).get("language") or (f.get("language") if f else None)
+
     smiss = []
-    have_names = {n for n, _ in have}
+    have_names = {(_lang_of_path(p), n) for n, p in have}
     for n, p, k in pub:
-        if (n, p) not in have and not (k in FUNCTION_KINDS and n in have_names):  # one note serves an overload set
+        plang = _lang_of_path(p)
+        if (n, p) not in have and not (k in FUNCTION_KINDS and ((plang, n) in have_names or (None, n) in have_names)):  # one note serves an overload set
             i = sid_of.get((n, p))
             ev = _evidence(ctx.ix, i, p) if i is not None else {"kind": "none", "lines": None, "text": None}
             line = (ctx.ix.symbols[i]["name_line"] or ctx.ix.symbols[i]["start_line"]) if i is not None else None

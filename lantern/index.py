@@ -11,7 +11,7 @@ import time
 from lantern import backends, plugins
 from lantern.backends import go_backend, java_backend, python_backend, ts_backend
 from lantern.backends import rust as rust_backend
-from lantern.config import CXX, TS_JS, load_config
+from lantern.config import CXX, DATA_LANGUAGES, TS_JS, load_config
 from lantern.model import IndexData, RelRec
 
 SCHEMA = os.path.join(os.path.dirname(__file__), "schema.sql")
@@ -80,15 +80,34 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
         or os.path.isfile(os.path.join(repo, "build.gradle.kts"))
     ):
         log('hint: found pom.xml/build.gradle; add languages = ["java"] under [index] in lantern.toml')
+    if not files and "swift" not in cfg.languages and os.path.isfile(os.path.join(repo, "Package.swift")):
+        log('hint: found Package.swift; add languages = ["swift"] under [index] in lantern.toml')
+    if not files and not any(lang in TS_JS for lang in cfg.languages) and os.path.isfile(os.path.join(repo, "package.json")):
+        log('hint: found package.json; add languages = ["typescript", "javascript"] under [index] in lantern.toml')
+    if not files and "python" not in cfg.languages and os.path.isfile(os.path.join(repo, "pyproject.toml")):
+        log('hint: found pyproject.toml; add languages = ["python"] under [index] in lantern.toml')
     t0 = time.time()
     data = None
+    early_warnings = []
     if any(lang in CXX for lang in cfg.languages):
-        backend = backends.choose(cfg, log)
-        log(f"indexer: {backend.name}")
-        data = backend.run(repo, cfg, [p for p in files if cfg.language_of(p) in CXX], log)
+        cxx_files = [p for p in files if cfg.language_of(p) in CXX]
+        if cxx_files:
+            other_langs = any(lang not in CXX and lang not in DATA_LANGUAGES for lang in cfg.languages)
+            try:
+                backend = backends.choose(cfg, log)
+            except SystemExit as exc:
+                if not other_langs:
+                    raise
+                msg = str(exc).strip() or "C/C++ indexer unavailable"
+                early_warnings.append(f"skipping C/C++ ({len(cxx_files)} files): {msg}")
+            else:
+                log(f"indexer: {backend.name}")
+                data = backend.run(repo, cfg, cxx_files, log)
     if "python" in cfg.languages:
-        py = python_backend.run(repo, cfg, [p for p in files if cfg.language_of(p) == "python"], log)
-        data = py if data is None else merge(data, py)
+        py_files = [p for p in files if cfg.language_of(p) == "python"]
+        if py_files:
+            py = python_backend.run(repo, cfg, py_files, log)
+            data = py if data is None else merge(data, py)
     if any(lang in TS_JS for lang in cfg.languages):
         ts_files = [p for p in files if cfg.language_of(p) in TS_JS]
         if ts_files:
@@ -109,8 +128,24 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
         if java_files:
             jv = java_backend.run(repo, cfg, java_files, log)
             data = jv if data is None else merge(data, jv)
+    if "swift" in cfg.languages:
+        swift_files = [p for p in files if cfg.language_of(p) == "swift"]
+        if swift_files:
+            from lantern.backends import swift_backend
+
+            sw = swift_backend.run(repo, cfg, swift_files, log)
+            data = sw if data is None else merge(data, sw)
+    if any(lang in DATA_LANGUAGES for lang in cfg.languages):
+        cfg_files = [p for p in files if cfg.language_of(p) in DATA_LANGUAGES]
+        if cfg_files:
+            from lantern.backends import config_backend
+
+            cf = config_backend.run(repo, cfg, cfg_files, log)
+            data = cf if data is None else merge(data, cf)
     if data is None:
         data = IndexData(indexer="none")
+    if early_warnings:
+        data.warnings = early_warnings + data.warnings
     shown = data.warnings if max_warnings is None else data.warnings[:max_warnings]
     for w in shown:
         log("warning: " + w)
@@ -157,9 +192,10 @@ def run_index(repo, compdb=None, db_path="lantern.sqlite", config_path=None, log
 
 
 def merge(a, b):
-    """One IndexData from two backends (C++ and Python): their keys never collide."""
+    """Merge IndexData from two backends (e.g. multi-language repositories)."""
     a.indexer = f"{a.indexer} + {b.indexer}"
-    a.symbols.update(b.symbols)
+    for rec in b.symbols.values():
+        a.add_symbol(rec)
     a.occurrences |= b.occurrences
     a.relationships |= b.relationships
     a.paths |= b.paths

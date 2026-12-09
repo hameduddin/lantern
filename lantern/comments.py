@@ -243,6 +243,78 @@ def _scan_java_tail(text, in_text_block):
     return in_text_block, depth
 
 
+_SWIFT_RAW_ML = re.compile(r'(#+)"""')
+_SWIFT_RAW_SL = re.compile(r'(#+)"')
+
+
+def _scan_swift_tail(text, str_state):
+    """Advance Swift multiline/raw string and nested block-comment state across a code fragment.
+    str_state is None or (close_delim, hashes_str) for an open multiline string.
+    Returns (str_state, block_depth) left open at end of text."""
+    i, n = 0, len(text)
+    depth = 0
+    while i < n:
+        if str_state is not None:
+            close_delim, hashes = str_state
+            esc_prefix = "\\" + hashes
+            if text.startswith(esc_prefix, i) and i + len(esc_prefix) < n:
+                i += len(esc_prefix) + 1
+            elif text.startswith(close_delim, i):
+                i += len(close_delim)
+                str_state = None
+            else:
+                i += 1
+            continue
+        if depth > 0:
+            depth, rest = _walk(text[i:], "/*", "*/", depth, True)
+            if depth > 0:
+                return None, depth
+            i = n - len(rest)
+            continue
+        ch = text[i]
+        if ch == "/" and text[i:i + 2] == "//":
+            break
+        if ch == "/" and text[i:i + 2] == "/*":
+            depth = 1
+            i += 2
+            continue
+        if ch == "#":
+            m_ml = _SWIFT_RAW_ML.match(text, i)
+            if m_ml:
+                hashes = m_ml.group(1)
+                str_state = ('"""' + hashes, hashes)
+                i = m_ml.end()
+                continue
+            m_sl = _SWIFT_RAW_SL.match(text, i)
+            if m_sl:
+                hashes = m_sl.group(1)
+                close_sl = '"' + hashes
+                esc_prefix = "\\" + hashes
+                i = m_sl.end()
+                while i < n:
+                    if text.startswith(esc_prefix, i) and i + len(esc_prefix) < n:
+                        i += len(esc_prefix) + 1
+                    elif text.startswith(close_sl, i):
+                        i += len(close_sl)
+                        break
+                    else:
+                        i += 1
+                continue
+        if ch == '"':
+            if text[i:i + 3] == '"""':
+                str_state = ('"""', "")
+                i += 3
+                continue
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            if i < n:
+                i += 1
+            continue
+        i += 1
+    return str_state, depth
+
+
 def scan(lines, path, language=None):
     """Per line: 'blank', 'comment' (only a comment, block comments included) or 'code'."""
     if lines and (language or lines[0].startswith("#!")) and path not in _SEEN:
@@ -251,14 +323,22 @@ def scan(lines, path, language=None):
     blocks = sorted(_blocks(sp), key=lambda x: -len(x[0]))  # --[[ before --, /** before /*
     nest = sp.get("nest")
     is_java = (language == "java") or path.endswith(".java")
+    is_swift = (language == "swift") or path.endswith(".swift")
     track_str = bool(nest and "//" in sp.get("line", []) and ["/*", "*/"] in sp.get("block", []))
     out, close, depth, opener, str_state = [], None, 0, None, None
     java_tb = False
+    swift_str = None
     for ln in lines:
         s = ln.strip()
         if java_tb:
             out.append("code")
             java_tb, bd = _scan_java_tail(ln, True)
+            if bd > 0:
+                close, depth, opener = "*/", bd, "/*"
+            continue
+        if swift_str is not None:
+            out.append("code")
+            swift_str, bd = _scan_swift_tail(ln, swift_str)
             if bd > 0:
                 close, depth, opener = "*/", bd, "/*"
             continue
@@ -278,6 +358,10 @@ def scan(lines, path, language=None):
                     out[-1] = "code"
                     if is_java:
                         java_tb, bd = _scan_java_tail(rest, False)
+                        if bd > 0:
+                            close, depth, opener = "*/", bd, "/*"
+                    elif is_swift:
+                        swift_str, bd = _scan_swift_tail(rest, None)
                         if bd > 0:
                             close, depth, opener = "*/", bd, "/*"
                     elif track_str:
@@ -303,6 +387,10 @@ def scan(lines, path, language=None):
                         java_tb, bd = _scan_java_tail(rest, False)
                         if bd > 0:
                             close, depth, opener = "*/", bd, "/*"
+                    elif kind == "code" and is_swift:
+                        swift_str, bd = _scan_swift_tail(rest, None)
+                        if bd > 0:
+                            close, depth, opener = "*/", bd, "/*"
                     elif kind == "code" and track_str:
                         str_state, bd = _scan_code_tail(rest, None)
                         if bd > 0:
@@ -314,6 +402,10 @@ def scan(lines, path, language=None):
             kind = "comment" if _line_start(s, ln, sp) else "code"
             if kind == "code" and is_java:
                 java_tb, bd = _scan_java_tail(ln, False)
+                if bd > 0:
+                    close, depth, opener = "*/", bd, "/*"
+            elif kind == "code" and is_swift:
+                swift_str, bd = _scan_swift_tail(ln, None)
                 if bd > 0:
                     close, depth, opener = "*/", bd, "/*"
             elif kind == "code" and track_str:

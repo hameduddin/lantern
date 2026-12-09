@@ -10,7 +10,7 @@ import sys
 import time
 
 from lantern import __version__
-from lantern.config import load_config
+from lantern.config import LANGUAGE_EXTENSIONS, load_config
 from lantern.prepare import buildinfo, checks, digest, documents, evidence, history, skeleton, testcases
 from lantern.prepare.util import (IndexView, dumps, git, settings, sha256_file, sha256_json, tracked_files,
                                   tree_hashes, write_json, write_text)
@@ -237,7 +237,7 @@ def prepare(repo, out, config_path=None, since=None, index=None, log=print, comp
     ix = IndexView(os.path.join(out, "index.sqlite"), head)
     parsed = {sym["file_id"] for sym in ix.symbols.values()}
     for f in ix.files.values():  # a file the C/C++ indexer parsed (an included .inc) takes C++ comment rules
-        lang = f["language"] if f["language"] in ("c", "cpp", "python") or f["id"] not in parsed else "cpp"
+        lang = f["language"] if f["language"] in LANGUAGE_EXTENSIONS or f["id"] not in parsed else "cpp"
         comments.register(f["path"], lang, f["text"])
     tracked = tracked_files(repo, cfg)
     ixfp = ix.fingerprint()

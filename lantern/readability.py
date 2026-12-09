@@ -410,7 +410,13 @@ INCLUDE_PY = re.compile(r"^(?:import\s|from\s+\S+\s+import\b)")
 INCLUDE_RS = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:use\b|extern[ \t]+crate\b|mod[ \t]+\w+[ \t]*;)")
 INCLUDE_GO = re.compile(r"^[ \t]*import\b")
 INCLUDE_JAVA = re.compile(r"^[ \t]*import\b")
-INCLUDE_BY_LANG = {"py": INCLUDE_PY, "rs": INCLUDE_RS, "go": INCLUDE_GO, "java": INCLUDE_JAVA, "cpp": INCLUDE_CPP}
+INCLUDE_SWIFT = re.compile(r"^[ \t]*(?:@\w+(?:\([^)]*\))?[ \t]+)*(?:(?:public|internal|private|fileprivate|package)[ \t]+)?import\b")
+INCLUDE_TS = re.compile(r"^[ \t]*import\b")
+_NEVER_MATCH = re.compile(r"a^")
+INCLUDE_BY_LANG = {
+    "py": INCLUDE_PY, "rs": INCLUDE_RS, "go": INCLUDE_GO, "java": INCLUDE_JAVA,
+    "swift": INCLUDE_SWIFT, "ts": INCLUDE_TS, "config": _NEVER_MATCH, "cpp": INCLUDE_CPP,
+}
 # Error-check and logging calls: generic forms plus those of well-known libraries (defaults); a project adds
 # its own under [conventions] check_calls and log_calls in lantern.toml (see configure).
 CHECK_NAMES = [r"check", r"CHECK_\w+", r"[A-Z][A-Z0-9]*_CHECK\w*", r"PetscCall\w*", r"PetscCheck\w*",
@@ -446,8 +452,17 @@ LOG_RS = LOG_RS_DEFAULT
 LOG_GO = re.compile(r"^(?:fmt\.(?:Print|Printf|Println|Fprint|Fprintf|Fprintln)|log\.(?:Print|Printf|Println|Fatal|Fatalf)|slog\.(?:Debug|Info|Warn|Error))\s*\(")
 LOG_JAVA = re.compile(r"^(?:System\.(?:out|err)\.(?:print|println|printf)|(?:log|logger|LOG|LOGGER)\.(?:trace|debug|info|warn|error|fine|finer|finest|warning|severe))\s*\(")
 LOG_JAVA_DEFAULT = LOG_JAVA
-LOG_BY_LANG = {"py": LOG_PY, "rs": LOG_RS, "go": LOG_GO, "java": LOG_JAVA, "cpp": LOG_CPP}
-CHECK_BY_LANG = {"rs": [CHECK_RS], "cpp": [CHECK_CALL, CHECK_ASSIGN]}
+LOG_SWIFT_DEFAULT = re.compile(r"^(?:print|debugPrint|NSLog|os_log)\s*\(|^(?:log|logger)\.(?:trace|debug|info|notice|warning|error|critical|fault)\s*\(")
+LOG_SWIFT = LOG_SWIFT_DEFAULT
+LOG_TS_DEFAULT = re.compile(r"^console\.(?:log|debug|info|warn|error|trace)\s*\(|^(?:log|logger)\.(?:trace|debug|info|warn|error|fatal)\s*\(")
+LOG_TS = LOG_TS_DEFAULT
+CHECK_SWIFT_DEFAULT = re.compile(r"^(?:precondition|assert|assertionFailure|preconditionFailure|fatalError)\s*\(")
+CHECK_SWIFT = CHECK_SWIFT_DEFAULT
+LOG_BY_LANG = {
+    "py": LOG_PY, "rs": LOG_RS, "go": LOG_GO, "java": LOG_JAVA,
+    "swift": LOG_SWIFT, "ts": LOG_TS, "config": _NEVER_MATCH, "cpp": LOG_CPP,
+}
+CHECK_BY_LANG = {"rs": [CHECK_RS], "swift": [CHECK_SWIFT], "cpp": [CHECK_CALL, CHECK_ASSIGN]}
 
 # The LaTeX conventions of the math notes (defaults; [math] in lantern.toml overrides): a file section
 # \filesec{path}{label}, a code map \codemap{rows}, code inside cells \code{name}; files that only define
@@ -461,7 +476,7 @@ MATH_DEFAULT = dict(MATH)
 
 def configure(cfg):
     """Apply a project's [conventions] and [math] (lantern.config.Config) to the readers of this module."""
-    global CHECK_CALL, LOG_CPP, CHECK_RS, LOG_RS, LOG_JAVA
+    global CHECK_CALL, LOG_CPP, CHECK_RS, LOG_RS, LOG_JAVA, LOG_SWIFT, CHECK_SWIFT, LOG_TS
     from lantern import comments
 
     comments.configure(getattr(cfg, "comments", None), getattr(cfg, "comment_labels", None))
@@ -472,11 +487,17 @@ def configure(cfg):
     LOG_RS = re.compile(
         LOG_RS_DEFAULT.pattern + "".join(r"|^(?:" + p + r")(?:\s*!)?\s*[(\[{]" for p in cfg.log_calls))
     LOG_JAVA = re.compile(LOG_JAVA_DEFAULT.pattern + "".join("|^(?:" + p + r")\s*\(" for p in cfg.log_calls))
+    LOG_SWIFT = re.compile(LOG_SWIFT_DEFAULT.pattern + "".join("|^(?:" + p + r")\s*\(" for p in cfg.log_calls))
+    CHECK_SWIFT = re.compile(CHECK_SWIFT_DEFAULT.pattern + "".join("|^(?:" + p + r")\s*\(" for p in cfg.check_calls))
+    LOG_TS = re.compile(LOG_TS_DEFAULT.pattern + "".join("|^(?:" + p + r")\s*\(" for p in cfg.log_calls))
     LOG_BY_LANG["cpp"] = LOG_CPP
     LOG_BY_LANG["rs"] = LOG_RS
     LOG_BY_LANG["java"] = LOG_JAVA
+    LOG_BY_LANG["swift"] = LOG_SWIFT
+    LOG_BY_LANG["ts"] = LOG_TS
     CHECK_BY_LANG["cpp"] = [CHECK_CALL, CHECK_ASSIGN]
     CHECK_BY_LANG["rs"] = [CHECK_RS]
+    CHECK_BY_LANG["swift"] = [CHECK_SWIFT]
     MATH.clear()
     MATH.update(MATH_DEFAULT)
     MATH.update(cfg.math)
@@ -515,6 +536,12 @@ def _boilerplate_lang(path, language=None):
         return "go"
     if language == "java" or path.endswith(".java"):
         return "java"
+    if language == "swift" or path.endswith(".swift"):
+        return "swift"
+    if language in ("typescript", "javascript") or path.endswith((".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")):
+        return "ts"
+    if language in ("toml", "json", "yaml") or path.endswith((".toml", ".json", ".jsonc", ".yaml", ".yml")):
+        return "config"
     return "cpp"
 
 
@@ -525,6 +552,11 @@ def _include_end(lines, idx, lang):
     if lang in ("py", "go"):
         if "(" in s and ")" not in s:
             while idx < n and ")" not in lines[idx - 1]:
+                idx += 1
+        return idx
+    if lang == "ts":
+        if "{" in s and "}" not in s:
+            while idx < n and "}" not in lines[idx - 1]:
                 idx += 1
         return idx
     if lang == "rs":
@@ -727,6 +759,9 @@ def classify_boilerplate(path, text, stmts, language=None):
                     k = end + 1
                 else:
                     k += 1
+        elif not stmts and lang == "swift":
+            chk = [(i, i, None, None) for i in range(1, n + 1)
+                   if cl[i - 1] is False and any(r.match(lines[i - 1].strip()) for r in chk_rxs)]
         items = [(a, b, 1) for a, b, _, _ in chk]
         if lang == "cpp":
             for a, group in by_start.items():
@@ -919,7 +954,7 @@ def folder_items(knowledge_dir):
 # 5. mentions: names of items that have a page, found in the written text
 
 
-CODE_LIKE = re.compile(r"_|[a-z][A-Z]|\d|::")
+CODE_LIKE = re.compile(r"_|[a-z][A-Z]|\d|::|\.")
 BLOCK_KINDS = ("concept", "layer", "folder")
 
 
@@ -951,7 +986,7 @@ def mention_catalogue(content, folders, paths, syms):
     for sid, name, q, kind, path in syms:
         if kind in ("namespace", "enumerator", "field", "variable", "macro"):
             continue
-        if "::" in q:
+        if "::" in q or "." in q:
             cands[q].add(("symbol:%d" % sid, "code"))
         if CODE_LIKE.search(name) and len(name) >= 4:
             by_short[name].append((sid, path))

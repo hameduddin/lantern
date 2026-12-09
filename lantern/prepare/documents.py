@@ -196,6 +196,8 @@ unsigned using virtual void volatile wchar_t while xor size_t int8_t int16_t int
 uint32_t uint64_t
 False None True as assert async await def del elif except finally from global import in is lambda nonlocal pass
 raise with yield self cls str dict list tuple set print len range
+func fn impl trait let var defer chan interface protocol guard actor package implements extends typeof readonly
+undefined nil extension typealias subscript mutating
 """.split())
 
 RUST_PRELUDE = frozenset({"Result", "String", "Vec", "Option", "Box", "Arc", "Some", "None", "Ok", "Err"})
@@ -248,7 +250,7 @@ class Resolver:
                 self.tails.setdefault(q[m.end():], []).append(q)
         # every part of every qualified name, at any depth: a Class::member whose first part is a project class
         # nested in a namespace (Store in proj::Store) is the project's, not another library's
-        self.scopes = {part for q in self.qnames for part in q.split("::") if part}
+        self.scopes = {part for q in self.qnames for part in re.split(r"::|\.", q) if part}
         self.external = list(s.get("external_prefixes", []))
         self.labels = set()  # labels of the LaTeX notes and label tables: a name that is a label is not code
         self.has_rust = bool(ix and any(f.get("language") == "rust" for f in ix.files.values()))
@@ -303,7 +305,7 @@ class Resolver:
         hits = self.by_name.get(cand)
         if hits:
             return "name", sorted({h["qualified_name"] for h in hits})
-        first = re.split(r"::|->", norm)[0]
+        first = re.split(r"::|\.|->", norm)[0]
         if "::" in norm and first and first not in self.scopes:
             return "external", []  # a first part that is no indexed name at any depth: another library
         last = re.split(r"::|\.|->", norm)[-1]
@@ -311,6 +313,8 @@ class Resolver:
             return "last part", sorted({h["qualified_name"] for h in self.by_name[last]})
         if cand in self.by_base or cand in self.by_stem:
             return "file", sorted(self.by_base.get(cand, []) or self.by_stem[cand])
+        if "." in norm and not self.ext_re.search(cand) and first and first not in self.scopes:
+            return "external", []
         return None, []
 
 

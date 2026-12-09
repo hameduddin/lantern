@@ -32,7 +32,11 @@ DEFAULTS = {
     "mass_commit_files": 50,
     "mass_commit_fraction": 0.2,
     # tests & auxiliary non-production paths (docs scripts, benchmarks, examples, verification, tooling)
-    "tests": ["test/**", "tests/**", "**/tests/**", "testing/**", "**/testing/**", "*_test.*", "*_tests.*", "test_*.*", "*_unittest.*",
+    "tests": ["test/**", "**/test/**", "tests/**", "**/tests/**", "Tests/**", "**/Tests/**",
+              "testing/**", "**/testing/**", "__tests__/**", "**/__tests__/**",
+              "*_test.*", "*_tests.*", "test_*.*", "*_unittest.*",
+              "*Tests.swift", "*Test.swift", "*Test.java", "*Tests.java",
+              "*.test.*", "*.spec.*",
               "*testutil*", "*test_util*", "*testhelper*", "*test_helper*"],  # helpers of the tests count as tests
     "auxiliary": ["docs/**", "doc/**", "examples/**", "**/examples/**", "example/**", "benchmarks/**", "bench/**",
                   "benches/**", "**/benches/**", "verification/**", "scripts/**", "tools/**"],

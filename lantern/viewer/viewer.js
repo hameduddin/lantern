@@ -69,9 +69,21 @@
   function staleTag(x) {
     return x && x.stale ? ' <span class="stale" title="The code changed after this explanation was written">may be out of date</span>' : "";
   }
-  function shortName(q) { var p = String(q).split("::"); return p[p.length - 1]; }
+  function shortName(q) {
+    var s = String(q);
+    var p = s.indexOf("::") >= 0 ? s.split("::") : (s.indexOf(".") >= 0 ? s.split(".") : [s]);
+    return p[p.length - 1];
+  }
   // the short name of a symbol; a test case keeps its whole name (it may contain "::")
-  function sname(s) { return s.tc ? s.q : shortName(s.q); }
+  function sname(s) {
+    if (s.tc) return s.q;
+    var f = D.files && D.files[s.f];
+    if (f && f.lang) {
+      var qp = qualSplit(s.q, f.lang);
+      return qp[1] || shortName(s.q);
+    }
+    return shortName(s.q);
+  }
   function plural(n, w) { return n + " " + w + (n === 1 ? "" : "s"); }
   var raf = typeof window.requestAnimationFrame === "function" ? function (f) { return window.requestAnimationFrame(f); } : function (f) { return setTimeout(f, 16); };
 
@@ -548,7 +560,7 @@
   // Where the own name starts in a qualified name: after the last scope separator outside brackets,
   // "::" in C and C++, "." in Python (lang is the file's language); -1 when there is none
   function qualSplit(q, lang) {
-    var dot = lang === "python" || lang === "typescript" || lang === "javascript" || lang === "go" || lang === "java", depth = 0, at = -1;
+    var dot = lang === "python" || lang === "typescript" || lang === "javascript" || lang === "go" || lang === "java" || lang === "swift" || lang === "toml" || lang === "json" || lang === "yaml", depth = 0, at = -1;
     for (var i = 0; i < q.length; i++) {
       var c = q.charAt(i);
       if (c === "<" || c === "(" || c === "[") depth++;
@@ -3036,6 +3048,7 @@
   var RS_KW = words("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while");
   var GO_KW = words("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false iota nil");
   var JAVA_KW = words("abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package permits private protected public record return sealed short static strictfp super switch synchronized this throw throws transient try var void volatile while yield true false null");
+  var SWIFT_KW = words("actor any as associatedtype async await break case catch class continue convenience default defer deinit do else enum extension fallthrough false fileprivate final for func get guard if import in indirect infix init inout internal is lazy let mutating nil nonisolated nonmutating open operator optional override package postfix prefix private protocol public repeat required rethrows return self Self set some static struct subscript super switch throw throws true try typealias unowned var weak where while");
   function words(s) { var o = {}; s.split(" ").forEach(function (w) { o[w] = 1; }); return o; }
   function langOf(path) {
     var ext = (path.split(".").pop() || "").toLowerCase();
@@ -3045,7 +3058,11 @@
     if (ext === "rs") return "rs";
     if (ext === "go") return "go";
     if (ext === "java") return "java";
-    if (/^(toml|sh|cmake|txt|yml|yaml)$/.test(ext) || base(path) === "CMakeLists.txt") return "hash";
+    if (ext === "swift") return "swift";
+    if (ext === "json" || ext === "jsonc") return "json";
+    if (ext === "toml") return "toml";
+    if (ext === "yaml" || ext === "yml") return "yaml";
+    if (/^(sh|cmake|txt)$/.test(ext) || base(path) === "CMakeLists.txt") return "hash";
     return "plain";
   }
   function imLinks(escaped) {
@@ -3072,23 +3089,45 @@
     return best;
   }
   function lineHtml(text, lang, occs, state, f) {
-    var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : lang === "js" ? JS_KW : lang === "rs" ? RS_KW : lang === "go" ? GO_KW : lang === "java" ? JAVA_KW : CPP_KW;
+    var out = "", i = 0, n = text.length, kw = lang === "py" ? PY_KW : lang === "js" ? JS_KW : lang === "rs" ? RS_KW : lang === "go" ? GO_KW : lang === "java" ? JAVA_KW : lang === "swift" ? SWIFT_KW : CPP_KW;
     var at = {};
     (occs || []).forEach(function (o) { at[o[1] - 1] = o; });
     function span(cls, s) { return '<span class="' + cls + '">' + s + "</span>"; }
+    function occLink(o, raw) { return '<a class="ref' + (o[4] === "d" ? " def" : "") + '" href="#s/' + o[3] + '">' + esc(raw) + "</a>"; }
     if (lang === "plain") return imLinks(esc(text));
     while (i < n) {
       if (state.raw) {
-        if (lang === "java" && state.raw === '"""') {
+        if ((lang === "java" || lang === "toml") && state.raw === '"""') {
           var jk = i, closed = false;
           while (jk < n) {
             if (text[jk] === "\\" && jk + 1 < n) { jk += 2; continue; }
-            if (text.slice(jk, jk + 3) === '"""') { jk += 3; closed = true; break; }
+            if (text.slice(jk, jk + 3) === '"""') {
+              jk += 3;
+              if (lang === "toml") {
+                var extraQ = 0;
+                while (jk < n && text[jk] === '"' && extraQ < 2) { jk += 1; extraQ += 1; }
+              }
+              closed = true; break;
+            }
             jk += 1;
           }
           out += span("s", esc(text.slice(i, jk)));
           if (closed) state.raw = null;
           i = jk;
+          continue;
+        }
+        if (lang === "swift" && state.raw.indexOf('"""') === 0) {
+          var sh = state.raw.slice(3), sk = i, sclosed = false;
+          while (sk < n) {
+            if (text[sk] === "\\" && (!sh || text.slice(sk + 1, sk + 1 + sh.length) === sh) && sk + 1 + sh.length < n) {
+              sk += 2 + sh.length; continue;
+            }
+            if (text.slice(sk, sk + state.raw.length) === state.raw) { sk += state.raw.length; sclosed = true; break; }
+            sk += 1;
+          }
+          out += span("s", esc(text.slice(i, sk)));
+          if (sclosed) state.raw = null;
+          i = sk;
           continue;
         }
         var re = text.indexOf(state.raw, i);
@@ -3099,7 +3138,7 @@
         continue;
       }
       if (state.block) {
-        if (lang === "rs") {
+        if (lang === "rs" || lang === "swift") {
           var bj = i;
           while (bj < n && state.block > 0) {
             var o2 = text.indexOf("/*", bj), e2 = text.indexOf("*/", bj);
@@ -3119,12 +3158,205 @@
         continue;
       }
       var ch = text[i], rest = text.slice(i);
-      var cLike = lang === "c" || lang === "js" || lang === "rs" || lang === "go" || lang === "java";
+      if (lang === "json") {
+        if (rest.indexOf("//") === 0) { out += span("c", imLinks(esc(rest))); break; }
+        if (rest.indexOf("/*") === 0) { state.block = 1; out += span("c", "/*"); i += 2; continue; }
+        if (ch === '"') {
+          var jq = i + 1;
+          while (jq < n && text[jq] !== '"') jq += text[jq] === "\\" ? 2 : 1;
+          var jend = jq < n ? jq + 1 : n;
+          var jkey = /^\s*:/.test(text.slice(jend));
+          var jcls = jkey ? "k" : "s";
+          var jo0 = at[i], jo1 = at[i + 1];
+          if (jo0 && D.symbols[jo0[3]]) {
+            out += occLink(jo0, text.slice(i, jend));
+          } else if (jo1 && D.symbols[jo1[3]] && jend > i + 2) {
+            var jiend = Math.min(jq, Math.max(i + 2, jo1[2] - 1));
+            out += span(jcls, '"') + occLink(jo1, text.slice(i + 1, jiend)) + (jiend < jq ? span(jcls, esc(text.slice(jiend, jq))) : "") + (jq < n ? span(jcls, '"') : "");
+          } else {
+            out += span(jcls, esc(text.slice(i, jend)));
+          }
+          i = jend;
+          continue;
+        }
+        var jkw = /^(?:true|false|null)(?![A-Za-z0-9_])/.exec(rest);
+        if (jkw) { out += span("k", jkw[0]); i += jkw[0].length; continue; }
+        var jnum = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(rest);
+        if (jnum) { out += span("nm", esc(jnum[0])); i += jnum[0].length; continue; }
+        out += esc(ch); i += 1; continue;
+      }
+      if (lang === "toml") {
+        if (ch === "#") { out += span("c", imLinks(esc(rest))); break; }
+        if (rest.indexOf('"""') === 0) {
+          var tmk = i + 3, tmclosed = false;
+          while (tmk < n) {
+            if (text[tmk] === "\\" && tmk + 1 < n) { tmk += 2; continue; }
+            if (text.slice(tmk, tmk + 3) === '"""') {
+              tmk += 3;
+              var tmExtra = 0;
+              while (tmk < n && text[tmk] === '"' && tmExtra < 2) { tmk += 1; tmExtra += 1; }
+              tmclosed = true; break;
+            }
+            tmk += 1;
+          }
+          out += span("s", esc(text.slice(i, tmk)));
+          if (!tmclosed) state.raw = '"""';
+          i = tmk;
+          continue;
+        }
+        if (rest.indexOf("'''") === 0) {
+          var te = text.indexOf("'''", i + 3), tj = te < 0 ? n : te + 3;
+          out += span("s", esc(text.slice(i, tj)));
+          if (te < 0) state.raw = "'''";
+          i = tj;
+          continue;
+        }
+        if (ch === "[" && /^\s*$/.test(text.slice(0, i))) {
+          var tOpen = text[i + 1] === "[" ? "[[" : "[";
+          var tClose = tOpen === "[[" ? "]]" : "]";
+          var tEnd = -1, ts = i + tOpen.length, inQ = null;
+          while (ts < n) {
+            var tc = text[ts];
+            if (inQ) {
+              if (inQ === '"' && tc === "\\" && ts + 1 < n) { ts += 2; continue; }
+              if (tc === inQ) inQ = null;
+              ts += 1;
+              continue;
+            }
+            if (tc === '"' || tc === "'") { inQ = tc; ts += 1; continue; }
+            if (text.slice(ts, ts + tClose.length) === tClose) { tEnd = ts; break; }
+            ts += 1;
+          }
+          if (tEnd > i + tOpen.length) {
+            out += span("pp", esc(tOpen));
+            var ti = i + tOpen.length;
+            while (ti < tEnd) {
+              var to0 = at[ti];
+              if (to0 && D.symbols[to0[3]]) {
+                var toEnd = Math.min(tEnd, Math.max(ti + 1, to0[2] - 1));
+                out += occLink(to0, text.slice(ti, toEnd));
+                ti = toEnd;
+              } else {
+                out += span("pp", esc(text[ti]));
+                ti += 1;
+              }
+            }
+            out += span("pp", esc(tClose));
+            i = tEnd + tClose.length;
+            continue;
+          }
+        }
+        if (ch === '"' || ch === "'") {
+          var tq = i + 1;
+          while (tq < n && text[tq] !== ch) tq += (ch === '"' && text[tq] === "\\") ? 2 : 1;
+          var tqend = tq < n ? tq + 1 : n;
+          var tkey = /^\s*(?:\.|=)/.test(text.slice(tqend));
+          var tcls = tkey ? "k" : "s";
+          var tqo0 = at[i], tqo1 = at[i + 1];
+          if (tqo0 && D.symbols[tqo0[3]]) {
+            var tqo0End = Math.min(n, Math.max(tqend, tqo0[2] - 1));
+            out += occLink(tqo0, text.slice(i, tqo0End));
+            i = tqo0End;
+            continue;
+          } else if (tqo1 && D.symbols[tqo1[3]] && tqend > i + 2) {
+            var tqiend = Math.min(tq, Math.max(i + 2, tqo1[2] - 1));
+            out += span(tcls, esc(ch)) + occLink(tqo1, text.slice(i + 1, tqiend)) + (tqiend < tq ? span(tcls, esc(text.slice(tqiend, tq))) : "") + (tq < n ? span(tcls, esc(ch)) : "");
+          } else {
+            out += span(tcls, esc(text.slice(i, tqend)));
+          }
+          i = tqend;
+          continue;
+        }
+        var tbo = at[i];
+        if (tbo && D.symbols[tbo[3]]) {
+          var tboEnd = Math.min(n, Math.max(i + 1, tbo[2] - 1));
+          out += occLink(tbo, text.slice(i, tboEnd));
+          i = tboEnd;
+          continue;
+        }
+        var tkw = /^(?:true|false)(?![A-Za-z0-9_-])/.exec(rest);
+        if (tkw) { out += span("k", tkw[0]); i += tkw[0].length; continue; }
+        var tid = /^[A-Za-z_][A-Za-z0-9_-]*/.exec(rest);
+        if (tid) {
+          var tAfter = text.slice(i + tid[0].length);
+          var tIsKey = /^\s*(?:\.|=)/.test(tAfter) && text.slice(0, i).indexOf("=") < 0;
+          out += tIsKey ? span("k", esc(tid[0])) : esc(tid[0]);
+          i += tid[0].length;
+          continue;
+        }
+        var tnum = /^[+-]?(?:0[xXoObB][0-9A-Fa-f_]+|[0-9][0-9_]*(?:-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})?)?|(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?))/.exec(rest);
+        if (tnum) { out += span("nm", esc(tnum[0])); i += tnum[0].length; continue; }
+        out += esc(ch); i += 1; continue;
+      }
+      if (lang === "yaml") {
+        if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]))) { out += span("c", imLinks(esc(rest))); break; }
+        if (i === 0) {
+          var ydoc = /^(?:---|\.\.\.)(?=\s|$)/.exec(rest);
+          if (ydoc) { out += span("pp", esc(ydoc[0])); i += ydoc[0].length; continue; }
+        }
+        if (ch === "&" || ch === "*" || ch === "!") {
+          var ytag = /^(?:[&*][A-Za-z0-9_.-]+|![A-Za-z0-9_!/:.-]*)/.exec(rest);
+          if (ytag) {
+            var yto0 = at[i], yto1 = at[i + 1];
+            if (yto0 && D.symbols[yto0[3]]) out += occLink(yto0, ytag[0]);
+            else if (yto1 && D.symbols[yto1[3]] && ytag[0].length > 1) out += span("pp", esc(ch)) + occLink(yto1, ytag[0].slice(1));
+            else out += span("pp", esc(ytag[0]));
+            i += ytag[0].length;
+            continue;
+          }
+        }
+        if (ch === '"' || ch === "'") {
+          var yq = i + 1;
+          while (yq < n) {
+            if (ch === '"' && text[yq] === "\\" && yq + 1 < n) { yq += 2; continue; }
+            if (ch === "'" && text[yq] === "'" && text[yq + 1] === "'") { yq += 2; continue; }
+            if (text[yq] === ch) break;
+            yq += 1;
+          }
+          var yqend = yq < n ? yq + 1 : n;
+          var ykey = /^\s*:(?:\s|$)/.test(text.slice(yqend));
+          var ycls = ykey ? "k" : "s";
+          var yqo0 = at[i], yqo1 = at[i + 1];
+          if (yqo0 && D.symbols[yqo0[3]]) {
+            out += occLink(yqo0, text.slice(i, yqend));
+          } else if (yqo1 && D.symbols[yqo1[3]] && yqend > i + 2) {
+            var yqiend = Math.min(yq, Math.max(i + 2, yqo1[2] - 1));
+            out += span(ycls, esc(ch)) + occLink(yqo1, text.slice(i + 1, yqiend)) + (yqiend < yq ? span(ycls, esc(text.slice(yqiend, yq))) : "") + (yq < n ? span(ycls, esc(ch)) : "");
+          } else {
+            out += span(ycls, esc(text.slice(i, yqend)));
+          }
+          i = yqend;
+          continue;
+        }
+        var ybo = at[i];
+        if (ybo && D.symbols[ybo[3]]) {
+          var yboEnd = Math.min(n, Math.max(i + 1, ybo[2] - 1));
+          out += occLink(ybo, text.slice(i, yboEnd));
+          i = yboEnd;
+          continue;
+        }
+        if (/^(?:\s|-\s)*$/.test(text.slice(0, i))) {
+          var ykm = /^([A-Za-z0-9_./-]+)(?=\s*:(?:\s|$))/.exec(rest);
+          if (ykm) {
+            out += span("k", esc(ykm[1]));
+            i += ykm[1].length;
+            continue;
+          }
+        }
+        var ykw = /^(?:true|false|null|True|False|Null|TRUE|FALSE|NULL|yes|no|~)(?![A-Za-z0-9_-])/.exec(rest);
+        if (ykw) { out += span("k", esc(ykw[0])); i += ykw[0].length; continue; }
+        var ynum = /^-?(?:0[xXoO][0-9A-Fa-f_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?)(?![A-Za-z0-9_/-])/.exec(rest);
+        if (ynum) { out += span("nm", esc(ynum[0])); i += ynum[0].length; continue; }
+        var yid = /^[A-Za-z_][A-Za-z0-9_.-]*/.exec(rest);
+        if (yid) { out += esc(yid[0]); i += yid[0].length; continue; }
+        out += esc(ch); i += 1; continue;
+      }
+      var cLike = lang === "c" || lang === "js" || lang === "rs" || lang === "go" || lang === "java" || lang === "swift";
       if (cLike && rest.indexOf("//") === 0 || (!cLike && ch === "#")) {
         out += span("c", imLinks(esc(rest)));
         break;
       }
-      if (cLike && rest.indexOf("/*") === 0) { state.block = lang === "rs" ? (state.block || 0) + 1 : 1; out += span("c", "/*"); i += 2; continue; }
+      if (cLike && rest.indexOf("/*") === 0) { state.block = (lang === "rs" || lang === "swift") ? (state.block || 0) + 1 : 1; out += span("c", "/*"); i += 2; continue; }
       if (lang === "rs") {
         var rm = /^(?:[bc])?r(#*)"/.exec(rest);
         if (rm) {
@@ -3197,7 +3429,76 @@
           continue;
         }
       }
-      if (ch === '"' || (lang !== "rs" && ch === "'") || (lang === "js" && ch === "`")) {
+      if (lang === "swift") {
+        var srm = /^(#+)"""/.exec(rest);
+        if (srm) {
+          var sclose = '"""' + srm[1], sh2 = srm[1], sk2 = i + srm[0].length, sclosed2 = false;
+          while (sk2 < n) {
+            if (text[sk2] === "\\" && text.slice(sk2 + 1, sk2 + 1 + sh2.length) === sh2 && sk2 + 1 + sh2.length < n) {
+              sk2 += 2 + sh2.length; continue;
+            }
+            if (text.slice(sk2, sk2 + sclose.length) === sclose) { sk2 += sclose.length; sclosed2 = true; break; }
+            sk2 += 1;
+          }
+          out += span("s", esc(text.slice(i, sk2)));
+          if (!sclosed2) state.raw = sclose;
+          i = sk2;
+          continue;
+        }
+        var srs = /^(#+)"/.exec(rest);
+        if (srs) {
+          var sclose1 = '"' + srs[1], sh1 = srs[1], sk1 = i + srs[0].length;
+          while (sk1 < n) {
+            if (text[sk1] === "\\" && text.slice(sk1 + 1, sk1 + 1 + sh1.length) === sh1 && sk1 + 1 + sh1.length < n) {
+              sk1 += 2 + sh1.length; continue;
+            }
+            if (text.slice(sk1, sk1 + sclose1.length) === sclose1) { sk1 += sclose1.length; break; }
+            sk1 += 1;
+          }
+          out += span("s", esc(text.slice(i, sk1)));
+          i = sk1;
+          continue;
+        }
+        if (rest.indexOf('"""') === 0) {
+          var sk3 = i + 3, sclosed3 = false;
+          while (sk3 < n) {
+            if (text[sk3] === "\\" && sk3 + 1 < n) { sk3 += 2; continue; }
+            if (text.slice(sk3, sk3 + 3) === '"""') { sk3 += 3; sclosed3 = true; break; }
+            sk3 += 1;
+          }
+          out += span("s", esc(text.slice(i, sk3)));
+          if (!sclosed3) state.raw = '"""';
+          i = sk3;
+          continue;
+        }
+        if (ch === "@") {
+          var sa = /^@[A-Za-z_][A-Za-z0-9_]*/.exec(rest);
+          if (sa) {
+            if (at[i + 1]) { out += span("pp", "@"); i += 1; continue; }
+            out += span("pp", esc(sa[0]));
+            i += sa[0].length;
+            continue;
+          }
+        }
+        if (ch === "#") {
+          var sd = /^#[A-Za-z_][A-Za-z0-9_]*/.exec(rest);
+          if (sd) {
+            out += span("pp", esc(sd[0]));
+            i += sd[0].length;
+            continue;
+          }
+        }
+        if (ch === "`") {
+          var sbt = /^`[A-Za-z_][A-Za-z0-9_]*`/.exec(rest);
+          if (sbt) {
+            var sbo = at[i] || at[i + 1];
+            out += (sbo && D.symbols[sbo[3]]) ? occLink(sbo, sbt[0]) : esc(sbt[0]);
+            i += sbt[0].length;
+            continue;
+          }
+        }
+      }
+      if (ch === '"' || (lang !== "rs" && lang !== "swift" && ch === "'") || (lang === "js" && ch === "`")) {
         var k = i + 1;
         while (k < n && text[k] !== ch) k += text[k] === "\\" ? 2 : 1;
         out += span("s", esc(text.slice(i, k + 1)));
@@ -3236,6 +3537,9 @@
   function signature(s, lines) {
     var out = "", depth = 0;
     var f = D.files[s.f], isPy = !!(f && f.lang === "python"), isRs = !!(f && (f.lang === "rust" || langOf(f.path) === "rs"));
+    var isCfg = !!(f && (f.lang === "toml" || f.lang === "json" || f.lang === "yaml"));
+    if (isCfg) return s.sig || s.q;
+    var isAtAttr = !!(f && (f.lang === "swift" || f.lang === "java" || langOf(f.path) === "swift" || langOf(f.path) === "java"));
     var start = s.l - 1;
     if (isRs) {
       var skipped = false;
@@ -3254,6 +3558,51 @@
             if (ad <= 0) break;
           }
         } else if (skipped && (!tr || tr.indexOf("//") === 0)) {
+          start++;
+        } else {
+          break;
+        }
+      }
+      if (start >= lines.length) start = s.l - 1;
+    } else if (isAtAttr) {
+      var askipped = false;
+      while (start < lines.length) {
+        var atr = lines[start].trim();
+        var attrOnly = false;
+        if (atr.charAt(0) === "@" && atr.indexOf("@interface") !== 0) {
+          attrOnly = true;
+          var aix = 0, alen = atr.length;
+          while (aix < alen) {
+            while (aix < alen && /\s/.test(atr[aix])) aix++;
+            if (aix >= alen || atr.slice(aix, aix + 2) === "//") break;
+            if (atr[aix] !== "@") { attrOnly = false; break; }
+            aix++;
+            while (aix < alen && /[A-Za-z0-9_$.]/.test(atr[aix])) aix++;
+            while (aix < alen && /\s/.test(atr[aix])) aix++;
+            if (aix < alen && atr[aix] === "(") {
+              var apd0 = 0;
+              while (aix < alen) {
+                if (atr[aix] === "(") apd0++;
+                else if (atr[aix] === ")") { apd0--; if (apd0 === 0) { aix++; break; } }
+                aix++;
+              }
+              if (apd0 > 0) break;
+            }
+          }
+        }
+        if (attrOnly) {
+          askipped = true;
+          var apd = 0;
+          while (start < lines.length) {
+            var aal = lines[start];
+            for (var aai = 0; aai < aal.length; aai++) {
+              if (aal[aai] === "(") apd++;
+              else if (aal[aai] === ")") apd--;
+            }
+            start++;
+            if (apd <= 0) break;
+          }
+        } else if (askipped && (!atr || atr.indexOf("//") === 0)) {
           start++;
         } else {
           break;

@@ -158,14 +158,24 @@ line = ["//"]
 block = [["/*", "*/"]]
 directives = ["go:", "line ", "Code generated", "+build", "nolint"]
 
-[types.nesting-c-like]  # Rust, Kotlin, Scala, Swift
-extensions = ["rs", "kt", "kts", "scala", "sc", "swift"]
+[types.nesting-c-like]  # Rust, Kotlin, Scala
+extensions = ["rs", "kt", "kts", "scala", "sc"]
 languages = ["rust"]
 line = ["//"]
 block = [["/*", "*/"]]
 nest = true
 doc_line = ["///", "//!"]
 doc_block = [["/**", "*/"], ["/*!", "*/"]]
+
+[types.swift]
+extensions = ["swift"]
+languages = ["swift"]
+line = ["//"]
+block = [["/*", "*/"]]
+nest = true
+doc_line = ["///"]
+doc_block = [["/**", "*/"]]
+directives = ["swiftlint:", "MARK:"]
 
 [types.d]
 extensions = ["d", "di"]
@@ -477,14 +487,17 @@ block = [["<%#", "%>"]]
 
 [types.hash-config]  # YAML, TOML
 extensions = ["yaml", "yml", "toml"]
+languages = ["toml", "yaml"]
 line = ["#"]
 
 [types.json]  # no comments
 extensions = ["json"]
+languages = ["json"]
 
 [types.jsonc]
 extensions = ["jsonc", "json5"]
 names = ["tsconfig.json", "jsconfig.json"]
+languages = ["json"]
 line = ["//"]
 block = [["/*", "*/"]]
 

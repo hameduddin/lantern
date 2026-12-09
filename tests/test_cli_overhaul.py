@@ -123,6 +123,9 @@ class TestLLMConfig(unittest.TestCase):
                 return
 
             def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()

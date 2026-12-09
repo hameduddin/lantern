@@ -8,6 +8,7 @@ Command-line options (--compdb) override the file. See README.md for the format.
 import json
 import os
 import tomllib
+from collections import deque
 from dataclasses import dataclass, field
 
 from lantern.globs import match_any
@@ -21,14 +22,30 @@ LANGUAGE_EXTENSIONS = {
     "rust": [".rs"],
     "go": [".go"],
     "java": [".java"],
+    "swift": [".swift"],
+    "toml": [".toml"],
+    "json": [".json", ".jsonc"],
+    "yaml": [".yaml", ".yml"],
 }
 CXX = ("cpp", "c")
 TS_JS = ("typescript", "javascript")
+DATA_LANGUAGES = frozenset(("toml", "json", "yaml"))
+CODE_LANGUAGES_ORDER = ("go", "rust", "java", "swift", "python", "typescript", "javascript")
 
 DEFAULT_EXCLUDE = [
-    "third_party/**", "thirdparty/**", "external/**", "extern/**", "vendor/**",
-    "node_modules/**", "dist/**", ".next/**", "target/**", ".venv/**", "venv/**",
-    "build/**", "build-*/**", "build_*/**", "cmake-build-*/**", ".git/**",
+    "third_party/**", "**/third_party/**", "thirdparty/**", "**/thirdparty/**",
+    "external/**", "**/external/**", "extern/**", "**/extern/**",
+    "vendor/**", "**/vendor/**",
+    "node_modules/**", "**/node_modules/**", "dist/**", "**/dist/**",
+    ".next/**", "**/.next/**", "target/**", "**/target/**",
+    ".venv/**", "**/.venv/**", "venv/**", "**/venv/**",
+    "build/**", "**/build/**", "build-*/**", "build_*/**", "cmake-build-*/**",
+    ".build/**", "**/.build/**", "Pods/**", "**/Pods/**",
+    "DerivedData/**", "**/DerivedData/**", ".swiftpm/**", "**/.swiftpm/**",
+    "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock",
+    "**/Cargo.lock", "**/Package.resolved",
+    "docs/lantern/**",
+    ".git/**",
     ".lantern/**", ".lantern-work/**", ".lantern-cache/**",
 ]
 _ALWAYS_EXCLUDE = (".lantern/**", ".lantern-work/**", ".lantern-cache/**")
@@ -103,6 +120,8 @@ class Config:
             "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
         ):
             return True
+        if "swift" in self.languages and (rel == "Package.swift" or rel.endswith("/Package.swift")):
+            return True
         if os.path.splitext(rel)[1].lower() in self.extensions():
             limit = self.language_paths.get(self.language_of(rel))
             if limit is None or match_any(rel, limit):
@@ -138,11 +157,11 @@ def detect_repo_languages(repo, compdb=None):
     """Auto-detect indexable languages in repo when no lantern.toml specifies [index] languages.
 
     Includes C/C++ only when a compile_commands.json exists (or --compdb was given) or when
-    C/C++ is the sole language found, avoiding indexer crashes on mixed repos without a compdb.
+    no other code language is found, avoiding indexer crashes on mixed repos without a compdb.
     Returns (languages_list, detected_compdb).
     """
     if not repo or not os.path.isdir(repo):
-        return ["cpp"], ""
+        return ["cpp", "c"], ""
     found_compdb = compdb or _find_compdb(repo)
     ext_to_lang = {}
     for lang, exts in LANGUAGE_EXTENSIONS.items():
@@ -152,34 +171,64 @@ def detect_repo_languages(repo, compdb=None):
     skip_dirs = {
         ".git", ".hg", ".svn", ".lantern", ".lantern-work", ".lantern-cache",
         ".venv", "venv", "node_modules", "target", "build", "dist", ".next",
-        "third_party", "thirdparty", "vendor", "__pycache__",
+        "third_party", "thirdparty", "external", "extern", "vendor", "__pycache__",
+        ".build", "Pods", "DerivedData", ".swiftpm",
     }
+    ignore_data_files = {
+        "lantern.toml", "compile_commands.json",
+        "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+        "Cargo.lock", "Package.resolved",
+    }
+    queue = deque([repo])
     scanned = 0
-    for cur, dirs, files in os.walk(repo):
+    max_files = 12000
+    max_per_dir = 200
+    while queue and scanned < max_files:
+        cur = queue.popleft()
         if os.path.isfile(os.path.join(cur, "CACHEDIR.TAG")):
-            dirs[:] = []
             continue
-        dirs[:] = sorted(
-            d for d in dirs
-            if d not in skip_dirs and not d.startswith(".") and not os.path.islink(os.path.join(cur, d))
-        )
-        for fn in files:
-            ext = os.path.splitext(fn)[1].lower()
-            lang = ext_to_lang.get(ext)
-            if lang:
-                counts[lang] = counts.get(lang, 0) + 1
-            scanned += 1
-            if scanned >= 4000:
-                break
-        if scanned >= 4000:
-            break
-    if not counts:
-        return ["cpp"], found_compdb
-    non_cxx = [l for l in ("go", "rust", "java", "python", "typescript", "javascript") if counts.get(l)]
-    cxx = [l for l in ("cpp", "c") if counts.get(l)]
-    if non_cxx and not found_compdb:
-        return non_cxx, ""
-    return cxx + non_cxx, found_compdb
+        try:
+            entries = sorted(os.scandir(cur), key=lambda e: e.name)
+        except OSError:
+            continue
+        dir_files = 0
+        for entry in entries:
+            name = entry.name
+            try:
+                if entry.is_symlink():
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if name in skip_dirs or name.startswith("."):
+                    continue
+                rel = os.path.relpath(entry.path, repo).replace(os.sep, "/")
+                if rel == "docs/lantern":
+                    continue
+                queue.append(entry.path)
+            else:
+                if dir_files >= max_per_dir:
+                    continue
+                dir_files += 1
+                scanned += 1
+                ext = os.path.splitext(name)[1].lower()
+                lang = ext_to_lang.get(ext)
+                if lang and not (lang in DATA_LANGUAGES and name in ignore_data_files):
+                    counts[lang] = counts.get(lang, 0) + 1
+                if scanned >= max_files:
+                    break
+    code_non_cxx = [l for l in CODE_LANGUAGES_ORDER if counts.get(l)]
+    data_langs = [l for l in ("toml", "json", "yaml") if counts.get(l)]
+    if code_non_cxx and not found_compdb:
+        return code_non_cxx + data_langs, ""
+    if found_compdb:
+        return ["cpp", "c"] + code_non_cxx + data_langs, found_compdb
+    if counts.get("cpp") or counts.get("c"):
+        return ["cpp", "c"] + data_langs, ""
+    if data_langs:
+        return data_langs, ""
+    return ["cpp", "c"], ""
 
 
 def config_near(path):

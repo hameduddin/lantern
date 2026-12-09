@@ -1,6 +1,6 @@
 # Lantern
 
-Lantern indexes a codebase (Python, Go, Rust, Java, TypeScript/JavaScript, C/C++) into SQLite and builds
+Lantern indexes a codebase (Python, Go, Rust, Java, Swift, TypeScript/JavaScript, C/C++, and structured TOML/JSON/YAML configs, including multi-language repos) into SQLite and builds
 an offline interactive HTML viewer (chunked `.lantern/site/` or single-file `.lantern/lantern.html`,
 zero network, zero CDN) that goes from the big picture down to every line:
 
@@ -41,7 +41,7 @@ lantern mcp .                               # start read-only local MCP stdio se
 
 Requirements: Python 3.11 or newer (**stdlib only** for runtime), `git`, and optional tools:
 
-* **Python, Go, Rust, Java, TypeScript/JavaScript:** built-in pure-stdlib indexers (no external tools required).
+* **Python, Go, Rust, Java, Swift, TypeScript/JavaScript, TOML/JSON/YAML:** built-in pure-stdlib indexers (no external tools required, with automatic multi-language repo detection).
 * **C and C++:** libclang via Homebrew LLVM (`brew install llvm`, change with `index.llvm_prefix`) or **scip-clang** when `indexer = "auto"` finds it on `PATH`, plus a `compile_commands.json`.
 * **Graphviz** (`brew install graphviz`): lays out interactive vector diagrams; without it, Lantern falls back cleanly to lists.
 * **TeX** (`latex` and `dvisvgm`, e.g. MacTeX): renders LaTeX equations to inline SVG; without it, equations show their LaTeX source.
@@ -944,6 +944,16 @@ All produce the same records (`lantern/model.py`) and share the loader (`lantern
 * `lantern/backends/rust/` (languages = ["rust"]): stdlib-only deterministic Rust and Cargo
   workspace indexer. Resolves Cargo targets, module trees, `pub use` re-exports, traits, impls,
   method and macro calls, test scopes, external crate dependencies, and structured `statements`.
+* `lantern/backends/go_backend.py` (languages = ["go"]): stdlib-only Go and `go.mod` indexer.
+* `lantern/backends/java_backend.py` (languages = ["java"]): stdlib-only Java indexer supporting
+  classes, interfaces, records, enums, annotations, generics, cross-file calls, and `statements`.
+* `lantern/backends/swift_backend.py` (languages = ["swift"]): stdlib-only Swift and `Package.swift`
+  indexer supporting classes, structs, enums, actors, protocols, extensions, generics, `@main`/`main.swift`
+  entry points, `XCTest`/`@Test` test cases, cross-module imports/calls, and CFG `statements`.
+* `lantern/backends/config_backend.py` (languages = ["toml", "json", "yaml"]): stdlib-only structured
+  config indexer for `.toml`, `.json`, `.jsonc`, `.yaml`, and `.yml` with table/section/key symbols,
+  YAML anchor/alias links, secret redaction, external dependency facts, and cross-file references into
+  code files.
 
 ## Roadmap
 

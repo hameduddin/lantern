@@ -116,15 +116,29 @@ def entry_points(ix, g, s):
                         "name": sym["qualified_name"], "path": ix.sym_path(sid), "line": sym["start_line"],
                         "test": g.cls[sym["file_id"]] == "test"})
     fact_eps = []
+    seen_file_eps = set()
     for ft in ix.facts("entry_point"):
         sid = ft["symbol_id"]
-        if sid is None or sid not in ix.symbols or sid in test_scope_sids or sid in seen_sids:
-            continue
-        sym = ix.symbols[sid]
         try:
             payload = json.loads(ft["value"]) if ft["value"] else {}
         except ValueError:
             payload = {}
+        if sid is None:
+            fid = ft["file_id"]
+            if fid is None or fid not in ix.files or g.cls[fid] == "test" or fid in seen_file_eps:
+                continue
+            seen_file_eps.add(fid)
+            f = ix.files[fid]
+            row = {"kind": payload.get("kind") or "entry_point", "symbol": None,
+                   "name": f["path"], "path": f["path"],
+                   "line": ft["line"] or 1, "test": False}
+            if payload.get("reason"):
+                row["reason"] = payload["reason"]
+            fact_eps.append(row)
+            continue
+        if sid not in ix.symbols or sid in test_scope_sids or sid in seen_sids:
+            continue
+        sym = ix.symbols[sid]
         seen_sids.add(sid)
         row = {"kind": payload.get("kind") or "entry_point", "symbol": sid,
                "name": sym["qualified_name"], "path": ix.sym_path(sid),
@@ -152,7 +166,8 @@ def python_block_calls(ix, f, line):
         if sym["file_id"] == f["id"] and is_function(sym) and "." not in sym["qualified_name"].split(".", 1)[-1]:
             names.setdefault(sym["name"], sid)
     out, seen = [], set()
-    for no, ln in enumerate(f["text"].split("\n")[line:], line + 1):
+    start_idx = line if (f.get("language") == "python" and line > 0) else max(0, (line or 1) - 1)
+    for no, ln in enumerate(f["text"].split("\n")[start_idx:], start_idx + 1):
         for m in re.finditer(r"\b([A-Za-z_]\w*)\s*\(", ln):
             sid = names.get(m.group(1))
             if sid and sid not in seen:
@@ -199,7 +214,8 @@ def run_path(ix, g, ep, s):
         walk(ep["symbol"], 0, None)
     else:
         f = ix.file_by_path[ep["path"]]
-        lines.append(f"{ep['path']}:{ep['line']} (python main block)")
+        ep_label = ep.get("reason") or ep.get("kind") or "entry point"
+        lines.append(f"{ep['path']}:{ep['line']} ({ep_label})")
         for line, c in python_block_calls(ix, f, ep["line"]):
             walk(c, 1, line)
     if len(lines) >= cap:
@@ -324,11 +340,19 @@ def build(out_dir, ix, g, s, build_info, log):
                                                                              "runpath_lines": len(lines)})
     write_json(os.path.join(d, "entry_points.json"), ep_rows)
 
-    # types in the signatures of calls crossing modules
+    # types in the signatures of calls crossing modules (scoped by language family)
+    def _lang_family(lang):
+        if lang in ("c", "cpp"):
+            return "cpp"
+        if lang in ("typescript", "javascript"):
+            return "ts"
+        return lang
+
     type_names = {}
     for sym in ix.symbols.values():
         if sym["kind"] in TYPE_KINDS:
-            type_names.setdefault(sym["name"], sym["qualified_name"])
+            flang = _lang_family(ix.files[sym["file_id"]]["language"])
+            type_names.setdefault((flang, sym["name"]), sym["qualified_name"])
     crossing = {}
     for r in ix.rels:
         if r["kind"] != "calls":
@@ -337,9 +361,12 @@ def build(out_dir, ix, g, s, build_info, log):
         if ma == mb:
             continue
         callee = ix.symbols[r["dst"]]
-        for t in sorted(set(re.findall(r"[A-Za-z_]\w*", callee["signature"] or "")) & set(type_names)):
-            e = crossing.setdefault((ma, mb, type_names[t]), {"from": ma, "to": mb, "type": type_names[t], "calls": 0,
-                                                             "callees": set()})
+        clang = _lang_family(ix.files[callee["file_id"]]["language"])
+        sig_words = set(re.findall(r"[A-Za-z_]\w*", callee["signature"] or ""))
+        for t in sorted(w for w in sig_words if (clang, w) in type_names):
+            tname = type_names[(clang, t)]
+            e = crossing.setdefault((ma, mb, tname), {"from": ma, "to": mb, "type": tname, "calls": 0,
+                                                      "callees": set()})
             e["calls"] += 1
             e["callees"].add(callee["qualified_name"])
     write_json(os.path.join(d, "types_crossing.json"), sorted(

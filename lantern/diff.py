@@ -23,7 +23,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from lantern.config import CXX, load_config
+from lantern.config import CXX, DATA_LANGUAGES, load_config
 
 LINK_KINDS = ("calls", "uses", "inherits", "overrides")
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -286,7 +286,7 @@ def index_git_revision_cached(
         except Exception as exc:
             # If C/C++ indexing fails on an older revision due to changed build/header layout,
             # degrade gracefully to non-CXX languages if available, else raise DiffError.
-            non_cxx = [lang for lang in cfg.languages if lang not in CXX]
+            non_cxx = [lang for lang in cfg.languages if lang not in CXX and lang not in DATA_LANGUAGES]
             if any(lang in CXX for lang in cfg.languages) and non_cxx:
                 log(f"warning: C/C++ indexing failed on {sha[:12]} ({exc}); indexing {', '.join(non_cxx)} only")
                 if os.path.exists(tmp_db):

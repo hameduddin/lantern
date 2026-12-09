@@ -103,7 +103,8 @@ _CODE_PUNCT_RE = re.compile(r"(?:;\s*$|[{}]|==|!=|<=|>=|->|::|\+=|-=|\w+\s*=\s*[
 _CODE_START_RE = re.compile(
     r"^\s*(?:#\s*(?:include|define|ifdef|ifndef|endif|pragma)\b|"
     r"(?:if|for|while|switch|return|def|class|import|from|using|typedef|namespace|struct|template|"
-    r"fn|pub|let|match|impl|enum|trait|mod|use|loop|unsafe|async)\b)"
+    r"fn|pub|let|match|impl|enum|trait|mod|use|loop|unsafe|async|"
+    r"func|var|package|interface|protocol|extension|guard|defer|actor|typealias|export|const|function|public|private|protected)\b)"
 )
 _DOXY_ARG_TAG_RE = re.compile(r"[@\\](?:param(?:\[(?:in|out|in,out)\])?|tparam|file|retval|throw|throws|exception|see|sa|ref|ingroup|defgroup|addtogroup|relates|fn|var|class|struct)\s+\S+", re.I)
 _DOXY_BARE_TAG_RE = re.compile(r"[@\\](?:brief|details|return|returns|note|warning|deprecated|since|author|date|copyright|pre|post|invariant|par|code|endcode|p|c|a|b|e)\b", re.I)
@@ -675,7 +676,7 @@ def concept_dossier(pkg_dir, max_symbols_per_cluster=8, max_docs=25):
 
     rem_other = sorted(f for f in inv if f not in assigned)
     if rem_other:
-        code_langs = {"cpp", "c", "python", "typescript", "javascript", "rust", "go", "java"}
+        code_langs = {"cpp", "c", "python", "typescript", "javascript", "rust", "go", "java", "swift"}
         cluster_gids = [gid for gid, g in groups.items() if g["kind"] == "cluster"]
         folder_clusters = {}
         for gid in cluster_gids:

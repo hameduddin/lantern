@@ -694,7 +694,7 @@ def run_doctor(repo: str = ".", *, check_network: bool = True, as_json: bool = F
     print(f"  LaTeX        : {latex or 'not found (optional, for [IM] math equations)'}")
     print(f"  dvisvgm      : {dvisvgm or 'not found (optional, for [IM] math equations)'}")
     print(f"  scip-clang   : {scip_clang or 'not found (C/C++ uses libclang + compile_commands.json)'}")
-    print("  Built-in     : Python, Rust, TypeScript/JavaScript (zero external deps)")
+    print("  Built-in     : Python, Rust, TypeScript/JavaScript, Go, Java, Swift, TOML/JSON/YAML (zero external deps)")
 
     print("\nConfiguration:")
     print(f"  Global config: {u_path} ({'found' if os.path.isfile(u_path) else 'not created yet'})")
