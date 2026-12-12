@@ -236,7 +236,7 @@ def _valid_label(lab):
 
 SAFE_MATH_PACKAGES = (
     "mathtools", "mathrsfs", "stmaryrd", "braket", "esint",
-    "upgreek", "dsfont", "nicefrac", "cancel", "siunitx",
+    "upgreek", "dsfont", "nicefrac", "cancel", "siunitx", "isomath",
 )
 _BUILTIN_MATH_PACKAGES = {"amsmath", "amssymb", "bm", "booktabs", "array", "geometry", "fontenc", "preview"}
 _UNSAFE_MACRO_CS = re.compile(
@@ -244,8 +244,16 @@ _UNSAFE_MACRO_CS = re.compile(
     r"hyperref|href|url|nolinkurl|cite|citep|citet|color|textcolor|definecolor|colorbox|"
     r"includegraphics|tikz|usetikzlibrary|pgfplotsset|sisetup)\b(?![A-Za-z@])"
 )
+# Body of the fallback for [math] code_macro: code names are printed as they are written, so that raw
+# "_", "&" and "^" (errors in LaTeX text) and their escaped forms ("\\_", "\\&") both work.
+_CODE_MACRO_BODY = (
+    r"\text{\ttfamily\let\allowbreak\@empty\let\-\@empty"
+    r"\def\_{\string_}\def\&{\string&}\def\#{\string####}\def\${\string$}\let\%\@percentchar"
+    r"\let\{\@charlb\let\}\@charrb\let\textunderscore\_\let\textbackslash\@backslashchar"
+    r"\protected@edef\@tempa{#1}\expandafter\detokenize\expandafter{\@tempa}}"
+)
 _MACRO_HEAD_RE = re.compile(
-    r"\\(?P<cmd>(?:provide)?newcommand\*?|DeclareMathOperator\*?|DeclarePairedDelimiterX?|NewDocumentCommand)\s*"
+    r"\\(?P<cmd>(?:new|provide)command\*?|DeclareMathOperator\*?|DeclarePairedDelimiterX?|NewDocumentCommand)\s*"
 )
 
 
@@ -415,7 +423,7 @@ def read_tex_macros(math_dir, macros_file="macros.tex", texbin="/Library/TeX/tex
     if found_macros_path:
         with open(found_macros_path, encoding="utf-8", errors="replace") as f:
             macros_body = f.read()
-        for m in re.finditer(r"\\(?:(?:re|provide)?newcommand\*?|DeclareMathOperator\*?|DeclarePairedDelimiterX?|NewDocumentCommand)\s*\{?(\\[A-Za-z@]+)\}?", macros_body):
+        for m in re.finditer(r"\\(?:(?:new|renew|provide)command\*?|DeclareMathOperator\*?|DeclarePairedDelimiterX?|NewDocumentCommand)\s*\{?(\\[A-Za-z@]+)\}?", macros_body):
             seen_names.add(m.group(1))
     else:
         extracted = []
@@ -429,7 +437,7 @@ def read_tex_macros(math_dir, macros_file="macros.tex", texbin="/Library/TeX/tex
     if cm and re.match(r"^[A-Za-z]+$", cm) and f"\\{cm}" not in seen_names:
         if macros_body and not macros_body.endswith("\n"):
             macros_body += "\n"
-        macros_body += f"\\providecommand{{\\{cm}}}[1]{{\\text{{\\ttfamily #1}}}}\n"
+        macros_body += f"\\providecommand{{\\{cm}}}[1]{{{_CODE_MACRO_BODY}}}\n"
 
     return pkg_header + macros_body
 

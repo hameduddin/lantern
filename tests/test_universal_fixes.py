@@ -7,6 +7,7 @@
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -20,6 +21,12 @@ from lantern.generate.precompute import extract_runpath_stages, scc_layers
 from lantern.index import run_index
 from lantern.prepare.run import prepare
 from tests.test_generate import MockGenerateBackend
+
+TEXBIN = "/Library/TeX/texbin"
+
+
+def _has_tex():
+    return all(shutil.which(t, path=TEXBIN) or shutil.which(t) for t in ("latex", "dvisvgm"))
 
 
 class TestUniversalFixes(unittest.TestCase):
@@ -339,6 +346,7 @@ class TestUniversalFixes(unittest.TestCase):
                 "}\n"
                 "\\DeclarePairedDelimiter{\\norm}{\\lVert}{\\rVert}\n"
                 "\\newcommand{\\SIGMA}{\\Sigma}\n"
+                "\\providecommand{\\diag}{\\operatorname{diag}}\n"
                 "\\newcommand{\\badref}[1]{\\ref{#1}}\n"
                 "\\begin{document}\n"
                 "\\begin{equation}\\label{e:1}\\tensorsym{A} = \\norm{x}\\end{equation}\n"
@@ -349,7 +357,30 @@ class TestUniversalFixes(unittest.TestCase):
         self.assertIn("\\DeclarePairedDelimiter{\\norm}{\\lVert}{\\rVert}", macros)
         self.assertIn("\\SIGMA", macros)
         self.assertNotIn("\\badref", macros)
-        self.assertIn("\\providecommand{\\code}[1]{\\text{\\ttfamily #1}}", macros)
+        self.assertIn("\\providecommand{\\diag}{\\operatorname{diag}}", macros)
+        self.assertIn("\\providecommand{\\code}[1]{\\text{\\ttfamily", macros)
+
+        # Every equation renders: \providecommand macros, packages and code names with raw or escaped specials
+        if B._kpse_has("isomath") and _has_tex():
+            iso_dir = os.path.join(self.tmp, "iso_math")
+            os.makedirs(iso_dir)
+            with open(os.path.join(iso_dir, "main.tex"), "w", encoding="utf-8") as f:
+                f.write("\\documentclass{article}\n\\usepackage{amsmath}\n\\usepackage{isomath}\n"
+                        "\\newcommand{\\tsr}[1]{\\tensorsym{#1}}\n\\providecommand{\\diag}{\\operatorname{diag}}\n"
+                        "\\begin{document}\n\\end{document}\n")
+            eqs = {
+                "package": ("equation", r"\tsr{A} = \diag(a)"),
+                "raw": ("align", r"a &= \code{wall_rate} + \code{f<T&>} + \code{x^2}"),
+                "escaped": ("equation", r"\code{wall\_rate} + \code{f<T\&>} + \code{a\{i\}\%\#\$}"),
+                "inline": ("$", r"\code{wall_rate}"),
+            }
+            rendered = B.MathRenderer(B.read_tex_macros(iso_dir), None, TEXBIN, lambda _: None).render(eqs)
+            self.assertEqual([k for k, v in rendered.items() if not v], [])
+            # the raw and the escaped form print the same glyphs
+            same = B.MathRenderer(B.read_tex_macros(iso_dir), None, TEXBIN, lambda _: None).render(
+                {"a": ("equation", r"\code{a_b\&}"), "b": ("equation", r"\code{a\_b&}")})
+            a, b = (re.sub(r"<!--.*?-->|'page\d+'", "", same[k]) for k in "ab")
+            self.assertEqual(a, b)
 
         # Comment stripping must preserve \% and strip \\%
         self.assertEqual(B._strip_comments(r"50\% ok \\% trailing comment"), r"50\% ok \\")
