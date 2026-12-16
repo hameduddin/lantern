@@ -11,50 +11,74 @@ It requires **Python 3.11+ with zero third-party Python dependencies** (pure sta
 
 ---
 
-## Quick Start
-
-```bash
-# Install in editable mode from a local clone
-pip install -e .
-
-# Check detected tools, languages, and LLM backends
-lantern doctor
-
-# Build an offline Lantern site (default: .lantern/site/index.html)
-lantern build .
-
-# Open the built viewer in your browser
-lantern open .
-
-# Open with the live local AI assistant bridge enabled
-lantern open . --assist
-
-# Incrementally refresh after code changes
-lantern update .
-```
-
-Prefer not to install into a Python environment? Run `./bin/lantern <command>` or `python3 -m lantern <command>` directly from the repository root.
-
-To preview scope and estimated LLM token usage without making any model calls:
-
-```bash
-lantern build . --estimate
-lantern build . --estimate --json
-```
-
-To build completely offline with zero LLM calls (deterministic baseline from index, doc comments, Louvain clustering, and SCC layering):
-
-```bash
-lantern build . --level 0
-```
-
----
-
-## Requirements & Installation
+## Installation
 
 ### Core Runtime
 
-- **Python 3.11+** (no `pip` dependencies required).
+- **Python 3.11+** (zero runtime third-party Python dependencies).
+
+Choose whichever installation method fits your workflow:
+
+#### 1. `uv` (recommended for global CLI install or one-shot runs)
+
+```bash
+# Install globally directly from GitHub
+uv tool install git+https://github.com/hameduddin/lantern.git
+
+# Or install globally in editable mode from a local clone (stays in sync with git pulls/edits)
+git clone https://github.com/hameduddin/lantern.git
+uv tool install --editable ./lantern
+
+# Or run one-shot without installing permanently via uvx
+uvx --from git+https://github.com/hameduddin/lantern.git lantern doctor
+```
+
+#### 2. `pipx` (isolated global CLI install)
+
+```bash
+# Install directly from GitHub
+pipx install git+https://github.com/hameduddin/lantern.git
+
+# Or install in editable mode from a local clone
+git clone https://github.com/hameduddin/lantern.git
+pipx install -e ./lantern
+```
+
+#### 3. `pip` inside a virtual environment
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+
+# From GitHub
+pip install git+https://github.com/hameduddin/lantern.git
+
+# Or editable from a local clone
+git clone https://github.com/hameduddin/lantern.git
+pip install -e ./lantern
+```
+
+*(On systems using Homebrew or distro-managed Python that enforce PEP 668, prefer `uv`, `pipx`, or a virtual environment over global `pip install`.)*
+
+#### 4. Zero-install (run directly from a clone)
+
+Because Lantern uses only the Python standard library, you can run it without installing anything:
+
+```bash
+git clone https://github.com/hameduddin/lantern.git
+./lantern/bin/lantern --version
+# Or via Python module invocation from inside the clone:
+python3 -m lantern --version
+```
+
+You can also symlink `bin/lantern` onto your `PATH` (for example `ln -s /path/to/lantern/bin/lantern ~/.local/bin/lantern`).
+
+Verify any installation with:
+
+```bash
+lantern --version
+lantern doctor
+```
 
 ### Optional External Tools
 
@@ -70,14 +94,84 @@ Lantern runs without these tools and degrades gracefully when they are absent:
 
 On Linux where `libclang` is installed outside `/opt/homebrew/opt/llvm`, set `[index] llvm_prefix` in `lantern.toml` (for example `/usr/lib/llvm-18`). On Windows, pure-stdlib backends (Python, TypeScript, JavaScript, Rust, Go, Java, Swift, TOML, JSON, YAML) work with Python 3.11+ directly, and Graphviz/TeX binaries can be passed via `--dot` / `--texbin` or added to `PATH`.
 
-### Install
+---
+
+## Quick Start
+
+### Interactive Build (Recommended First Run)
+
+Change into any repository and run `lantern build .` without a `--level` flag:
 
 ```bash
-git clone https://github.com/hameduddin/lantern.git
-cd lantern
-pip install -e .
-lantern --version
+cd /path/to/your-repo
+lantern build .
 ```
+
+In an interactive terminal, Lantern runs indexing and structural preparation first (local and free), then displays a table comparing **Levels 0 through 4** with exact query counts and estimated input tokens for your detected LLM backend. You pick a level (or cancel) before any LLM call is made.
+
+Useful companion commands:
+
+```bash
+# Inspect detected tools, languages, and LLM backends
+lantern doctor .
+
+# Preview the level table and token estimate without prompting or calling an LLM
+lantern build . --estimate
+lantern build . --estimate --json
+
+# Skip the interactive prompt and use the default level (Level 2 when an LLM is configured, else Level 0)
+lantern build . --yes
+
+# Build completely offline with zero LLM calls (deterministic baseline only)
+lantern build . --level 0
+
+# Open the compiled viewer (.lantern/site/index.html)
+lantern open .
+
+# Incrementally refresh after making code changes
+lantern update .
+```
+
+### Full Non-Interactive Build and Open (All-in-One Command)
+
+Once you know the depth and models you want, you can run a full Level 4 build and launch the viewer with the live local AI assistant in one non-interactive command:
+
+```bash
+lantern build . --level 4 --workers 4 \
+  --llm <provider>:<high-model> \
+  --llm-fast <provider>:<fast-model> \
+  && lantern open . --assist
+```
+
+What each part does:
+
+- **`lantern build .`**: Runs all 6 pipeline stages on the repository at `.` (index, prepare, generate, fill-regions, build-db, and compile `.lantern/site/index.html`).
+- **`--level 4`**: Selects the deepest knowledge level (architecture map, file notes, public symbol docs, and fine-grained function walkthrough regions). Use `0` for zero-LLM builds, `1` for architecture only, `2` for file summaries, or `3` for file and public symbol docs. Passing `--level` explicitly also skips the interactive level prompt.
+- **`--workers 4`**: Runs up to 4 LLM requests in parallel during batched generation stages. Lower this (for example `--workers 2`) if your provider enforces strict concurrency or rate limits.
+- **`--llm <provider>:<high-model>`**: Sets the primary (high-tier) provider and model used for architectural synthesis (`concept_tree`, `project_goals`, `layers`, `glossary`).
+- **`--llm-fast <provider>:<fast-model>`**: Sets a faster or lower-cost provider/model for high-volume descriptor, file, symbol, and walkthrough batches. Optional: omit it to use the primary provider's built-in fast model.
+- **`&& lantern open . --assist`**: Once the build succeeds, starts the loopback assistant bridge (`127.0.0.1:8766`) and opens the viewer in your browser with the live AI assistant and SQLite review sync connected. Omit `--assist` to open the pure offline static viewer directly.
+
+Generic provider examples:
+
+```bash
+# OpenCode with separate high-tier and fast-tier models
+lantern build . --level 4 --workers 4 \
+  --llm opencode:<provider>/<high-model> \
+  --llm-fast opencode:<provider>/<fast-model> \
+  && lantern open . --assist
+
+# Claude Code CLI (uses built-in sonnet / haiku tiers automatically)
+lantern build . --level 4 --workers 4 --llm claude && lantern open . --assist
+
+# Local Ollama server (zero cloud calls)
+lantern build . --level 3 --workers 2 \
+  --llm ollama:qwen2.5-coder:32b \
+  --llm-fast ollama:qwen2.5-coder:14b \
+  && lantern open .
+```
+
+To avoid repeating `--llm` flags across repositories, save global defaults once in `~/.config/lantern/config.toml` with `lantern config --init-global`.
 
 ---
 
