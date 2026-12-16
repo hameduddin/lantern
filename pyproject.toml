@@ -1,10 +1,43 @@
 [project]
 name = "lantern"
 version = "0.2.0"
-description = "Index a code base into SQLite and explore and audit it in an offline HTML viewer"
+description = "Index a codebase into SQLite and explore, document, and audit it in an offline interactive viewer and MCP server"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
+authors = [
+    { name = "Ismail Hameduddin", email = "ismail@benchmark.ca" },
+]
+keywords = [
+    "code-exploration",
+    "code-intelligence",
+    "documentation",
+    "static-analysis",
+    "sqlite",
+    "mcp",
+    "architecture",
+    "code-audit",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Documentation",
+    "Topic :: Software Development :: Quality Assurance",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/hameduddin/lantern"
+Repository = "https://github.com/hameduddin/lantern"
+Issues = "https://github.com/hameduddin/lantern/issues"
+Changelog = "https://github.com/hameduddin/lantern/blob/main/CHANGELOG.md"
 
 [project.scripts]
 lantern = "lantern.cli:main"
@@ -17,4 +50,14 @@ build-backend = "setuptools.build_meta"
 include = ["lantern*"]
 
 [tool.setuptools.package-data]
-lantern = ["schema.sql", "knowledge_schema.sql", "static/*", "viewer/*", "data/*"]
+lantern = [
+    "schema.sql",
+    "knowledge_schema.sql",
+    "static/*.html",
+    "static/*.js",
+    "static/*.css",
+    "viewer/*.html",
+    "viewer/*.js",
+    "viewer/*.css",
+    "data/*.toml",
+]

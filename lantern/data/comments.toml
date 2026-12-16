@@ -1,6 +1,5 @@
 # Comment types of lantern/comments.py: one entry per file type, keyed by extension and exact file name.
-# Built from the reference /Users/ismail/Developer/comment_tags_reference.md (comment delimiters, documentation
-# forms, directives and the label vocabulary by extension and file name).
+# Covers comment delimiters, documentation forms, directives, and label vocabularies by extension and file name.
 #
 # Fields of a type (all optional):
 #   extensions      file extensions without the dot; matched exactly first, then in lower case; a compound

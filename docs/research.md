@@ -1,9 +1,9 @@
-# Related research and tools (survey of 2026-12-03)
+# Related research and tools
 
-Collected by four small-model agents with web search on 2026-12-03, then skimmed paper by paper by three more
-(full text where arXiv has HTML, else abstract and PDF), which confirmed titles, authors and venues and checked
-the first survey's claims. Every number is the authors' own claim; several papers have internal inconsistencies
-(noted below).
+Literature and prior-art survey compiled while designing Lantern's concept assignment,
+reflexion-model architecture recovery, citation verification, and offline exploration workflow.
+Every metric below is the authors' own reported figure; internal inconsistencies found during
+review are noted explicitly.
 
 ## What exists
 
@@ -94,9 +94,9 @@ the first survey's claims. Every number is the authors' own claim; several paper
 14. For testing on public repositories, an ablation in the SARIF style: drop one signal at a time (documents,
     folders, run order) and see how the concept scores move.
 
-## Elephant-Goldfish Model (Google, read 2026-12-03)
+## Elephant-Goldfish Model (Google)
 
-Read from the plugin's own source (github.com/google/elephant-goldfish-model, v0.1.1, Apache-2.0, installed locally);
+Read from the plugin's own source (`github.com/google/elephant-goldfish-model`, v0.1.1, Apache-2.0);
 its idea comes from Dave Rensin's article "Elephants, Goldfish, and the New Golden Age of Software Engineering"
 (cited by the plugin, not read). The Elephant holds the whole project context and drafts a document; Goldfish
 reviewers are fresh subagents with no conversation history, given only the document and an explicit reading list.
@@ -104,7 +104,7 @@ Each Goldfish has one persona (naive reader, skeptical architect, design critic,
 implementation readiness). The naive reader paraphrases first: "a wrong paraphrase is a finding", which catches
 documents whose terms are all defined but whose parts do not connect. The Elephant then classifies each finding as
 fix or contest. A drift report compares documents with the current code. Its own FAQ admits the gains are
-unmeasured. Adopted as an idea, not its tools: section 5.4 of docs/knowledge-agent-instructions.md and the goldfish
+unmeasured. Adopted as an idea, not its tools: section 6.4 of `docs/knowledge-agent-instructions.md` and the goldfish
 checks in steps 5b, 6, 12, 14 and 15.
 
 ## Pitfalls reported

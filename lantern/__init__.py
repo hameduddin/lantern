@@ -1,3 +1,3 @@
-"""Lantern: index a code base into SQLite and explore it on one web page."""
+"""Lantern: index a codebase into SQLite and explore it in an offline viewer."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

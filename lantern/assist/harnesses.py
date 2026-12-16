@@ -26,6 +26,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
+from lantern import __version__ as _LANTERN_VERSION
+
 VALID_ACTION_TYPES = ("annotate", "highlight", "tour", "replace_note", "navigate")
 
 _ACTION_FENCE_RE = re.compile(
@@ -509,7 +511,7 @@ class ACPHarness(BaseHarness):
                         "fs": {"readTextFile": False, "writeTextFile": False},
                         "terminal": False,
                     },
-                    "clientInfo": {"name": "lantern-assist", "version": "0.2.0"},
+                    "clientInfo": {"name": "lantern-assist", "version": _LANTERN_VERSION},
                 },
                 timeout=30.0,
             )

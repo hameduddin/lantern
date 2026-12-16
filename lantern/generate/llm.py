@@ -9,6 +9,7 @@ No backend grants filesystem, shell or subagent tools. Stdlib only.
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -37,13 +38,20 @@ def _extract_json(text):
             return json.loads(m.group(1).strip())
         except json.JSONDecodeError:
             pass
-    # Fallback: outermost {...}
-    a, b = s.find("{"), s.rfind("}")
-    if a != -1 and b > a:
+    # Fallback: first valid JSON object via raw_decode, then outermost {...}
+    dec = json.JSONDecoder()
+    pos = s.find("{")
+    last_err = None
+    while pos != -1:
         try:
-            return json.loads(s[a:b + 1])
+            obj, _ = dec.raw_decode(s, pos)
+            if isinstance(obj, dict):
+                return obj
         except json.JSONDecodeError as e:
-            raise LLMError(f"could not parse JSON response: {e}") from e
+            last_err = e
+        pos = s.find("{", pos + 1)
+    if last_err is not None:
+        raise LLMError(f"could not parse JSON response: {last_err}") from last_err
     raise LLMError("response did not contain valid JSON")
 
 
@@ -437,7 +445,10 @@ class CodexCLIBackend(LLMBackend):
             raise LLMError(f"codex CLI binary {self.binary!r} not found on PATH")
         m = model or self.model_for(tier)
         full_prompt = (
-            f"{system}\n\nReturn ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
+            f"{system}\n\n"
+            f"Do NOT call any tools, read files, search the filesystem, or run commands; "
+            f"answer strictly from the information provided below.\n"
+            f"Return ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
             f"{json.dumps(schema)}\n\n{prompt}"
         )
         cmd = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check"]
@@ -474,7 +485,10 @@ class GeminiCLIBackend(LLMBackend):
             raise LLMError(f"gemini CLI binary {self.binary!r} not found on PATH")
         m = model or self.model_for(tier)
         full_prompt = (
-            f"{system}\n\nReturn ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
+            f"{system}\n\n"
+            f"Do NOT call any tools, read files, search the filesystem, or run commands; "
+            f"answer strictly from the information provided below.\n"
+            f"Return ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
             f"{json.dumps(schema)}\n\n{prompt}"
         )
         cmd = [exe, "-o", "json"]
@@ -517,7 +531,10 @@ class OpenCodeCLIBackend(LLMBackend):
             raise LLMError(f"opencode CLI binary {self.binary!r} not found on PATH")
         m = model or self.model_for(tier)
         full_prompt = (
-            f"{system}\n\nReturn ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
+            f"{system}\n\n"
+            f"Do NOT call any tools, read files, search the filesystem, or run commands; "
+            f"answer strictly from the information provided below.\n"
+            f"Return ONLY a single JSON object matching this JSON Schema (no markdown prose):\n"
             f"{json.dumps(schema)}\n\n{prompt}"
         )
         cmd = [exe, "run"]

@@ -353,6 +353,18 @@ class TestWorkspaceAndCLI(unittest.TestCase):
         self.assertEqual(rc_ginit, 0)
         self.assertTrue(os.path.isfile(self.global_cfg))
 
+    def test_cli_llm_backends_missing_binary_raises_llm_error(self) -> None:
+        from lantern.generate.llm import GeminiCLIBackend, LLMError, OpenCodeCLIBackend, _extract_json
+
+        for cls in (OpenCodeCLIBackend, GeminiCLIBackend):
+            backend = cls(binary="definitely-nonexistent-lantern-binary-xyz")
+            with self.assertRaises(LLMError):
+                backend.call("sys", "prompt", {"type": "object"})
+
+        # Trailing text or duplicate JSON objects should still extract the first valid object
+        self.assertEqual(_extract_json('{"ok": true}\n{"extra": 1}'), {"ok": True})
+        self.assertEqual(_extract_json('Here is JSON: {"ok": 2} trailing {brace}'), {"ok": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

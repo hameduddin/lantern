@@ -8,7 +8,7 @@ A plugin is a Python module named in lantern.toml:
 
 It may define any of these (all optional):
 
-    NAME = "vesuvius"                     # recorded as facts.source
+    NAME = "myproject"                    # recorded as facts.source
 
     def module_of(path: str) -> str | None
         Module for a relative file path; None falls back to lantern.toml grouping.
@@ -16,7 +16,7 @@ It may define any of these (all optional):
     def facts(ctx: Context) -> Iterable[dict]
         Called after the index is loaded. Each dict has 'kind' (str) and 'value' (str, or anything
         JSON serialisable) and optionally 'symbol' (qualified name or symbol key), 'file' (relative
-        path) and 'line'. Example: {'kind': 'run_key', 'value': 'Wi.value', 'symbol': 'cs::Args::parse'}.
+        path) and 'line'. Example: {'kind': 'cli_flag', 'value': '--timeout', 'symbol': 'app::Args::parse'}.
 """
 
 import importlib

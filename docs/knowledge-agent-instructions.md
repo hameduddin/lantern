@@ -1,8 +1,9 @@
 # Building a project's knowledge database: instructions for the knowledge agent
 
-Draft 8, 2026-12-03. Generic: every fact about the project is found by the agent in the project's own
-files. Read Lantern's README.md (formats, commands, schema) with this. This draft describes the run once
-Lantern has the hard-stop items of section 1; it cannot be run with Lantern as it is today.
+Generic workflow for an autonomous coding agent that authors and verifies a repository's
+`docs/lantern/` knowledge directory by hand (outside `lantern generate`). Read
+[README.md](../README.md), [docs/architecture.md](architecture.md), and [docs/agents.md](agents.md)
+with this guide. All preconditions in Section 1 are implemented in Lantern 0.2.0.
 
 The agent works autonomously; nothing waits for a person. It cannot build the knowledge in one pass,
 and should not try: the work is a sequence of steps, each producing a written artifact that the next
@@ -19,7 +20,7 @@ checks that this Lantern provides the items below (`lantern --help`, the README)
 
 | Needed | For | Status today |
 | --- | --- | --- |
-| `lantern index` with the libclang backend | the index database | present |
+| `lantern index` (multi-language backends: C/C++, Python, TS/JS, Rust, Go, Java, Swift, TOML/JSON/YAML) | the index database | present |
 | `lantern prepare` (section 7, phase 1) | the input package | present |
 | `lantern packs`, with `--pilot --pack-tokens N` (section 7, phase 2) | context packs, later digests | present |
 | `checks/` in the package: the step 6 gates, the step 13 checks, the step 14 audit sampler, the step 15 question generator | grading by fixed rules | present (`lantern checks`; `checks/checks.json` holds the thresholds) |
@@ -33,8 +34,6 @@ checks that this Lantern provides the items below (`lantern --help`, the README)
 | `provenance.verified` | `work/14-verify.json` (note key, by, date, outcome) |
 | `lantern page-text` | a headless browser |
 | a screenshot command | any headless browser available |
-| `fill-regions` for C | C files get function regions only, as Python |
-| statements for Python | Python files get function regions only |
 | a `side` field on concepts | side status is derived from layers (a concept whose files are mostly in side layers) |
 | `why`, `limits`, `sources` fields on concept and file notes, shown on the page | write them into the note text with citations |
 
@@ -139,18 +138,18 @@ module); `symbols` (key, qualified name, kind, file, extent, signature, document
 hash); `relationships` (`calls`, `includes`, `uses`, with the site); `occurrences`; `statements`
 (per function, with kind, extent, parent); `modules`, `commits`, `facts` (from the project plugin).
 
-What the index can and cannot do (check the README for the version in use):
+What the index can and cannot do (see [docs/architecture.md](architecture.md) for the full 12-language matrix):
 
-| | C++ and C (libclang) | Python |
+| | C++ and C (`libclang`) | Python / TS / JS / Rust / Go / Java / Swift |
 | --- | --- | --- |
 | symbols with extents and doc comments | yes | yes |
 | includes or imports | yes | yes |
-| direct calls | yes | by name only; calls through objects are not resolved |
-| virtual calls | recorded as calls of the base method | not applicable |
+| direct calls | yes | yes (dynamic/object dispatch resolved where static types or local scope allow) |
+| virtual or trait/interface overrides | recorded as overrides / base calls | Rust (`overrides`), Go/Java/Swift/TS/Python (`inherits` / `calls`) |
 | calls through function pointers, callbacks, `std::function`, registration functions | missing | missing |
-| statements (for regions) | yes | missing |
-| `lantern fill-regions` | C++ yes; C missing | missing |
-| parse failures | first 20 printed with reasons, then a count (`diagnostics` table missing) | the same |
+| statements (for CFGs and regions) | yes (`libclang`); not in `scip-clang` | yes |
+| `lantern fill-regions` | yes (any file with indexed statements) | yes (any file with indexed statements) |
+| parse failures | first 20 printed with reasons, then a count | the same |
 
 Consequences, applied in the steps:
 - Step 2 lists the **edges the index lacks**: function pointers stored, callbacks registered (calls whose
@@ -635,18 +634,15 @@ Everything in section 1, hard stops first:
    (citations, call claims, identifiers outside citations, document coverage), the step 14 audit
    sampler and symbol coverage, the step 15 question generator.
 3. The citation kinds of section 9 in `lantern check` and `build-db`, with one name resolver for both.
-4. `why`, `limits`, `sources` and `history` on concept and file notes, shown on the page; the sources
-   list per item grows into the official-documentation section planned in docs/knowledge-pipeline.md.
-5. A `diagnostics` table; `provenance.verified`; Python statements; `fill-regions` for C; a `side` field
-   on concepts; `lantern page-text`; a screenshot command; the README documents `folders.json`.
-
-The lessons from the vesuvius run that shaped these rules are in docs/knowledge-pipeline.md.
+4. Optional `why`, `limits`, `sources`, and `history` structured fields on concept and file notes
+   (currently written inline in note prose with citations).
+5. A dedicated `diagnostics` table, `provenance.verified`, a `side` field on concepts, and headless
+   page-text / screenshot CLI helpers.
 
 ## 12. References
 
-Checked on 2026-12-03 against the publisher, Crossref or arXiv record (each record's page was read;
-"preprint" means no published version was found). Numbers are cited in the text above; 5 and 16 are used
-by the test plan in docs/knowledge-pipeline.md.
+Numbers are cited in the text above. See [docs/research.md](research.md) for the broader literature
+survey that informed Lantern's architecture recovery and verification design.
 
 1. G. C. Murphy, D. Notkin, K. Sullivan. Software reflexion models. Proc. 3rd ACM SIGSOFT Symposium on
    the Foundations of Software Engineering (FSE '95), pp. 18-28, 1995. doi:10.1145/222124.222136
